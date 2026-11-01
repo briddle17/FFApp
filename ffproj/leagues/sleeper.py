@@ -71,6 +71,10 @@ def translate_scoring(ss: dict) -> Scoring:
 SLOT_NAMES = {"DEF": "DST", "SUPER_FLEX": "SUPERFLEX", "REC_FLEX": "WR/TE", "WRRB_FLEX": "RB/WR"}
 POS_MAP = {"DEF": "DST", "FB": "RB"}
 META_TTL_HOURS = 24
+# Kept from Sleeper's player dictionary: identity, plus injury status / body part / notes ("Knee - ACL",
+# "Surgery"), which back up ESPN's feed for the injury timetables (ffproj.injuries).
+META_FIELDS = ("full_name", "first_name", "last_name", "position", "team", "gsis_id", "espn_id",
+               "injury_status", "injury_body_part", "injury_notes")
 
 
 def players_meta() -> dict:
@@ -82,9 +86,7 @@ def players_meta() -> dict:
         try:
             data = _get("/players/nfl")
             CACHE_DIR.mkdir(parents=True, exist_ok=True)
-            path.write_text(json.dumps({k: {f: v.get(f) for f in ("full_name", "first_name", "last_name",
-                                                                  "position", "team", "gsis_id")}
-                                        for k, v in data.items()}))
+            path.write_text(json.dumps({k: {f: v.get(f) for f in META_FIELDS} for k, v in data.items()}))
         except requests.RequestException:
             if not path.exists():
                 return {}

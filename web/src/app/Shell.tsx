@@ -1,5 +1,6 @@
 import { Suspense, useEffect, useRef, useState } from "react";
 import { NavLink, Outlet, matchPath, useLocation } from "react-router-dom";
+import { AlertBanner } from "@/components/LineupAlerts";
 import { Check, ChevronLeft, ChevronRight, ChevronsUpDown, Menu, Moon, RefreshCw, Sun, X } from "lucide-react";
 import { useApp } from "./context";
 import { useRefresh } from "./hooks";
@@ -254,6 +255,7 @@ export function Shell() {
       <div className="lg:pl-64">
         <Topbar onMenu={() => setDrawer(true)} />
         <main className="mx-auto max-w-[1500px] px-3 py-5 sm:px-6 sm:py-7">
+          <AlertBanner />
           <Suspense fallback={<CardSkeleton rows={6} />}>
             <Outlet />
           </Suspense>

@@ -1,6 +1,8 @@
 """FastAPI app: JSON API under /api, and the built React app (web/dist) for everything else."""
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
@@ -9,9 +11,18 @@ from fastapi.staticfiles import StaticFiles
 from ffproj import __version__
 from ffproj.config import ROOT
 
+from . import alerts_job
 from .routers import meta, nfl
 
-app = FastAPI(title="FFApp", version=__version__)
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    alerts_job.start()  # pre-kickoff lineup alerts (FFAPP_NO_ALERTS=1 turns it off)
+    yield
+    alerts_job.stop()
+
+
+app = FastAPI(title="FFApp", version=__version__, lifespan=lifespan)
 app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
                    allow_methods=["*"], allow_headers=["*"])
 app.include_router(meta.router)

@@ -1,5 +1,5 @@
 import type {
-  AnalysisResponse, CustomMatchupResponse, DashboardResponse, LeagueDetail, LeagueIn, LeagueLookupItem, ModelReport,
+  AlertsResponse, AnalysisResponse, CustomMatchupResponse, DashboardResponse, LeagueDetail, LeagueIn, LeagueLookupItem, ModelReport,
   OptimizerResponse, PlayerDetail, ProjectionsResponse, RostersResponse, Settings, Sport, TradeFindIn, TradeFindResponse, TradeIn, TradeResponse,
   ValuesResponse, WaiversResponse,
 } from "./types";
@@ -109,6 +109,7 @@ export const api = {
       method: "POST",
       body: JSON.stringify(body),
     }),
+  alerts: (sport: string, refresh = false) => request<AlertsResponse>(`/api/${sport}/alerts${refresh ? "?refresh=true" : ""}`),
   dashboard: (sport: string, c: Pick<Ctx, "season" | "week">) =>
     request<DashboardResponse>(`/api/${sport}/dashboard${qs(c)}`),
   model: (sport: string) => request<ModelReport>(`/api/${sport}/model`),

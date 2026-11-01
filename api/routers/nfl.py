@@ -8,7 +8,7 @@ import pandas as pd
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
-from ffproj import market, optimizer, ros, season as season_mod, settings, trade_finder, trades, values as values_mod
+from ffproj import injuries, market, optimizer, ros, season as season_mod, settings, trade_finder, trades, values as values_mod
 from ffproj.config import ARTIFACT_DIR, ROOT
 from ffproj.data import load_games
 from ffproj.leagues import espn, sleeper
@@ -45,7 +45,8 @@ def _entry(key: str) -> dict:
     raise HTTPException(404, f"league {key} is not saved")
 
 
-def _league(key: str, season: int, week: int):
+def _league(key: str, season: int, week: int, ttl: float = 600):
+    """The synced league. `ttl`: how old a cached copy may be (lineup alerts want a fresh lineup)."""
     e = _entry(key)
 
     def load():
@@ -54,7 +55,7 @@ def _league(key: str, season: int, week: int):
             return sleeper.load_league(e["league_id"], week, pool)
         return espn.load_league(e["league_id"], season, week, e.get("espn_s2"), e.get("swid"), pool)
     try:
-        return state.cached(("league", key, season, week), 600, load)
+        return state.cached(("league", key, season, week), ttl, load)
     except PermissionError as err:
         raise HTTPException(403, str(err))
     except Exception as err:  # platform API failure: surface it, don't 500 with a trace
@@ -306,9 +307,11 @@ def _season_ctx(key: str, season: int, week: int) -> dict:
         projs, factors = ros.expert_blend(raw, ecr)
         projs = ros.calibrate(projs)  # TE rest-of-season spread fix (scripts/ros_calibration.py)
         po = [w for r in info.playoff_rounds for w in r]
-        vals = values_mod.market_values(values_mod.our_values(lg, projs, po), ecr, fc)
+        avail = _safe(lambda: state.availability(season, week), None)
+        # Values price in known injuries (P(back) x healthy projection); healthy players are unchanged.
+        vals = values_mod.market_values(values_mod.our_values(lg, injuries.expected_projs(projs, avail), po), ecr, fc)
         return {"lg": lg, "info": info, "base": season_mod.standings(lg, info), "projs": projs, "ecr": ecr,
-                "fc": fc, "values": vals, "factors": factors}
+                "fc": fc, "values": vals, "factors": factors, "avail": avail}
     return state.cached(("season_ctx", key, season, week), 600, build)
 
 
@@ -334,7 +337,7 @@ def analysis(key: str, season: int | None = None, week: int | None = None, sims:
     def build():
         c = _season_ctx(key, season, week)
         lg, info, base = c["lg"], c["info"], c["base"]
-        sim = season_mod.simulate(lg, info, c["projs"], _vm(), base, n_sims=sims)
+        sim = season_mod.simulate(lg, info, c["projs"], _vm(), base, n_sims=sims, avail=c["avail"])
         mine = optimizer.find_my_team(lg, settings.load().get("sleeper_username"))
         by_id = {t["team_id"]: t for t in sim["teams"]}
         teams = []
@@ -419,7 +422,7 @@ def trade(key: str, body: TradeIn):
     if not set(body.give) <= mine or not set(body.get) <= theirs:
         raise HTTPException(400, "every player must be on the roster of the team trading him")
     res = trades.evaluate(lg, c["info"], c["base"], c["projs"], _vm(), me, body.partner_id, body.give, body.get,
-                          c["values"], n_sims=min(max(body.sims, 1000), 20000))
+                          c["values"], n_sims=min(max(body.sims, 1000), 20000), avail=c["avail"])
     res["team_names"] = {t.team_id: t.name for t in lg.teams.values()}
     return state.clean(res)
 
@@ -475,12 +478,20 @@ def trade_find(key: str, body: FindIn):
                                 must_all=body.must_all, objectives=body.objectives, preset=body.preset,
                                 fair=fair, partner_guard=guard, max_give=min(max(body.max_give, 1), 4),
                                 max_get=min(max(body.max_get, 1), 3), partners=body.partners, want=body.want,
-                                depth=body.depth, base=c["base"], vm=vm)
+                                depth=body.depth, base=c["base"], vm=vm, avail=c["avail"])
         res["team_names"] = {t.team_id: t.name for t in lg.teams.values()}
         res["week"] = week
         res["has_matchup"] = week <= c["info"].reg_season_end
         return res
     return state.clean(state.cached(("trade_find", key, season, week, body.model_dump_json()), 600, build))
+
+
+@router.get("/alerts")
+def lineup_alerts(refresh: bool = False):
+    """Starters in your saved leagues who are out, doubtful or questionable before kickoff, with a suggested swap.
+    Served from the background checker (api.alerts_job); `refresh` forces a new check."""
+    from api import alerts_job
+    return state.clean(alerts_job.latest(0 if refresh else 120))
 
 
 @router.get("/leagues/{key}/rosters")

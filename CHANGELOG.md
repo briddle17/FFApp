@@ -10,6 +10,22 @@ the single source (read by `ffproj.__version__`, the API, and the web build).
 Within 0.x, bump the minor version for a new feature area and the patch version for fixes.
 To release: edit `VERSION` (and `web/package.json`), add a section here, commit, then `git tag v<version>`.
 
+## 0.2.0-alpha.1 (2026-10-31)
+
+* **Injury timetables.** Every injured player gets a week-by-week return outlook. Sources, in order: the reported
+  timetable from ESPN news (incl. season-ending), the designation (IR-R / PUP-R: back within 3 games; IR: 4-game
+  minimum), and history curves by status and body part (`scripts/injury_model.py`; held-out Brier 0.155 vs 0.227
+  for the old "IR = gone, Out = back next week" rule). Projections sit a player until his likely return and give
+  his volume to teammates; values price in P(back).
+* **Injury risk in the season simulation** (analyzer, calculator, finder): injuries play out per simulated
+  season and each simulated week starts the best available players, so depth counts. Healthy players keep
+  their expected points (projections already include the average missed time).
+* **Pre-kickoff lineup alerts.** A background check re-syncs your lineups and the ESPN injury feed (every 5
+  minutes in the 2 hours before a kickoff) and flags starters who are out, inactive, doubtful, on bye or
+  questionable, with the best bench / free-agent swap. Banner on every page, list on the Dashboard, optional
+  browser notifications.
+* Shared simulation core (`ffproj/simcore.py`) for the analyzer, calculator and finder.
+
 ## 0.1.0-alpha.2 (2026-10-31)
 
 * **Trades: open roster spots are filled.** In the calculator and the finder, a side that sends more players

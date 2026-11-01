@@ -1,4 +1,5 @@
 import { Link } from "react-router-dom";
+import { AlertList } from "@/components/LineupAlerts";
 import { AlertTriangle, ArrowRight, CheckCircle2, LayoutDashboard, Link2, Sparkles, Swords } from "lucide-react";
 import { useApp } from "@/app/context";
 import { useDashboard } from "@/app/hooks";
@@ -144,6 +145,7 @@ export default function Dashboard() {
       )}
       {q.data && cards.length > 0 && (
         <div className="space-y-4">
+          <AlertList />
           {mine.length > 0 && (
             <div className="grid grid-cols-2 gap-2 sm:gap-3">
               <StatTile label="Leagues" value={cards.length} sub="saved" />

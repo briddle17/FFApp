@@ -35,12 +35,15 @@ def week_slate(teams: pd.DataFrame, season: int, week: int) -> pd.DataFrame:
         ["game_id", "team", "opp", "played", "gameday", "implied", "total_line", "margin_line"]]
 
 
-def player_pool(season: int, week: int, players: pd.DataFrame, asof: int | None = None) -> pd.DataFrame:
+def player_pool(season: int, week: int, players: pd.DataFrame, asof: int | None = None,
+                out_through: dict[str, int] | None = None) -> pd.DataFrame:
     """Every active offensive player and their current team, with injury designations for `week`.
 
     `asof`: the latest week whose rosters / injury reports are known (default `week`). Projecting a later week
     keeps roster statuses (IR) as of `asof` but has no injury report, exactly as live projections of future
-    weeks do."""
+    weeks do. `out_through` (future weeks, from ffproj.injuries): {player_id: last week he is more likely out
+    than not}. Those players sit through that week (their volume goes to teammates) and are projected healthy
+    after it, instead of "IR = out for the season, Out = back next week"."""
     asof = week if asof is None else min(asof, week)
     ros = load_roster_weekly(season)
     if len(ros):
@@ -67,6 +70,11 @@ def player_pool(season: int, week: int, players: pd.DataFrame, asof: int | None 
         pool["injury"] = pool.player_id.map(status).fillna("")
     # Roster status (IR, inactive) outranks the weekly report.
     pool["injury"] = pool.status.map(ROSTER_STATUS).replace("", np.nan).fillna(pool.injury)
+    if out_through:
+        last = pool.player_id.map(out_through)
+        timed = last.notna()
+        pool.loc[timed & (week <= last), "injury"] = "Out"
+        pool.loc[timed & (week > last) & pool.injury.isin(list(OUT_STATUSES)), "injury"] = ""
     return pool.drop(columns="status").drop_duplicates("player_id").reset_index(drop=True)
 
 
@@ -104,7 +112,7 @@ def appearance_rates(season: int, week: int, players: pd.DataFrame, teams: pd.Da
 
 def project_week(players: pd.DataFrame, teams: pd.DataFrame, season: int, week: int, scoring: Scoring,
                  params: Params | None = None, vm: VarianceModel | None = None,
-                 asof: int | None = None) -> pd.DataFrame:
+                 asof: int | None = None, out_through: dict[str, int] | None = None) -> pd.DataFrame:
     """Projections (and P10/P50/P90 outcomes) for every player in `season`/`week`.
 
     `proj` is always the pre-game projection (for finished games it is rebuilt from games before this one,
@@ -114,7 +122,7 @@ def project_week(players: pd.DataFrame, teams: pd.DataFrame, season: int, week: 
     params = params or load_params()
     vm = vm or load_variance()
     slate = week_slate(teams, season, week)
-    pool = player_pool(season, week, players, asof)
+    pool = player_pool(season, week, players, asof, out_through)
     rows = pool.merge(slate[["game_id", "team", "opp", "played"]], on="team", how="left")
     bye = rows[rows.game_id.isna()]
     # A game is "done" only once both the score and the player stat lines are published; the schedule can

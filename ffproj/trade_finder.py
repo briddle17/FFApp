@@ -34,7 +34,7 @@ import numpy as np
 import pandas as pd
 
 from .leagues.base import League
-from .optimizer import ELIGIBLE
+from .simcore import Scorer, WeekSim  # noqa: F401  (Scorer re-exported)
 from .season import outcomes, season_weeks
 from .trades import apply_trade
 from .variance import VarianceModel
@@ -45,7 +45,6 @@ PER_PARTNER = 3     # results kept per partner
 POOL = 12           # partner players considered (top by market / our value)
 EXTRA_POOL = 10     # extra players of yours considered in "package" mode
 SKIP_POS = {"K", "DST"}
-SD_Z = 2.5631       # P90 - P10 of a normal = 2.5631 sd
 Z10 = 1.2816        # P10 / P90 of a normal = mean -/+ 1.2816 sd
 
 # objective -> (one scoring unit, protect tolerance). Probabilities are fractions; floor / ceiling are
@@ -71,141 +70,6 @@ PRESETS = {
 def package_value(v) -> float:
     v = np.clip(np.asarray(v, float), 0, None)
     return float((v ** P).sum() ** (1 / P)) if len(v) else 0.0
-
-
-class Scorer:
-    """Fast lineups for every remaining week, for any roster."""
-
-    def __init__(self, league: League, projs: dict[int, pd.DataFrame], values: pd.DataFrame | None = None,
-                 extra_ids=()):
-        self.weeks = sorted(projs)
-        self.week0 = self.weeks[0]
-        self.slots = [s for s in league.lineup_slots if s not in ("BENCH", "IR")]
-        ids = sorted({s.player_id for t in league.teams.values() for s in t.roster if s.player_id} | set(extra_ids))
-        self.ids = ids
-        self.idx = {p: i for i, p in enumerate(ids)}
-        n, W = len(ids), len(self.weeks)
-        self.pts = np.zeros((n + 1, W))   # last row = unknown player (0)
-        self.var = np.zeros((n + 1, W))
-        self.pos = np.array([""] * (n + 1), dtype=object)
-        self.locked0 = np.zeros(n + 1, bool)
-        self.final0 = np.zeros(n + 1, bool)
-        for j, w in enumerate(self.weeks):
-            p = projs[w].drop_duplicates("player_id").set_index("player_id").reindex(ids)
-            locked = p.locked.fillna(False).astype(bool).to_numpy()
-            final = locked & p.actual.notna().to_numpy() if "actual" in p else locked
-            proj = p.proj.fillna(0.0).to_numpy()
-            self.pts[:n, j] = np.where(final, p.actual.fillna(0.0).to_numpy() if "actual" in p else proj, proj)
-            sd = ((p.p90 - p.p10) / SD_Z).fillna(0.0).to_numpy() if "p90" in p else np.zeros(n)
-            self.var[:n, j] = np.where(final, 0.0, sd ** 2)
-            pos = p.position.to_numpy()
-            need = (self.pos[:n] == "") & pd.notna(pos)
-            self.pos[:n][need] = pos[need]
-            if j == 0:
-                # Game already played (a bye week is not a lock: there is nothing to score either way).
-                has_game = p.game_id.notna().to_numpy() if "game_id" in p else np.ones(n, bool)
-                self.locked0[:n] = locked & has_game
-                self.final0[:n] = final
-        roster_pos = {s.player_id: s.position for t in league.teams.values() for s in t.roster if s.player_id}
-        for p_, i in self.idx.items():
-            if not self.pos[i]:
-                self.pos[i] = roster_pos.get(p_, "")
-        self.value = {} if values is None else dict(zip(values.player_id, values.value.fillna(0.0)))
-
-    def rows(self, pids) -> np.ndarray:
-        return np.array([self.idx.get(p, len(self.idx)) for p in pids], int)
-
-    @staticmethod
-    def _fill(pts: np.ndarray, pos: np.ndarray, slots: list[str]) -> np.ndarray:
-        """(rows, weeks) points -> (rows, weeks) starter mask. Dedicated slots take the best at the position,
-        then flex-type slots, narrowest eligibility first, take the best eligible player left."""
-        r, W = pts.shape
-        mask = np.zeros((r, W), bool)
-        if r == 0 or not slots:
-            return mask
-        cols = np.arange(W)
-        single, multi = {}, []
-        for s in slots:
-            if len(ELIGIBLE.get(s, {s})) == 1:
-                single[s] = single.get(s, 0) + 1
-            else:
-                multi.append(s)
-        multi.sort(key=lambda s: len(ELIGIBLE[s]))
-        order, ptr = {}, {}
-        for p in set(pos):
-            m = np.where(pos == p)[0]
-            o = np.argsort(-pts[m], axis=0, kind="stable")
-            order[p] = m[o]                     # (k, W) row indices, best first per week
-            ptr[p] = np.zeros(W, int)
-        for s, k in single.items():
-            if s not in order:
-                continue
-            take = min(k, len(order[s]))
-            sel = order[s][:take]
-            ok = pts[sel, cols] > -1e8
-            mask[sel[ok], np.broadcast_to(cols, sel.shape)[ok]] = True
-            ptr[s][:] = take
-        for s in multi:
-            elig = [p for p in ELIGIBLE[s] if p in order]
-            if not elig:
-                continue
-            cand = np.full((len(elig), W), -np.inf)
-            row = np.zeros((len(elig), W), int)
-            for a, p in enumerate(elig):
-                ok = ptr[p] < len(order[p])
-                i = np.minimum(ptr[p], len(order[p]) - 1)
-                row[a] = order[p][i, cols]
-                cand[a] = np.where(ok, pts[row[a], cols], -np.inf)
-            best = np.argmax(cand, axis=0)
-            got = cand[best, cols]
-            has = np.isfinite(got) & (got > 0)
-            mask[row[best, cols][has], cols[has]] = True
-            for a, p in enumerate(elig):
-                ptr[p] += (best == a) & has
-        return mask
-
-    def pick(self, spots, zero0: set | None = None) -> tuple[np.ndarray, np.ndarray]:
-        """Active roster spots -> (rows, starter mask (rows, weeks)). Week 0 respects platform locks: a starter
-        whose game is final keeps his slot, a benched one stays benched; `zero0` = player ids that cannot score
-        this week (traded in after their game)."""
-        spots = [s for s in spots if s.slot not in ("IR", "TAXI")]
-        rows = self.rows([s.player_id for s in spots])
-        pts = self.pts[rows].copy()
-        pos = self.pos[rows]
-        mask = self._fill(pts, pos, self.slots)
-        # Week 0 again, with locks (only when this roster has a finished game or a just-arrived player in it).
-        if not self.final0[rows].any() and not (zero0 and any(s.player_id in zero0 for s in spots)):
-            return rows, mask
-        p0 = pts[:, :1].copy()
-        slots0 = list(self.slots)
-        fixed = np.zeros(len(rows), bool)
-        for k, s in enumerate(spots):
-            if zero0 and s.player_id in zero0:
-                p0[k] = -1e9
-            elif self.final0[rows[k]]:
-                if s.starter and s.slot in slots0:
-                    slots0.remove(s.slot)
-                    fixed[k] = True
-                    p0[k] = -1e9
-                elif not s.starter:
-                    p0[k] = -1e9
-        m0 = self._fill(p0, pos, slots0)[:, 0] | fixed
-        mask[:, 0] = m0
-        return rows, mask
-
-    def totals(self, rows: np.ndarray, mask: np.ndarray, zero0: np.ndarray | None = None):
-        pts = np.where(mask, self.pts[rows], 0.0)
-        if zero0 is not None:
-            pts[zero0, 0] = 0.0
-        return pts.sum(axis=0), np.where(mask, self.var[rows], 0.0).sum(axis=0)
-
-    def lineup(self, rows: np.ndarray, zero0: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
-        """(points per week, variance per week) of the best lineup from these rows (no lock handling)."""
-        pts = self.pts[rows].copy()
-        if zero0 is not None and len(zero0):
-            pts[np.isin(rows, zero0), 0] = 0.0
-        mask = self._fill(pts, self.pos[rows], self.slots)
-        return np.where(mask, pts, 0.0).sum(axis=0), np.where(mask, self.var[rows], 0.0).sum(axis=0)
 
 
 FA_PER_POS = 3                # free agents per position considered for an open roster spot
@@ -315,7 +179,9 @@ def levels_for(objectives: dict[str, str] | None, preset: str | None = None) -> 
 def simulate_versions(sc: Scorer, league: League, info, base: pd.DataFrame, projs: dict[int, pd.DataFrame],
                       vm: VarianceModel, versions: list[League], teams: list[list[str]], n_sims: int,
                       seed: int = 7) -> list[dict]:
-    """Season outcomes for several versions of the league in one correlated simulation.
+    """Season outcomes for several versions of the league in one correlated simulation (simcore.WeekSim:
+    every player drawn once per week for all versions; with availability, each simulated week starts the best
+    available players).
 
     versions[0] must be the league as it is. A team object shared between versions (untouched by a deal) is
     set and summed once. Returns, per version, {team_id: metrics} for the teams listed in `teams[k]`."""
@@ -326,38 +192,19 @@ def simulate_versions(sc: Scorer, league: League, info, base: pd.DataFrame, proj
     # Players that cannot score for their new team this week: game over, not originally on that team.
     orig = {t: {s.player_id for s in tm.roster} for t, tm in league.teams.items()}
     locked = {sc.ids[i] for i in np.where(sc.locked0[:-1])[0]}
-    picks = {}  # id(team object) -> (rows, mask)
-    for lg in versions:
-        for t, tm in lg.teams.items():
-            if id(tm) not in picks:
-                picks[id(tm)] = sc.pick(tm.roster, locked - orig[t])
-    # One draw per player per week, shared by every version.
-    sims, col = {}, {}
-    for j, w in enumerate(weeks):
-        used = sorted({int(r) for rows, mask in picks.values() for r in rows[mask[:, j]] if r < len(sc.ids)})
-        pids = [sc.ids[r] for r in used]
-        p = projs[w].drop_duplicates("player_id").set_index("player_id").reindex(pids).reset_index()
-        p = p[p.position.notna()].reset_index(drop=True)
-        sims[w] = vm.simulate(p, n_sims=n_sims, seed=seed + w).astype(np.float32)
-        col[w] = {pid: k for k, pid in enumerate(p.player_id)}
+    ws = WeekSim(sc, projs, vm, n_sims, seed)
     team_sum = {}
 
-    def sums(tm) -> tuple[dict, dict]:
+    def sums(t: str, tm) -> tuple[dict, dict]:
         key = id(tm)
         if key not in team_sum:
-            rows, mask = picks[key]
-            s, pp = {}, {}
-            for j, w in enumerate(weeks):
-                c = [col[w][sc.ids[r]] for r in rows[mask[:, j]] if r < len(sc.ids) and sc.ids[r] in col[w]]
-                s[w] = sims[w][:, c].sum(axis=1) if c else np.zeros(n_sims, np.float32)
-                pp[w] = float(np.where(mask[:, j], sc.pts[rows, j], 0.0).sum())
-            team_sum[key] = (s, pp)
+            team_sum[key] = ws.team(tm.roster, locked - orig[t])
         return team_sum[key]
 
     week0 = sc.week0
     out = []
     for k, lg in enumerate(versions):
-        per = {t: sums(tm) for t, tm in lg.teams.items()}
+        per = {t: sums(t, tm) for t, tm in lg.teams.items()}
         scores = {w: np.stack([per[t][0][w] for t in ids], axis=1).astype(float) for w in weeks}
         proj_pts = {w: {t: per[t][1][w] for t in ids} for w in weeks}
         o = outcomes(lg, info, base, scores, proj_pts, n_sims)
@@ -400,14 +247,14 @@ def find(league: League, info, projs: dict[int, pd.DataFrame], values: pd.DataFr
          preset: str | None = None, fair: float = 0.9, max_give: int = 3, max_get: int = 3,
          partners: list[str] | None = None, want: list[str] | None = None, partner_guard: float | None = 15.0,
          limit: int = 25, depth: str = "standard", base: pd.DataFrame | None = None,
-         vm: VarianceModel | None = None, seed: int = 7) -> dict:
+         vm: VarianceModel | None = None, seed: int = 7, avail=None) -> dict:
     """Search, shortlist and (when `vm` and `base` are given) simulate. Without a variance model the ranking
     uses the stage-1 proxies only (tests, quick previews)."""
     lv = levels_for(objectives, preset)
     weights = {k: WEIGHTS[v] for k, v in lv.items() if WEIGHTS[v] > 0}
     protect = [k for k, v in lv.items() if v == "protect"]
     fas = free_agents(league, values)
-    sc = Scorer(league, projs, values, extra_ids=[f.player_id for f in fas])
+    sc = Scorer(league, projs, values, extra_ids=[f.player_id for f in fas], avail=avail)
     v = values.drop_duplicates("player_id").set_index("player_id")
     mkt = v.market.fillna(0.0).to_dict() if "market" in v else {}
     ours = v.value.fillna(0.0).to_dict()

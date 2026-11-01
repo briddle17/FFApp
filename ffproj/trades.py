@@ -58,7 +58,7 @@ def apply_trade(league: League, a: str, b: str, a_gives: list[str], b_gives: lis
 
 
 def _pick_up(league: League, after: League, projs: dict[int, pd.DataFrame], values: pd.DataFrame | None,
-             teams: list[str]) -> dict[str, list[str]]:
+             teams: list[str], avail=None) -> dict[str, list[str]]:
     """A side that sends more players than it gets has open roster spots: fill them with the free agents who
     add the most to its lineup (in place on `after`, whose traded teams are copies). {team_id: names added}."""
     if values is None or not league.roster_size or "ros_pts" not in values:
@@ -70,7 +70,7 @@ def _pick_up(league: League, after: League, projs: dict[int, pd.DataFrame], valu
     fas = free_agents(league, values)
     if not fas:
         return {}
-    sc = Scorer(league, projs, values, extra_ids=[f.player_id for f in fas])
+    sc = Scorer(league, projs, values, extra_ids=[f.player_id for f in fas], avail=avail)
     orig = {t: {s.player_id for s in tm.roster} for t, tm in league.teams.items()}
     locked = {sc.ids[i] for i in np.where(sc.locked0[:-1])[0]}
     return fill_open_spots(after, teams, sc, fas, locked, orig, league)
@@ -91,9 +91,9 @@ def _win(s: np.ndarray, i: int, j: int) -> float:
 
 def evaluate(league: League, info, base: pd.DataFrame, projs: dict[int, pd.DataFrame], vm: VarianceModel,
              me: str, partner: str, give: list[str], get: list[str], values: pd.DataFrame | None = None,
-             n_sims: int = 5000, seed: int = 7) -> dict:
+             n_sims: int = 5000, seed: int = 7, avail=None) -> dict:
     after, dropped = apply_trade(league, me, partner, give, get, values)
-    added = _pick_up(league, after, projs, values, [me, partner])
+    added = _pick_up(league, after, projs, values, [me, partner], avail)
     ids = list(league.teams)
     idx = {t: i for i, t in enumerate(ids)}
     week0 = min(projs)
@@ -108,7 +108,7 @@ def evaluate(league: League, info, base: pd.DataFrame, projs: dict[int, pd.DataF
     for t in (me, partner):  # free-agent pickups are new arrivals too
         moved_in[t] |= {s.player_id for s in after.teams[t].roster if s.platform_id.startswith("fa:")}
     exclude = {week0: {t: ids_ & locked for t, ids_ in moved_in.items()}}
-    (sb, sa), (pb, pa) = week_scores([league, after], projs, weeks, vm, n_sims, seed, exclude)
+    (sb, sa), (pb, pa) = week_scores([league, after], projs, weeks, vm, n_sims, seed, exclude, avail)
 
     def team_view(t: str) -> dict:
         i = idx[t]

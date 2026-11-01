@@ -361,3 +361,72 @@ Checks against the existing code:
 * Deals that differ only by one swapped incoming player are folded into "Also works: X instead of Y".
 * Split scenarios (marked players sent to different teams) are simulated in the same batch.
 * "Open in calculator" loads a deal into the calculator for the week-by-week breakdown.
+
+
+## 13. Injuries: return timetables, injury risk, and pre-kickoff alerts
+
+### Return timetables (`ffproj/injuries.py`)
+Each injured player gets P(still out) for every remaining week, from the most specific source available:
+1. **Reported timetable.** ESPN's public injury feed (one call, all teams) carries beat-writer comments.
+   About 15% name a timeframe ("expected to miss 4-6 weeks", "season-ending", "out for the season"). A return
+   date after the season, or a torn ACL or Achilles in the body-part detail (Sleeper's "Knee - ACL"), also means
+   out for the year.
+2. **Designation.** IR-R, PUP-R and NFI-R mean designated to return, with the 21-day practice window open, so the
+   player is back within 3 games. Plain IR carries the 4-game minimum.
+3. **History** (`scripts/injury_model.py`). Return curves come from nflverse injury reports and game logs.
+   * **Sample:** 861 injuries to fantasy-relevant players (7+ half-PPR points per game), 2016–2025.
+   * **Method:** Kaplan-Meier, because 41% of injuries are still open at season end, by status (Out vs IR) and
+     body part, and conditioned on games already missed.
+   * **Era:** curves use 2020+ only. Before 2020, IR was effectively season-ending (very limited returns), and
+     mixing eras made the predictions too pessimistic.
+
+**Held-out test (fit 2016–2023, scored on 2024–25 injuries).** Error is the Brier score; lower is better.
+
+| | Error | IR | Out |
+|---|---|---|---|
+| Old rule (IR = out for the season, Out = back next game) | 0.227 | 0.273 | 0.187 |
+| Return curves | **0.155** | 0.190 | 0.124 |
+| Curves + Platt recalibration | 0.167 | 0.224 | 0.119 |
+
+The recalibration step was rejected: it was learned on 2020–23 and didn't transfer. The curves are well calibrated
+from 30% up, but a little pessimistic below that: when they say 18% still out, 7% actually are.
+
+### Injury risk without double counting
+Players play only about 78% of remaining weeks, yet ROS projections land within 2% of actual points. So the
+average chance of missing time is already in every projection, and a blanket injury discount would double count.
+Instead (`ffproj/simcore.py`):
+* **Healthy players** keep their expected points. In the season simulation they miss weeks at the historical rate,
+  about 4–5% per week (RB highest), with a historical absence length. When they play, they are worth
+  proj ÷ P(no new-injury absence), so the mean is unchanged.
+* **Known injuries** are new information and do change the mean:
+  * **Projections:** a player sits through his most likely last missed week, and his volume goes to teammates.
+    After that he is projected healthy.
+  * **Values:** each week counts as P(back) × his healthy projection.
+  * **Simulation:** a return week is drawn per simulated season, so he can come back early or late.
+* **Each simulated week, every team starts its best available players.** Bench depth now counts. Projected lineup
+  scores for the top teams rise about 7% (128 → 137 per week in KTown), because a missed game used to count as
+  zero even with a capable backup on the bench.
+
+Limitation: a random new injury in the simulation doesn't move volume to the backup. Only known injuries do, through
+the projections.
+
+### Pre-kickoff lineup alerts (`ffproj/alerts.py`, `api/alerts_job.py`)
+A background job in the API server re-syncs your actual lineup from Sleeper or ESPN in every saved league. It runs
+every 15 minutes, and every 5 minutes inside the 2 hours before a kickoff (inactives come out about 90 minutes
+before each game). It also refreshes the ESPN injury feed.
+
+**What gets flagged** (starters whose game hasn't started):
+* **Out:** Out, Inactive, IR/PUP/NFI, suspended, bye, or not on an NFL roster.
+* **Doubtful.**
+* **Questionable:** shown as a heads-up only.
+
+**Suggested fix:**
+* the best eligible bench player whose game hasn't started;
+* the best free agent, if he beats that bench option by more than a point.
+
+**Where it shows:**
+* a banner on every page (out and doubtful only);
+* the full list on the Dashboard;
+* optional browser notifications while an app tab is open.
+
+`FFAPP_NO_ALERTS=1` turns the job off.

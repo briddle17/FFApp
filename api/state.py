@@ -10,9 +10,9 @@ from typing import Any, Callable
 import numpy as np
 import pandas as pd
 
-from ffproj import market, ros
+from ffproj import injuries, market, ros
 from ffproj.config import ARTIFACT_DIR, ROOT
-from ffproj.data import load_history
+from ffproj.data import load_games, load_history, load_player_ids, load_player_weeks
 from ffproj.live import load_variance, player_pool, project_week
 from ffproj.scoring import Scoring, preset
 
@@ -75,13 +75,45 @@ def weekly_ecr(season: int, week: int):
     return cached(("weekly_ecr", season, week), 3600, load)
 
 
+def current_week(season: int) -> int:
+    from ffproj.data import next_week
+    _, teams, _ = history()
+    return next_week(teams, season)
+
+
+def availability(season: int, week: int):
+    """Injury outlook for every player over the rest of the season (ffproj.injuries), or None if it cannot be
+    built (no model artifact). Refreshed with the ESPN feed every 15 minutes."""
+    def build():
+        from ffproj.leagues.sleeper import players_meta
+        try:
+            stats = load_player_weeks([season])
+            stats = stats[stats.season_type == "REG"] if len(stats) else stats
+            sleeper = players_meta()
+        except Exception:
+            stats, sleeper = pd.DataFrame(columns=["player_id", "week", "season"]), {}
+        if not injuries.load_model():
+            return None
+        weeks = list(range(week, ros.LAST_WEEK + 1))
+        return injuries.build(season, week, weeks, pool(season, week), stats, load_games(), load_player_ids(),
+                              sleeper=sleeper)
+    return cached(("availability", season, week), injuries.FEED_TTL, build)
+
+
 def projections(season: int, week: int, scoring: Scoring, blend: bool = True) -> pd.DataFrame:
     """Weekly projections. `proj` is the expert blend (ros.blend_week) when this week's expert ranks are
-    available; our model's own number is always in `model_proj`."""
+    available; our model's own number is always in `model_proj`. A future week sits injured players until
+    their most likely return week (injuries.Availability.out_through)."""
     players, teams, _ = history()
     key = json.dumps(scoring.to_dict(), sort_keys=True)
-    raw = cached(("proj", season, week, key), 900,
-                 lambda: project_week(players, teams, season, week, scoring, vm=variance()))
+    now = current_week(season)
+    out = None
+    if week > now:
+        av = availability(season, now)
+        out = av.out_through() if av is not None else None
+    tt = tuple(sorted(out.items())) if out else ()
+    raw = cached(("proj", season, week, key, hash(tt)), 900,
+                 lambda: project_week(players, teams, season, week, scoring, vm=variance(), out_through=out))
     if not blend:
         return raw
     return cached(("proj_blend", season, week, key), 900, lambda: ros.blend_week(raw, weekly_ecr(season, week)))

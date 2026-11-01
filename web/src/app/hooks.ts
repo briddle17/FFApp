@@ -130,6 +130,23 @@ export function useTradeFind(key: string | null | undefined, body: TradeFindIn |
   });
 }
 
+/** Pre-kickoff lineup alerts across saved leagues (served by the API's background checker). */
+export function useAlerts() {
+  const { sport } = useApp();
+  const qc = useQueryClient();
+  const q = useQuery({
+    queryKey: ["alerts", sport.id],
+    queryFn: () => api.alerts(sport.id),
+    refetchInterval: 120_000,
+    refetchIntervalInBackground: true,
+    staleTime: 60_000,
+    retry: false,
+  });
+  // "Check now": a forced re-sync of lineups and injury news, shown as fetching like any refetch.
+  const refetchFresh = () => qc.fetchQuery({ queryKey: ["alerts", sport.id], queryFn: () => api.alerts(sport.id, true), staleTime: 0 });
+  return Object.assign(q, { refetchFresh });
+}
+
 export function useModel() {
   const { sport } = useApp();
   return useQuery({ queryKey: ["model", sport.id], queryFn: () => api.model(sport.id), staleTime: 3600_000, retry: false });

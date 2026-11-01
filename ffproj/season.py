@@ -9,7 +9,8 @@ Standings add what a record hides:
 The simulation plays out every remaining regular-season week and the playoff bracket. Each simulated week,
 every team starts its best projected lineup (players already locked in this week keep their real points),
 and all teams' starters are drawn jointly from the variance model, so players in the same NFL game stay
-correlated across fantasy teams. Seeds follow the league's tiebreak (wins then points for, or points
+correlated across fantasy teams. With an injury outlook (ffproj.injuries), injuries play out per simulated
+season and each simulated week starts the best available players (ffproj.simcore). Seeds follow the league's tiebreak (wins then points for, or points
 for), division winners first when the league has divisions; the bracket gives top seeds the byes.
 """
 from __future__ import annotations
@@ -134,43 +135,35 @@ def _seed(wins: np.ndarray, pf: np.ndarray, info: SeasonInfo, ids: list[str]) ->
 
 
 def week_scores(leagues: list[League], projs: dict[int, pd.DataFrame], weeks: list[int], vm: VarianceModel,
-                n_sims: int = 10000, seed: int = 0, exclude: dict[int, dict[str, set]] | None = None):
+                n_sims: int = 10000, seed: int = 0, exclude: dict[int, dict[str, set]] | None = None,
+                avail=None):
     """Simulated weekly scores for one or more versions of the same league (e.g. before / after a trade).
 
     Each player is drawn once per week no matter which version or team he is on (common random numbers), so
     differences between versions are the roster change, not simulation noise. `exclude` = {week: {team_id:
-    player_ids}} keeps players out of a team's pool that week (a traded player whose game is already over).
-    Returns ([{week: (n_sims, n_teams)}] per version, [{week: {team_id: projected points}}] per version)."""
+    player_ids}} keeps players out of a team's lineup that week (a traded player whose game is already over).
+    `avail` (injuries.Availability): injuries play out per simulated season and each simulated week starts the
+    best available players (simcore). Returns ([{week: (n_sims, n_teams)}] per version,
+    [{week: {team_id: expected lineup points}}] per version)."""
+    from .simcore import Scorer, WeekSim
+    weeks = [w for w in sorted(weeks) if w in projs]
     ids = list(leagues[0].teams)
-    n = len(ids)
-    scores = [dict() for _ in leagues]
-    proj_pts = [dict() for _ in leagues]
-    for w in weeks:
-        if w not in projs:
-            continue
-        ex = (exclude or {}).get(w, {})
-        lus, seen = [], {}
-        for lg in leagues:
-            # Versions share the LeagueTeam objects a trade did not touch: build each lineup once.
-            todo = {t: tm for t, tm in lg.teams.items() if id(tm) not in seen}
-            if todo:
-                part = copy.copy(lg)
-                part.teams = todo
-                for t, lu in week_lineups(part, projs[w], ex).items():
-                    seen[id(lg.teams[t])] = lu
-            lus.append({t: seen[id(tm)] for t, tm in lg.teams.items()})
-        rows = pd.concat([lu for v in lus for lu in v.values()], ignore_index=True)
-        rows = rows[rows.player_id.notna()].drop_duplicates("player_id").reset_index(drop=True)
-        sims = vm.simulate(rows, n_sims=n_sims, seed=seed + w)
-        col = {pid: j for j, pid in enumerate(rows.player_id)}
-        for k, v in enumerate(lus):
-            s = np.zeros((n_sims, n))
-            for j, t in enumerate(ids):
-                c = [col[pid] for pid in v[t].player_id if pid in col]
-                if c:
-                    s[:, j] = sims[:, c].sum(axis=1)
-            scores[k][w] = s
-            proj_pts[k][w] = {t: float(v[t].value.sum()) for t in ids}
+    if not weeks:
+        return [dict() for _ in leagues], [dict() for _ in leagues]
+    extra = {s.player_id for lg in leagues for t in lg.teams.values() for s in t.roster if s.player_id}
+    sc = Scorer(leagues[0], {w: projs[w] for w in weeks}, extra_ids=extra, avail=avail)
+    ws = WeekSim(sc, projs, vm, n_sims, seed)
+    ex = (exclude or {}).get(weeks[0], {})
+    seen = {}
+    scores, proj_pts = [], []
+    for lg in leagues:
+        per = {}
+        for t, tm in lg.teams.items():
+            if id(tm) not in seen:
+                seen[id(tm)] = ws.team(tm.roster, set(ex.get(t, ())))
+            per[t] = seen[id(tm)]
+        scores.append({w: np.stack([per[t][0][w] for t in ids], axis=1).astype(float) for w in weeks})
+        proj_pts.append({w: {t: per[t][1][w] for t in ids} for w in weeks})
     return scores, proj_pts
 
 
@@ -180,11 +173,11 @@ def season_weeks(info: SeasonInfo) -> tuple[list[int], list[int]]:
 
 
 def simulate(league: League, info: SeasonInfo, projs: dict[int, pd.DataFrame], vm: VarianceModel,
-             base: pd.DataFrame, n_sims: int = 10000, seed: int = 0) -> dict:
+             base: pd.DataFrame, n_sims: int = 10000, seed: int = 0, avail=None) -> dict:
     """Play out the season. `projs` = {week: projections} covering every remaining week through the final
     playoff week; `base` = standings() so far."""
     reg, po = season_weeks(info)
-    scores, proj_pts = week_scores([league], projs, sorted(set(reg) | set(po)), vm, n_sims, seed)
+    scores, proj_pts = week_scores([league], projs, sorted(set(reg) | set(po)), vm, n_sims, seed, avail=avail)
     return outcomes(league, info, base, scores[0], proj_pts[0], n_sims)
 
 

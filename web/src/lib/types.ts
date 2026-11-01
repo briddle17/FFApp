@@ -798,3 +798,40 @@ export interface TradeFindResponse {
   levels: Partial<Record<Objective, ObjectiveLevel>>;
   team_names: Record<string, string>;
 }
+
+// ---------------------------------------------------------------------------- lineup alerts
+
+export interface AlertPlayer {
+  player_id: string;
+  name: string;
+  position: string;
+  team: string | null;
+  proj: number | null;
+}
+
+export interface LineupAlert {
+  id: string;
+  level: "out" | "doubtful" | "questionable";
+  status: string;
+  source: string;
+  player: AlertPlayer & { slot: string };
+  detail: string | null;
+  kickoff: string | null;
+  minutes_to_kickoff: number | null;
+  bench: AlertPlayer | null;
+  free_agent: AlertPlayer | null;
+  league_key: string;
+  league_name: string;
+  team_name: string;
+}
+
+export interface AlertsResponse {
+  checked_at: string | null;
+  season: number;
+  week: number;
+  alerts: LineupAlert[];
+  errors: string[];
+  next_kickoff: string | null;
+  interval: number;
+  polling: boolean;
+}
