@@ -1,6 +1,7 @@
 """Rest-of-season (ROS) projections: the weekly engine run for every remaining week, blended with experts.
 
-Weeks without posted Vegas lines use the league-average implied total. Estimating those lines from team
+Weeks without posted Vegas lines use the team's own points per game (shrunk toward the league
+average) as the implied total. Estimating those lines from team
 ratings fit to the lines already posted (`fill_lines`) was tested in scripts/ros_backtest.py and did not
 help (2021-25, weeks 4-12: skill-position ROS rank correlation 0.420 vs 0.427 without, QB clearly worse), so
 it is kept only as a backtest variant.
@@ -142,6 +143,9 @@ def _scale(p: pd.DataFrame, f: np.ndarray) -> pd.DataFrame:
     for c in ("proj", "p10", "p50", "p90"):
         if c in p:
             p[c] = p[c] * f
+    if "proj_alt" in p:
+        # A QB's flipped number is a different role (backup <-> starter) from the one the experts ranked.
+        p["proj_alt"] = p.proj_alt * np.where(p.position == "QB", 1.0, f)
     p["expert_factor"] = f
     return p
 
@@ -218,7 +222,7 @@ def calibrate(projs: dict[int, pd.DataFrame], cal: dict | None = None) -> dict[i
             f[m] = new[m] / p.proj.to_numpy(float)[m]
         if np.any(f != 1.0):
             p = p.copy()
-            for col in ("proj", "p10", "p50", "p90"):
+            for col in ("proj", "p10", "p50", "p90", "proj_alt"):
                 if col in p:
                     p[col] = p[col] * f
             p["ros_calibration"] = f

@@ -262,7 +262,8 @@ Rank correlation peaks across a wide range of expert weights:
 **Projection used in the app** = this blend: the weekly blend for the current week, the ROS blend for later weeks. Our model's own number is kept as `model_proj`. Past weeks have no archived expert ranks in the live feed, so they show our model.
 
 Estimating future Vegas lines from team ratings did not help (0.420, and QBs were clearly worse), so weeks
-without lines keep the league-average total.
+without lines use the team's own points per game (recency-weighted, shrunk toward the league average over
+3 games; `model.team_volume_design`), which does not adjust for the opponent.
 
 On IR: only about 19% of players on IR at a given week are back on the active roster 5–9 weeks later, so IR
 counts as out for the rest of the season.
@@ -450,6 +451,33 @@ injury timetable):
 Who started a past game comes from the box score (most pass attempts), not the schedule listing. The listing named
 Seattle's backup for five games Darnold played in full.
 
-**Limitation:** within the season simulation, a backup QB only gets starter volume where the most-likely timetable
-has the starter out. In a simulated season where the starter misses extra weeks, his backup still carries a backup
-projection for those weeks.
+### QB changes in the season simulation (`live.flip_qbs`, `simcore.expected_points`)
+Each pending game is projected twice: as listed, and with the team's QB situation flipped. The team's
+**primary QB** is who would start with everyone healthy (the rules above, injured QBs included). If he starts in
+the projection, the flipped version removes him and the next QB up starts; if he is sitting hurt, it puts him
+back. Every player on the team is re-projected in the flipped version (`proj_alt`), with `qb1` and `qb1_starts`
+on each row.
+* **Simulation.** In a simulated week where the primary QB's drawn availability differs from the projection's,
+  his whole team scores from the flipped numbers. A backup QB therefore scores like a starter in exactly the
+  simulated weeks the starter misses (new injuries, or a known injury running long), and an injured starter
+  who comes back early takes the job back, sending his fill-in to mop-up volume.
+* **Expected points and values** mix the two: P(primary QB plays) x numbers with him + P(he does not) x numbers
+  without him, where P(plays) = P(back from a known injury) x P(no new injury). Backup QBs now carry roughly
+  one start's worth of ROS points (13-17 in a half-PPR superflex, from 0-5). A fill-in starter loses the
+  weeks his starter may be back for: McKee's weeks 11-14 went from 16 to 11-13 (Hurts 22-36% to be back),
+  and weeks 15-17 from 0.2 to 6.5-7 (Hurts only 56-59% to be back).
+* **Expert blend.** A QB's flipped number is a different role from the one the experts ranked, so the expert
+  factor is not applied to it (teammates' flipped numbers are scaled like their projections).
+* **Known limits.** The Vegas line is kept as posted in the flipped game (books typically move a few points for
+  a starting-QB change), and the model's receiver efficiency barely depends on the QB, so teammates move little
+  (an RB gains or loses about 1 point; WRs about 0). D/ST projections are not flipped.
+
+### Implied team totals (checked 2026-11-01)
+implied = total/2 + margin/2, with margin = nflverse spread_line from the home side (positive = home favoured)
+and its negative for the away side. Checks: home teams average +1.8; the margin line correlates 0.45 with
+the final margin; implied totals land within 0.8 points of actual scoring in every season since 2016 (actual
+is about 0.5 higher since 2024, which the model absorbs because it scales by implied / league-average implied).
+This week's posted lines matched ESPN's odds on every game but one half-point move. Projected offensive TDs
+rise 0.139-0.146 per point of implied total in the backtest against 0.138 in real games; a finer grid on
+`td_env_exp` (0.6-1.0) found no accuracy gain over 1.0. Weeks without posted lines use the team's own recent
+scoring (section 12).

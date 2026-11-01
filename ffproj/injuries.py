@@ -354,35 +354,60 @@ def build(season: int, week: int, weeks: list[int], players_pool: pd.DataFrame, 
 
 
 def expected_projs(projs: dict[int, pd.DataFrame], avail: Availability | None) -> dict[int, pd.DataFrame]:
-    """Projections priced for known injuries, for player values: in each week after this one a known-injured
-    player is worth P(back) x his healthy projection (weeks he is projected to sit use his first week back).
-    Healthy players are unchanged: the average chance of missing time is already in their projections."""
+    """Projections priced for known injuries and QB changes, for player values. In each week after this one:
+    a known-injured player is worth P(back) x his healthy projection (weeks he is projected to sit use his first
+    week back), and players on a team whose primary QB may miss the week mix the projections with and without
+    him (simcore.expected_points), so a backup QB carries his share of starts. Other healthy players are
+    unchanged: the average chance of missing time is already in their projections."""
+    from .simcore import expected_points
+
     weeks = sorted(projs)
-    if avail is None or len(weeks) < 2 or not avail.p_out:
+    if avail is None or len(weeks) < 2:
         return projs
-    later = weeks[1:]
-    hurt = set(avail.p_out)
-    proj = {w: projs[w].drop_duplicates("player_id").set_index("player_id").proj for w in later}
-    game = {w: projs[w].drop_duplicates("player_id").set_index("player_id").game_id.notna() for w in later}
-    new = {}
-    for pid in hurt:
-        p = np.asarray(avail.p_out[pid], float)
+    flips = any("qb1" in projs[w] and projs[w].qb1.notna().any() for w in weeks[1:])
+    if not avail.p_out and not flips:
+        return projs
+    frames = {w: projs[w].drop_duplicates("player_id").set_index("player_id") for w in weeks}
+    ids = sorted(set().union(*[set(frames[w].index) for w in weeks[1:]]))
+    idx = {p_: i for i, p_ in enumerate(ids)}
+    n, W = len(ids), len(weeks)
+    healthy = np.zeros((n, W))
+    alt = np.zeros((n, W))
+    game = np.zeros((n, W), bool)
+    qbr = np.full((n, W), -1, int)
+    qb_in = np.ones((n, W), bool)
+    pos = pd.Series("", index=ids, dtype=object)
+    for j, w in enumerate(weeks):
+        f = frames[w].reindex(ids)
+        healthy[:, j] = f.proj.fillna(0.0).to_numpy()
+        game[:, j] = f.game_id.notna().to_numpy()
+        alt[:, j] = healthy[:, j]
+        if j and "qb1" in f:
+            flip = f.qb1.notna().to_numpy()
+            alt[:, j] = np.where(flip, f.proj_alt.fillna(0.0).to_numpy(), healthy[:, j])
+            qbr[:, j] = np.where(flip, [idx.get(q, -1) if isinstance(q, str) else -1 for q in f.qb1], -1)
+            qb_in[:, j] = np.where(flip, f.qb1_starts.fillna(True).astype(bool).to_numpy(), True)
+        pos = pos.where(pos != "", f.position.fillna(""))
+    p_back = np.ones((n, W))
+    for pid, p in avail.p_out.items():
+        i = idx.get(pid)
+        if i is None:
+            continue
+        p = np.asarray(p, float)
+        p_back[i, 1:] = 1.0 - np.array([p[j] if j < len(p) else p[-1] for j in range(1, W)])
         nxt = 0.0
-        for j in range(len(weeks) - 1, 0, -1):
-            w = weeks[j]
-            x = float(proj[w].get(pid, np.nan)) if pid in proj[w].index else np.nan
-            if np.isnan(x):
-                continue
-            if x > 0:
-                nxt = x
-            healthy = x if x > 0 else (nxt if bool(game[w].get(pid, False)) else 0.0)
-            back = 1.0 - (p[j] if j < len(p) else p[-1])
-            new[(w, pid)] = healthy * back
+        for j in range(W - 1, 0, -1):
+            if healthy[i, j] > 0:
+                nxt = healthy[i, j]
+            elif game[i, j]:
+                healthy[i, j] = nxt
+    curves = {p_: avail.healthy_curve(p_, W) for p_ in set(pos)}
+    q = np.stack([curves[p_] for p_ in pos])
+    exp = expected_points(healthy, alt, qbr, qb_in, p_back, q)
     out = {weeks[0]: projs[weeks[0]]}
-    for w in later:
+    for j, w in enumerate(weeks[1:], start=1):
         d = projs[w].copy()
-        m = d.player_id.isin(hurt)
-        vals = [new.get((w, pid), x) for pid, x in zip(d.player_id[m], d.proj[m])]
-        d.loc[m, "proj"] = vals
+        rows = d.player_id.map(idx)
+        d["proj"] = np.where(rows.notna(), exp[rows.fillna(0).astype(int).to_numpy(), j], d.proj)
         out[w] = d
     return out

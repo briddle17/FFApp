@@ -163,3 +163,81 @@ def test_blank_future_listing_returns_the_job_to_an_injured_starter_but_not_a_be
     assert assign(teams, players, target, 2026, 5, injured={("star", 3)}).set_index("week").qb_id[5] == "star"
     # star missed week 3 healthy -> benched: the backup keeps the job
     assert assign(teams, players, target, 2026, 5, injured=set()).set_index("week").qb_id[5] == "backup"
+
+
+def test_flip_qbs_removes_a_healthy_primary_and_restores_an_injured_one():
+    from ffproj.live import flip_qbs
+    _, teams, players = _qb_world()
+    row = lambda q: {"player_id": q, "name": q, "position": "QB", "team": "T", "opp": "U", "game_id": "g5"}  # noqa: E731
+    target = pd.DataFrame([row("star"), row("backup")]).assign(season=2026, week=5)
+    alt, info = flip_qbs(teams, players, target, target.iloc[:0], pd.Series(dtype=float), 2026, 5, {("star", 3)})
+    assert info == {"T": ("star", True)} and list(alt.player_id) == ["backup"]
+    # The primary is sitting hurt: the flipped game puts him back.
+    alt, info = flip_qbs(teams, players, target.iloc[1:], target.iloc[:1], pd.Series(dtype=float), 2026, 5,
+                         {("star", 3)})
+    assert info == {"T": ("star", False)} and set(alt.player_id) == {"star", "backup"}
+
+
+# ---------------------------------------------------------------------------- QB changes in the simulation
+
+WEEKS = (3, 4, 5, 6, 7, 8)
+
+
+def _qb_avail(p_out=None):
+    return I.Availability(list(WEEKS), p_out or {}, {"QB": 0.06}, np.array(MODEL["curves"]["new"]),
+                          {"s_qb": "QB", "b_qb": "QB"})
+
+
+def _qb_projs(starter_in=True):
+    # Starter 20 / backup 0.5 when the starter plays; backup 15 when he does not.
+    s, b = (20.0, 0.5) if starter_in else (0.0, 15.0)
+    sa, ba = (0.0, 15.0) if starter_in else (20.0, 0.5)
+    rows = [{"player_id": "s_qb", "name": "s", "position": "QB", "proj": s, "proj_alt": sa, "team": "PHI"},
+            {"player_id": "b_qb", "name": "b", "position": "QB", "proj": b, "proj_alt": ba, "team": "PHI"}]
+    return {w: _proj(rows).assign(game_id="g", qb1="s_qb", qb1_starts=starter_in,
+                                  p10=lambda d: d.proj * 0.6, p90=lambda d: d.proj * 1.4) for w in WEEKS}
+
+
+def _vm_prop():
+    vm = _vm()
+    vm.sd_coef["QB"] = [0.0, 0.3]  # spread proportional to the projection: no zero-floor bias on 0.5-point weeks
+    return vm
+
+
+def test_backup_qb_scores_like_a_starter_in_simulated_weeks_the_starter_misses():
+    # Only the backup is rostered; the (unrostered) starter's injuries still decide his weeks.
+    lg = _league(["QB"], _team("a", [("b_qb", "QB", "QB")]))
+    projs, av = _qb_projs(), _qb_avail()
+    sc = Scorer(lg, projs, avail=av)
+    assert "s_qb" in sc.idx
+    q = av.healthy_curve("QB", len(WEEKS))
+    want = q * 0.5 + (1 - q) * 15.0                     # P(starter plays) x 0.5 + P(he misses) x 15
+    b = sc.idx["b_qb"]
+    assert sc.pts[b, 1:] == pytest.approx(want[1:])
+    ws = WeekSim(sc, projs, _vm_prop(), 20000, seed=2)
+    scores, exp = ws.team(lg.teams["a"].roster)
+    for j, w in enumerate(WEEKS[1:], start=1):
+        miss = 1 - ws.avail[:, sc.idx["s_qb"], j].mean()          # this run's simulated starter absences
+        assert miss == pytest.approx(1 - q[j], abs=0.02)
+        assert exp[w] == pytest.approx((1 - miss) * 0.5 + miss * 15.0, abs=0.15)
+        assert scores[w].mean() == pytest.approx((1 - miss) * 0.5 + miss * 15.0, abs=0.25)
+    # Starter-level weeks exactly when the starter is out, not a blended number every week.
+    j = len(WEEKS) - 1
+    out = ~ws.avail[:, sc.idx["s_qb"], j]
+    assert scores[WEEKS[j]][out].mean() > 12 and scores[WEEKS[j]][~out].mean() < 1
+
+
+def test_injured_starter_back_early_takes_the_job_back_in_the_sim():
+    lg = _league(["QB"], _team("a", [("b_qb", "QB", "QB")]))
+    p_out = np.array([1.0, 1.0, 0.6, 0.3, 0.0, 0.0])
+    projs, av = _qb_projs(starter_in=False), _qb_avail({"s_qb": p_out})
+    sc = Scorer(lg, projs, avail=av)
+    a = (1 - p_out) * av.healthy_curve("QB", len(WEEKS))   # P(starter plays)
+    assert sc.pts[sc.idx["b_qb"], 1:] == pytest.approx((a * 0.5 + (1 - a) * 15.0)[1:])
+    assert sc.pts[sc.idx["s_qb"], 1:] == pytest.approx((1 - p_out[1:]) * 20.0)
+    # Player values use the same expectation.
+    ex = I.expected_projs(projs, av)
+    for j, w in enumerate(WEEKS[1:], start=1):
+        v = ex[w].set_index("player_id").proj
+        assert v["b_qb"] == pytest.approx(sc.pts[sc.idx["b_qb"], j])
+        assert v["s_qb"] == pytest.approx(sc.pts[sc.idx["s_qb"], j])

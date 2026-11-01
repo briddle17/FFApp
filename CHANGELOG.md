@@ -10,6 +10,17 @@ the single source (read by `ffproj.__version__`, the API, and the web build).
 Within 0.x, bump the minor version for a new feature area and the patch version for fixes.
 To release: edit `VERSION` (and `web/package.json`), add a section here, commit, then `git tag v<version>`.
 
+## 0.2.0-alpha.3 (2026-11-01)
+
+* **Backup QBs in the season sim.** Every game is also projected with the team's QB situation flipped (primary
+  QB out, or back from injury). Simulated weeks where the starter misses time give his backup starter volume,
+  and an injured starter who returns early takes the job back. Expected points and player values mix the
+  two by the primary QB's chance of playing: backup QBs gain about one start's worth of ROS points, and
+  fill-in starters lose the weeks their starter may be back for.
+* Implied team totals verified (formula, sign, calibration against actual scoring, live lines vs ESPN, TD
+  response in the backtest); no change needed.
+* Starting-QB assignment is faster (looks back two seasons, groups by team once).
+
 ## 0.2.0-alpha.2 (2026-10-31)
 
 * **Starting QB fix.** Projections now pick the QB who will actually start: the listed starter if active, else the

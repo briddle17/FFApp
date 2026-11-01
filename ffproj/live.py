@@ -155,20 +155,22 @@ def assign_starting_qbs(teams: pd.DataFrame, players: pd.DataFrame, target: pd.D
     # Who actually started each played game: the QB with the most pass attempts in the box score. The
     # schedule's qb_id is the pre-game listing and can be wrong for weeks (it named the backup for five games
     # one starter played in full); it is only the fallback for games whose stats are not in yet.
-    played = teams[teams.played].sort_values(["season", "week"])
-    box = qbs[qbs.game_id.isin(played.game_id)].sort_values("pass_att", ascending=False).drop_duplicates(
+    # This season and last cover every look-back below (career attempts come from `qbs`).
+    played = teams[teams.played & (teams.season >= season - 1)].sort_values(["season", "week"])
+    box = qbs[(qbs.season >= season - 1) & qbs.game_id.isin(played.game_id)].sort_values("pass_att", ascending=False).drop_duplicates(
         ["game_id", "team"]).set_index(["game_id", "team"]).player_id
     played = played.assign(qb_id=[box.get((g, t), q) for g, t, q in zip(played.game_id, played.team, played.qb_id)])
     played = played[played.qb_id.notna()]
-    this = played[played.season == season]
+    by_team = dict(tuple(played[played.season == season].groupby("team")))
+    empty = played.iloc[:0]
+    col = teams.columns.get_loc("qb_id")
     out = teams.copy()
     for i in np.where(m.to_numpy())[0]:
-        row = out.iloc[i]
-        team, listed = row.team, row.qb_id
+        team, listed = out.iat[i, out.columns.get_loc("team")], out.iat[i, col]
         cands = active.get(team, set())
         if not cands or (isinstance(listed, str) and listed in cands):
             continue
-        tg = this[this.team == team]
+        tg = by_team.get(team, empty)
         starts = tg[tg.qb_id.isin(cands)].qb_id.value_counts()
         last = tg.qb_id.iloc[-1] if len(tg) else None
         pick = None
@@ -188,8 +190,48 @@ def assign_starting_qbs(teams: pd.DataFrame, players: pd.DataFrame, target: pd.D
                 "season": mine[(mine.season == season) & (mine.team == team)].groupby("player_id").pass_att.sum(),
                 "career": mine.groupby("player_id").pass_att.sum()}).reindex(sorted(cands)).fillna(0.0)
             pick = score.sort_values(["recent", "season", "career"], ascending=False).index[0]
-        out.iloc[i, out.columns.get_loc("qb_id")] = pick
+        out.iat[i, col] = pick
     return out
+
+
+def flip_qbs(teams: pd.DataFrame, players: pd.DataFrame, target: pd.DataFrame, sitting: pd.DataFrame,
+             rates: pd.Series, season: int, week: int, injured: set[tuple[str, int]]):
+    """Target rows for the same games with each team's QB situation flipped, and each team's primary QB.
+
+    The primary QB (qb1) is who would start with everyone healthy: assign_starting_qbs over all the team's
+    QBs, injured ones included. If he starts in `target`, the alternate removes him so the next QB up starts;
+    if he is sitting hurt, the alternate puts him back. Teams with nobody to flip to are left out.
+    Returns (alternate target, {team: (qb1, qb1 starts in `target`)})."""
+    cols = ["player_id", "name", "position", "team", "opp", "game_id"]
+    hurt = sitting.loc[sitting.position == "QB", cols]
+    games = set(target.game_id)
+    week_rows = (teams.season == season) & (teams.week == week) & teams.game_id.isin(games)
+
+    def starters(t):
+        a = assign_starting_qbs(teams, players, t, season, week, injured)[week_rows]
+        return dict(zip(a.team, a.qb_id))
+
+    base = starters(target)
+    primary = starters(pd.concat([target[cols], hurt], ignore_index=True))
+    drop, add, info = set(), [], {}
+    for team, q in primary.items():
+        if not isinstance(q, str):
+            continue
+        if base.get(team) == q:
+            if ((target.team == team) & (target.position == "QB") & (target.player_id != q)).any():
+                drop.add(q)
+                info[team] = (q, True)
+        elif (hurt.player_id == q).any():
+            add.append(hurt[hurt.player_id == q])
+            info[team] = (q, False)
+    alt = target[~target.player_id.isin(drop)]
+    if add:
+        new = pd.concat(add, ignore_index=True).assign(season=season, week=week)
+        new["p_play"] = new.player_id.map(rates).fillna(APPEAR_DEFAULT)
+        for c in STAT_COLS:
+            new[c] = np.nan
+        alt = pd.concat([alt, new], ignore_index=True)
+    return alt, info
 
 
 def project_week(players: pd.DataFrame, teams: pd.DataFrame, season: int, week: int, scoring: Scoring,
@@ -218,11 +260,14 @@ def project_week(players: pd.DataFrame, teams: pd.DataFrame, season: int, week: 
     sitting = pending[pending.injury.isin(OUT_STATUSES)]
     pending = pending[~pending.injury.isin(OUT_STATUSES)]
     target = pending[["player_id", "name", "position", "team", "opp", "game_id"]].assign(season=season, week=week)
-    target["p_play"] = target.player_id.map(appearance_rates(season, week, players, teams)).fillna(APPEAR_DEFAULT)
+    rates = appearance_rates(season, week, players, teams)
+    target["p_play"] = target.player_id.map(rates).fillna(APPEAR_DEFAULT)
     for c in STAT_COLS:
         target[c] = np.nan
 
-    teams = assign_starting_qbs(teams, players, target, season, week)
+    injured = _injured_weeks(season)
+    teams0 = teams
+    teams = assign_starting_qbs(teams0, players, target, season, week, injured)
     eng = Engine(players, teams, params, target_rows=target)
     f = eng.fit(train_end=season)
     # Whole week: target rows for pending games plus the already-played rows of finished games, whose
@@ -230,6 +275,17 @@ def project_week(players: pd.DataFrame, teams: pd.DataFrame, season: int, week: 
     in_week = lambda d: (d.season == season) & (d.week == week)  # noqa: E731
     pred = eng.predict(f, mask_players=in_week, mask_teams=in_week)
     pred["proj"] = fantasy_points(pred, scoring, expected=True)
+
+    # The same games with each team's QB situation flipped (primary QB out, or back from injury), for the
+    # season sim: a simulated week where the primary QB's availability differs uses these numbers.
+    alt_target, qb1 = flip_qbs(teams0, players, target, sitting, rates, season, week, injured)
+    alt = pd.DataFrame(columns=["player_id", "game_id", "proj_alt"])
+    if qb1:
+        eng2 = Engine(players, assign_starting_qbs(teams0, players, alt_target, season, week, injured), params,
+                      target_rows=alt_target)
+        p2 = eng2.predict(eng2.fit(train_end=season), mask_players=in_week, mask_teams=in_week)
+        p2 = p2[p2.game_id.isin(set(alt_target.game_id)) & p2.team.isin(set(qb1))]
+        alt = p2[["player_id", "game_id"]].assign(proj_alt=fantasy_points(p2, scoring, expected=True))
 
     # Finished games this week: actual results alongside the projection.
     act = players[players.game_id.isin(done_games)].copy()
@@ -262,6 +318,13 @@ def project_week(players: pd.DataFrame, teams: pd.DataFrame, season: int, week: 
     out = pd.concat([out, byes, sits, gone, bye_d], ignore_index=True)
     out = out.merge(slate[["team", "implied", "total_line"]].rename(
         columns={"implied": "team_implied", "total_line": "game_total"}), on="team", how="left")
+    # Flipped teams: every pending skill player gets the alternate number (0 if he is not in it, e.g. the
+    # primary QB removed); everyone else's alternate is his projection.
+    out = out.merge(alt, on=["player_id", "game_id"], how="left")
+    flip = out.team.isin(set(qb1)) & out.game_id.isin(set(alt_target.game_id)) & (out.position != "DST")
+    out["proj_alt"] = np.where(flip, out.proj_alt.astype(float).fillna(0.0), out.proj).astype(float).round(2)
+    out["qb1"] = np.where(flip, out.team.map({t: q for t, (q, _) in qb1.items()}), None)
+    out["qb1_starts"] = np.where(flip, out.team.map({t: s for t, (_, s) in qb1.items()}), True).astype(bool)
 
     if vm is not None:
         pos = out.position.to_numpy()
