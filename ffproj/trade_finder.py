@@ -8,14 +8,9 @@ What can move. You mark players on your roster. Two modes:
 The other side is any 1..max_get of one partner's top POOL players (K and D/ST left out).
 
 Stage 1, screen (every candidate, milliseconds each).
-  * Acceptance: the partner must plausibly say yes, judged for *his* roster (ffproj.team_needs). Each player
-    is worth market x fit to him: near full market for a starter he needs, BENCH_W for a body who would sit,
-    with flex starters and well-covered players in between. What he receives (valued on his roster after the
-    trade) must be worth at least `fair` x what he sends (valued on his roster before it), packages valued with
-    a consolidation curve, (sum v^P)^(1/P), so two mid players are worth less than their sum (a stud costs a
-    premium). Raw market value still has to be in range: he must receive at least MARKET_FLOOR x what he sends
-    (no fleecing a manager of his surplus) and you never send more than OVERPAY x. fairness="market" uses the
-    raw market test alone (the pre-0.3 behaviour).
+  * Market: the partner must plausibly say yes. Package market value uses a consolidation curve,
+    (sum v^P)^(1/P), so two mid players are worth less than their sum (a stud costs a premium); the partner
+    must receive at least `fair` x what it sends, and you never send more than OVERPAY x.
   * Lineups: both rosters are re-set every remaining week with a fast lineup fill (dedicated slots, then flex
     slots narrowest first; identical to the exact Hungarian optimizer for the nested slot structures leagues
     use, checked in tests). A partner whose lineup loses more than `partner_guard` ROS points is dropped.
@@ -27,6 +22,10 @@ Stage 2, simulate (the shortlist, together). Every shortlisted deal, split scena
   shared by every version (common random numbers), so the differences between deals are the deals, not noise.
   Standings, seeds and the playoff bracket come from season.outcomes, exactly as in the analyzer. The partner
   guard is applied again to the simulated result (his ROS lineup points must not fall by more than it).
+Will they accept? Generation stays on market value: the roster view is a prediction about the other manager,
+  not a reason to hide deals. Every result gets a likely yes / maybe / no (trades._likely, the calculator's
+  rule) from the deal's value to the partner's roster (ffproj.team_needs: role, replaceability, need premium)
+  and his simulated gain, with the reasons. `likely_only` drops the likely no's.
 Pickups. A side left with open roster spots fills them with free agents who add at least FA_MIN_GAIN ROS
   lineup points, never a second kicker or D/ST (nobody rosters one all season to cover a bye).
 Ranking. Objectives are Off, Protect (must not get worse by more than its tolerance), Want (weight 1) or
@@ -45,14 +44,11 @@ from . import team_needs as TN
 from .leagues.base import League
 from .simcore import Scorer, WeekSim  # noqa: F401  (Scorer re-exported)
 from .season import outcomes, season_weeks
-from .trades import apply_trade
+from .trades import _likely, apply_trade
 from .variance import VarianceModel
 
 P = 1.4             # consolidation exponent for package market value
 OVERPAY = 1.6       # never send more than this x the market value you receive
-MARKET_FLOOR = 0.8  # the partner never receives less than this x the raw market value he sends: even
-                    # surplus is sold near market (deals below 0.9 almost never ranked in real leagues)
-PRUNE_TOL = 0.85    # slack on the stage-1 acceptance bound (see find)
 PER_PARTNER = 3     # results kept per partner
 POOL = 12           # partner players considered (top by market / our value)
 EXTRA_POOL = 10     # extra players of yours considered in "package" mode
@@ -266,10 +262,10 @@ def find(league: League, info, projs: dict[int, pd.DataFrame], values: pd.DataFr
          preset: str | None = None, fair: float = 0.9, max_give: int = 3, max_get: int = 3,
          partners: list[str] | None = None, want: list[str] | None = None, partner_guard: float | None = 15.0,
          limit: int = 25, depth: str = "standard", base: pd.DataFrame | None = None,
-         vm: VarianceModel | None = None, seed: int = 7, avail=None, needs: bool = True) -> dict:
+         vm: VarianceModel | None = None, seed: int = 7, avail=None, likely_only: bool = False) -> dict:
     """Search, shortlist and (when `vm` and `base` are given) simulate. Without a variance model the ranking
-    uses the stage-1 proxies only (tests, quick previews). `needs`: judge the partner's yes by value to his
-    roster (team_needs); False = raw market value only."""
+    uses the stage-1 proxies only (tests, quick previews). `likely_only`: drop deals the partner would likely
+    turn down (see "Will they accept?")."""
     lv = levels_for(objectives, preset)
     weights = {k: WEIGHTS[v] for k, v in lv.items() if WEIGHTS[v] > 0}
     protect = [k for k, v in lv.items() if v == "protect"]
@@ -277,6 +273,7 @@ def find(league: League, info, projs: dict[int, pd.DataFrame], values: pd.DataFr
     sc = Scorer(league, projs, values, extra_ids=[f.player_id for f in fas], avail=avail)
     waiver = TN.waiver_levels(values)
     prof = TN.profile(league, sc, values)
+    need = {t: TN.need_map(d) for t, d in prof.items()}
     v = values.drop_duplicates("player_id").set_index("player_id")
     mkt = v.market.fillna(0.0).to_dict() if "market" in v else {}
     ours = v.value.fillna(0.0).to_dict()
@@ -389,20 +386,20 @@ def find(league: League, info, projs: dict[int, pd.DataFrame], values: pd.DataFr
         if key not in out_cache:
             ids = active(team.roster)
             out_cache[key] = TN.team_value(sc, ids, [x for x in ids if x not in c_ids], c_ids, mkt, waiver,
-                                           cache=lineup_cache)
+                                           cache=lineup_cache, needs=need[pt])
         out = out_cache[key]
         inc = [s.player_id for s in give_spots]
         if pre and pt in pre:  # the screen's lineup of his roster after the trade (no pickups)
             spots, rows, mask = pre[pt]
             ids = [s.player_id for s in spots if s.slot not in ("IR", "TAXI")]
             inn = TN.team_value(sc, ids, [x for x in active(spots) if x not in inc], inc, mkt, waiver,
-                                labels=labels, cache=lineup_cache, lineup=(rows, mask))
+                                labels=labels, cache=lineup_cache, lineup=(rows, mask), needs=need[pt])
         else:
             spots, _ = _roster_after(team, {s.platform_id for s in c}, give_spots, league.roster_size, sc.value)
             after = active(spots)
             inn = TN.team_value(sc, after, [x for x in after if x not in inc], inc, mkt, waiver, labels=labels,
-                                cache=lineup_cache)
-        vin, vout = package_value(inn["value"]), package_value(out["value"])
+                                cache=lineup_cache, needs=need[pt])
+        vin, vout = TN.roster_package(inn["value"]), TN.roster_package(out["value"])
         return {"ratio": vin / max(vout, 1.0), "in": inn, "out": out, "value_in": vin, "value_out": vout}
 
     others = [t for t in league.teams if t != me and (not partners or t in partners)]
@@ -415,18 +412,9 @@ def find(league: League, info, projs: dict[int, pd.DataFrame], values: pd.DataFr
                       key=lambda s: -(mkt.get(s.player_id, 0) + ours.get(s.player_id, 0)))[:POOL]
         gets = [c for k in range(1, max_get + 1) for c in itertools.combinations(pool, k)]
         get_mv = np.array([package_value([mkt.get(s.player_id, 0) for s in c]) for c in gets])
-        # Cheap bound before the exact acceptance test: what he receives is worth at most its market value to
-        # him (fit <= 1); what he sends is worth at least market x his single-player fits (two players at a
-        # position leave a bigger hole together, so this understates it; PRUNE_TOL covers mixed packages).
-        fout = {x["player_id"]: x["fit"] for x in prof[pt]["players"]}
-        get_fv = np.array([package_value([mkt.get(s.player_id, 0) * fout.get(s.player_id, 1.0) for s in c])
-                           for c in gets])
         for g in gives:
             gm = give_mv[g]
-            low = MARKET_FLOOR if needs else fair
-            ok = (gm >= low * get_mv) & (gm <= OVERPAY * np.maximum(get_mv, 1.0))
-            if needs:
-                ok &= gm >= fair * PRUNE_TOL * get_fv
+            ok = (gm >= fair * get_mv) & (gm <= OVERPAY * np.maximum(get_mv, 1.0))
             ok = np.where(ok)[0]
             for i in ok:
                 c = gets[i]
@@ -440,11 +428,8 @@ def find(league: League, info, projs: dict[int, pd.DataFrame], values: pd.DataFr
                 s_ = screen(d)
                 if not np.isfinite(s_):
                     continue
-                acc = accept(pt, c, give_spots, pre=d["lineups"]) if needs else None
-                if acc is not None and acc["ratio"] < fair:
-                    continue
                 cands.append({"partner": pt, "give": g, "get": tuple(s.platform_id for s in c), "screen": s_,
-                              "fast": d, "give_market": gm, "get_market": float(get_mv[i]), "accept": acc,
+                              "fast": d, "give_market": gm, "get_market": float(get_mv[i]),
                               "_give": give_spots, "_get": list(c)})
 
     cands.sort(key=lambda c: (-c["screen"], len(c["give"]) + len(c["get"])))
@@ -462,16 +447,17 @@ def find(league: League, info, projs: dict[int, pd.DataFrame], values: pd.DataFr
                 "value": ours.get(s.player_id), "market": mkt.get(s.player_id),
                 "locked_this_week": bool(sc.locked0[sc.idx.get(s.player_id, len(sc.idx))])}
 
-    def why(c) -> dict | None:
-        """What the partner sees: each player's role and value to his roster, and his needs."""
-        if c.get("accept") is None:
-            return None
-        a = accept(c["partner"], tuple(c["_get"]), c["_give"], labels=True)  # labels for the deals shown
+    def why(c, them: dict) -> dict:
+        """Will he accept: each player's role and value to his roster, his needs, and the verdict (with his
+        simulated / screened gain in `them`)."""
+        a = accept(c["partner"], tuple(c["_get"]), c["_give"], labels=True)
         side = lambda spots, x: [{"name": s.name, "position": s.position, "role": lab, "fit": f}  # noqa: E731
                                  for s, lab, f in zip(spots, x["label"], x["fit"])]
         fills = sorted({s.position for s, lab in zip(c["_give"], a["in"]["label"])
                         if lab != "bench" and s.position in prof[c["partner"]]["needs"]})
-        return {"ratio": a["ratio"], "value_in": a["value_in"], "value_out": a["value_out"],
+        likely = _likely((them.get("ros") or {}).get("delta") or 0.0,
+                         (them.get("champ_odds") or {}).get("delta") or 0.0, edge(c), a)
+        return {"likely": likely, "ratio": a["ratio"], "value_in": a["value_in"], "value_out": a["value_out"],
                 "they_get": side(c["_give"], a["in"]), "they_give": side(c["_get"], a["out"]),
                 "gain_ppw": a["in"]["gain"], "loss_ppw": a["out"]["gain"],
                 "needs": prof[c["partner"]]["needs"], "fills": fills}
@@ -532,12 +518,20 @@ def find(league: League, info, projs: dict[int, pd.DataFrame], values: pd.DataFr
             c["metrics"], c["dropped"], c["added"] = _fast_metrics(c["fast"]), c["fast"]["dropped"], {}
             c["score"] = c["screen"]
 
+    for c in shortlist:
+        c["why"] = why(c, c["metrics"][c["partner"]])
+        if likely_only and c["why"]["likely"] == "no":
+            c["score"] = -np.inf
+    for p in plans:
+        p["why"] = [why(c, p["metrics"][c["partner"]]) for c in p["combo"]]
+        if likely_only and any(w["likely"] == "no" for w in p["why"]):
+            p["score"] = -np.inf
     ranked = _diverse(_variants([c for c in shortlist if np.isfinite(c["score"])]), limit, PER_PARTNER,
                       key="score", tol=0.05)
     trades = [{"partner": c["partner"], "give": [player(s) for s in c["_give"]],
                "get": [player(s) for s in c["_get"]], "score": c["score"], "me": c["metrics"][me],
                "them": c["metrics"][c["partner"]], "market_give": c["give_market"], "market_get": c["get_market"],
-               "market_edge": edge(c), "dropped": c["dropped"], "added": c["added"], "accept": why(c),
+               "market_edge": edge(c), "dropped": c["dropped"], "added": c["added"], "accept": c["why"],
                "value_edge": sum(ours.get(s.player_id, 0) for s in c["_get"]) -
                              sum(ours.get(s.player_id, 0) for s in c["_give"]),
                "win_win": (c["metrics"][me]["ros"]["delta"] or 0) > 0 and (c["metrics"][c["partner"]]["ros"]["delta"] or 0) > 0,
@@ -547,7 +541,7 @@ def find(league: League, info, projs: dict[int, pd.DataFrame], values: pd.DataFr
     scenarios = [{"score": p["score"], "me": p["metrics"][me], "dropped": p["dropped"], "added": p["added"],
                   "trades": [{"partner": c["partner"], "give": [player(s) for s in c["_give"]],
                               "get": [player(s) for s in c["_get"]], "them": p["metrics"][c["partner"]],
-                              "market_edge": edge(c), "accept": why(c)} for c in p["combo"]]}
+                              "market_edge": edge(c), "accept": w} for c, w in zip(p["combo"], p["why"])]}
                  for p in plans[:8]]
     return {"trades": trades, "scenarios": scenarios, "searched": searched, "packages": len(gives), "me": me,
             "levels": lv, "simulated": (len(shortlist) + len(plans)) if simulate else 0,

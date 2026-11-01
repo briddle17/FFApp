@@ -44,9 +44,9 @@ const LEVELS: { value: ObjectiveLevel; label: string }[] = [
   { value: "off", label: "Off" }, { value: "protect", label: "Protect" }, { value: "want", label: "Want" }, { value: "priority", label: "Priority" },
 ];
 const FAIRNESS: { value: FindFairness; label: string; hint: string }[] = [
-  { value: "realistic", label: "Realistic", hint: "Worth it to their roster: each player is valued by the role he'd fill for them (a starter they need near full market, a flex piece less, a bench body a quarter), and their starting lineup loses no more than 15 points the rest of the way." },
-  { value: "win_win", label: "Win-win", hint: "Worth it to their roster, and their lineup gets better too. The easiest deals to get accepted." },
-  { value: "market", label: "Market only", hint: "Fair on raw trade-market value, ignoring their roster and however much it hurts their lineup." },
+  { value: "realistic", label: "Realistic", hint: "Fair on the trade market, and their starting lineup loses no more than 15 points the rest of the way." },
+  { value: "win_win", label: "Win-win", hint: "Fair on the trade market, and their lineup gets better too. The easiest deals to get accepted." },
+  { value: "market", label: "Market only", hint: "Fair on the trade market, however much it hurts their lineup. They may still say yes." },
 ];
 const DEPTHS: { value: FindDepth; label: string; hint: string }[] = [
   { value: "quick", label: "Quick", hint: "Simulates the 30 most promising deals (about 3 seconds)" },
@@ -103,19 +103,29 @@ function MetricGrid({ m, levels }: { m: FoundMetrics; levels: Levels }) {
   );
 }
 
-/** Why the partner would say yes: what the deal is worth to his roster. */
+const LIKELY = {
+  yes: { text: "Likely yes", tone: "good" as const },
+  maybe: { text: "Maybe", tone: "warn" as const },
+  no: { text: "Likely no", tone: "bad" as const },
+};
+
+/** Will they accept: the deal valued for their roster, with the reasons. */
 function Accept({ a }: { a: FoundAccept }) {
-  const r = a.ratio;
-  const tone = r >= 1.05 ? "text-good" : r >= 0.9 ? "text-warn" : "text-bad";
   const who = (xs: FoundAccept["they_get"]) => xs.map((p) => `${p.name} (${ROLE_LABEL[p.role]} ${Math.round(p.fit * 100)}%)`).join(", ");
   return (
     <p className="text-[12px] text-muted"
-      title="Each player valued for their roster: market value x the share a player in that role is worth to them (starter near 100%, flex less, bench 25%), adjusted for how well the rest of their roster covers him">
-      Their side: <span className={cn("num font-semibold", tone)}>{r.toFixed(2)}x</span> by their roster.
+      title="Each player valued for their roster: market value x what a player in that role is worth to them (starter near 100%, flex less, bench 25%, up to 125% for a starter at a position they badly need), adjusted for how well the rest of their roster covers him. Yes at 1.05x, or 0.95x when their projected lineup and title odds improve; maybe at 0.9x.">
+      Their side: <span className="num font-semibold text-fg">{a.ratio.toFixed(2)}x</span> by their roster.
       {" "}They get {who(a.they_get)}; they give {who(a.they_give)}.
       {a.fills.length > 0 && <> Fills their {a.fills.join("/")} need.</>}
     </p>
   );
+}
+
+function LikelyBadge({ a }: { a: FoundAccept | null }) {
+  if (!a) return null;
+  const l = LIKELY[a.likely];
+  return <Badge tone={l.tone} title="Would they accept? Judged by what the deal is worth to their roster and what it does to their lineup">{l.text}</Badge>;
 }
 
 function Them({ m, name }: { m: FoundMetrics; name: string }) {
@@ -183,6 +193,7 @@ function TradeCard({ t, rank, levels, names, me, onOpen }: { t: FoundTrade; rank
         <span className="num grid size-6 place-items-center rounded-full bg-surface-3 text-[12px] font-bold">{rank}</span>
         <h4 className="min-w-0 truncate text-[14px] font-semibold">with {names[t.partner] ?? t.partner}</h4>
         <FitBadge score={t.score} />
+        <LikelyBadge a={t.accept} />
         {t.win_win && <Badge tone="good" title="Both starting lineups improve rest of season">Win-win</Badge>}
         <Badge tone={m.tone} title="Trade-market (FantasyCalc) value of what you get vs what you give, with a premium for the better single player">{m.text}</Badge>
       </div>
@@ -224,6 +235,7 @@ function ScenarioCard({ s, rank, levels, names, me, onOpen }: { s: FoundScenario
             <div key={t.partner} className="rounded-lg border border-line bg-surface-2 p-2.5">
               <div className="mb-2 flex flex-wrap items-center gap-2 text-[12px]">
                 <span className="font-semibold">{names[t.partner] ?? t.partner}</span>
+                <LikelyBadge a={t.accept} />
                 <Badge tone={m.tone}>{m.text}</Badge>
                 <span className={cn("num", toneClass(dir(t.them.ros?.delta, PTS_EPS)))} title="Their rest-of-season lineup points">them {dPts(t.them.ros?.delta)}</span>
                 <Button size="sm" variant="ghost" className="ml-auto" onClick={() => onOpen(t.partner, t.give.map((p) => p.platform_id), t.get.map((p) => p.platform_id))}>
@@ -296,6 +308,7 @@ export function Finder({ leagueKey, me, teams, onOpen }: {
   const [maxGet, setMaxGet] = useState(3);
   const [want, setWant] = useState<string[]>([]);
   const [partner, setPartner] = useState("");
+  const [likelyOnly, setLikelyOnly] = useState(false);
   const [body, setBody] = useState<TradeFindIn | null>(null);
   const [view, setView] = useState<View>("best");
   const q = useTradeFind(leagueKey, body);
@@ -305,8 +318,8 @@ export function Finder({ leagueKey, me, teams, onOpen }: {
   const current = useMemo<TradeFindIn>(() => ({
     team_id: me.team_id, marked, mode, must_all: mustAll, objectives: levels, depth, fairness,
     max_give: Math.max(maxGive, mode === "only" ? marked.length : 1), max_get: maxGet,
-    partners: partner ? [partner] : null, want: want.length ? want : null,
-  }), [me.team_id, marked, mode, mustAll, levels, depth, fairness, maxGive, maxGet, partner, want]);
+    partners: partner ? [partner] : null, want: want.length ? want : null, likely_only: likelyOnly,
+  }), [me.team_id, marked, mode, mustAll, levels, depth, fairness, maxGive, maxGet, partner, want, likelyOnly]);
   const stale = body !== null && JSON.stringify(body) !== JSON.stringify(current);
   const toggle = (id: string) =>
     setMarked((cur) => (cur.includes(id) ? cur.filter((x) => x !== id) : cur.length >= MAX_MARKED ? cur : [...cur, id]));
@@ -342,6 +355,8 @@ export function Finder({ leagueKey, me, teams, onOpen }: {
               <Segmented<FindFairness> label="Fairness" value={fairness} onChange={setFairness} className="w-full sm:w-auto"
                 options={FAIRNESS.map((f) => ({ value: f.value, label: f.label }))} />
             </Field>
+            <Switch checked={likelyOnly} onChange={setLikelyOnly}
+              label="Hide deals they'd likely turn down (judged by what the deal is worth to their roster)" />
           </div>
           <div className="space-y-3">
             <div className="flex flex-wrap gap-2">
@@ -397,7 +412,7 @@ export function Finder({ leagueKey, me, teams, onOpen }: {
           {q.isFetching && (
             <div className="flex items-center gap-2 rounded-lg border border-line bg-surface-2 px-3 py-2 text-[13px] text-muted" role="status">
               <Loader2 className="size-4 animate-spin text-accent" aria-hidden />
-              Screening every deal their rosters would consider, then playing out the season for the most promising ones&hellip; {depthDef.hint.match(/\(.*\)/)?.[0]}
+              Screening every market-fair deal, then playing out the season for the most promising ones&hellip; {depthDef.hint.match(/\(.*\)/)?.[0]}
             </div>
           )}
           {q.isError && <ErrorState error={q.error} onRetry={() => q.refetch()} title="Could not search trades" />}
@@ -412,7 +427,7 @@ export function Finder({ leagueKey, me, teams, onOpen }: {
                   ]} />
                 <p className="min-w-0 flex-1 text-[12px] text-muted">
                   {view === "best"
-                    ? `${d.searched.toLocaleString()} deals screened; the ${d.simulated} most promising played out ${d.n_sims.toLocaleString()} times each through the rest of the season and playoffs.`
+                    ? `${d.searched.toLocaleString()} market-fair deals screened; the ${d.simulated} most promising played out ${d.n_sims.toLocaleString()} times each through the rest of the season and playoffs.`
                     : "Your marked players sent to different teams in separate deals, simulated together."}
                 </p>
               </div>

@@ -283,8 +283,8 @@ def _trade_league():
 def test_finder_finds_the_positional_swap_the_market_calls_fair():
     from ffproj import trade_finder as F
     lg, projs, vals, info = _trade_league()
-    # Market only: b_wr1 would help more but a_rb2 (50) is not enough for him (60).
-    res = F.find(lg, info, projs, vals, "a", ["a_rb2"], mode="only", objectives={"ros": "want"}, needs=False)
+    # b_wr1 would help more but the market says a_rb2 (50) is not enough for him (60).
+    res = F.find(lg, info, projs, vals, "a", ["a_rb2"], mode="only", objectives={"ros": "want"})
     top = res["trades"][0]
     assert top["partner"] == "b" and [p["platform_id"] for p in top["get"]] == ["b_wr2"]
     assert top["me"]["ros"]["delta"] == pytest.approx(3 * 22.0)   # WR slot 2 -> 24, three weeks
@@ -294,21 +294,21 @@ def test_finder_finds_the_positional_swap_the_market_calls_fair():
         assert [p["platform_id"] for p in t["give"]] == ["a_rb2"]
 
 
-def test_finder_judges_the_partner_by_his_roster():
+def test_finder_says_whether_the_partner_would_accept():
     from ffproj import trade_finder as F
     lg, projs, vals, info = _trade_league()
     res = F.find(lg, info, projs, vals, "a", ["a_rb2"], mode="only", objectives={"ros": "want"})
     deals = {(t["partner"], tuple(p["platform_id"] for p in t["get"])): t for t in res["trades"]}
-    # b has WR depth and a 3-point RB: by his roster, his WR1 (covered by his WR2) for a starting RB is a yes.
-    top = res["trades"][0]
-    assert top["partner"] == "b" and [p["platform_id"] for p in top["get"]] == ["b_wr1"]
-    assert top["me"]["ros"]["delta"] == pytest.approx(3 * 26.0)
-    assert top["them"]["ros"]["delta"] == pytest.approx(3 * (22.0 - 4.0))
-    acc = top["accept"]
-    assert acc["ratio"] >= 0.9 and acc["they_get"][0]["role"] == "starter" and acc["fills"] == ["RB"]
-    # c: the market says a_rb2 (50) for c_wr (40) is fair, but c would bench his own RB to start him and lose
-    # his only real WR: a no by his roster.
+    # b has a 3-point RB: a starting RB for his bench WR fills his need and lifts his lineup.
+    acc = deals[("b", ("b_wr2",))]["accept"]
+    assert acc["likely"] == "yes" and acc["they_get"][0]["role"] == "starter" and acc["fills"] == ["RB"]
+    assert acc["they_give"][0]["role"] == "bench"
+    # c: the market calls a_rb2 (50) for c_wr (40) fair, but c would lose his only real WR (13 points a week):
+    # the partner guard drops it.
     assert ("c", ("c_wr",)) not in deals
+    assert all(t["accept"]["likely"] in ("yes", "maybe", "no") for t in res["trades"])
+    res2 = F.find(lg, info, projs, vals, "a", ["a_rb2"], mode="only", objectives={"ros": "want"}, likely_only=True)
+    assert all(t["accept"]["likely"] != "no" for t in res2["trades"])
 
 
 def test_pickups_skip_a_second_kicker_or_defense():

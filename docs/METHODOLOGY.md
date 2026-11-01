@@ -338,11 +338,11 @@ Each goal is set to Off, **Protect**, **Want** (weight 1) or **Priority** (weigh
 * **Presets** set the levels: Balanced, Win this week, Title push, Make the playoffs, Raise my floor, Boom potential.
 
 **Stage 1: screen every deal** (a few milliseconds each).
-1. **Acceptance, judged for the partner's roster** (`ffproj/team_needs.py`, below). Each player is worth market × fit *to the team holding him*. What the partner receives (valued on his roster after the trade) must be worth at least 0.9× what he sends (valued on his roster before it). Packages are valued as `(Σ v^1.4)^(1/1.4)`, so two mid players are worth less than their sum (a stud costs a premium). Raw FantasyCalc value still has to be in range: the partner receives at least 0.8× the raw market value he sends (even surplus is sold near market), and you never send more than 1.6×. This is what stops "two QBs for an RB" in a 1QB league: the second QB is worth a quarter of his market value to a team that would bench him.
+1. **Market screen.** A package is valued as `(Σ v^1.4)^(1/1.4)` of FantasyCalc values, so two mid players are worth less than their sum (a stud costs a premium). The partner must receive at least 0.9× what they send, and you never send more than 1.6×.
 2. **Partner realism**, set by the fairness setting:
-   * **Realistic**: the roster test above, and the partner's ROS lineup loses at most 15 points. The 15-point guard is checked again on the simulated result in stage 2.
-   * **Win-win**: the roster test, and the partner's lineup must improve.
-   * **Market only**: the old test: raw market value only (partner receives ≥ 0.9× what he sends), no lineup filter.
+   * **Realistic**: the partner's ROS lineup loses at most 15 points. This is the calculator's "maybe" line. It is checked again on the simulated result in stage 2.
+   * **Win-win**: the partner's lineup must improve.
+   * **Market only**: no lineup filter.
 3. **Lineups.** Both rosters are re-set every remaining week with a fast lineup fill: dedicated slots first, then flex slots from narrowest eligibility to widest. For the nested slot structures leagues use, this matches the exact (Hungarian) optimizer, which a test checks. This week respects platform locks: a starter whose game is over keeps his slot, and a player traded in after his game can't score for you this week.
 4. **Proxies.** Each goal gets a quick stand-in:
    * Win this week: a normal approximation of the matchup.
@@ -360,8 +360,10 @@ Checks against the existing code:
 
 **Pickups.** A side left with open roster spots fills them with free agents adding at least 3 ROS lineup points (more than a single bye-week fill-in), and never a second kicker or D/ST: before this rule almost every deal "picked up" one, worth a few points in his starter's bye week, which also padded the partner's numbers past the 15-point guard.
 
+**Will they accept?** Generation stays on market value: what a deal is worth to the partner's roster is a prediction about the other manager, not a reason to hide deals from you. Every result is labelled likely yes / maybe / no by the calculator's rule (below), from the deal's value to his roster and his simulated gain, with the reasons: his role for each player, and which of his needs the deal fills. "Hide deals they'd likely turn down" (off by default) drops the no's. (0.3.0-alpha.1 used the roster test as a filter; it hid market-fair deals, cost 50% more search time, and is now a label.)
+
 **Results.**
-* Each deal says what it is worth to the partner's roster ("1.13x by their roster"), each player's role for them, and which of their needs it fills.
+* Each deal shows the likely yes / maybe / no, what it is worth to the partner's roster ("1.02x by their roster"), each player's role for them, and which of their needs it fills.
 * Deals that differ only by one swapped incoming player are folded into "Also works: X instead of Y".
 * Split scenarios (marked players sent to different teams) are simulated in the same batch.
 * "Open in calculator" loads a deal into the calculator for the week-by-week breakdown.
@@ -372,12 +374,14 @@ Every remaining week each team starts its best lineup. What a player is worth *t
 * **Role.** A start in a dedicated position slot counts 1.0, a start in a flex slot 0.65 (a flex starter is a lineup decision, not a fixture), and a QB in a superflex/OP slot 1.0 (the slot exists to start QBs). Dedicated slots take the best at the position, so a position's starters beyond its dedicated slots are its flex starters. Role = the points-weighted share of remaining weeks in those slots.
 * **Replaceability.** A team does not lose a player's points when he leaves, it loses the gap to whoever fills the spot, from any position the slot takes. Replaceability = that gap / his starting points above the waiver level (the best 3 free agents at his position): 1 when nobody on the roster beats the waiver wire for his spot, near 0 for a flex WR whose spot an RB4 fills almost as well.
 * **Fit** = 0.25 + 0.75 × role × (0.4 + 0.6 × replaceability). The role dominates: a dedicated starter stays core even when his bench covers him (a superflex QB whose spot a WR could fill is still the QB); replaceability separates the flex and depth pieces a team would actually give up. 0.25 is the floor for a player who would sit (depth, a trade chip): managers value a starter far more than someone they would have to consider starting over someone else.
+* **Need premium.** Market value is league-wide demand, and a team with a hole pays more. A player who would start (role ≥ 0.5) at one of the team's need positions is worth up to 25% above market to it, in full once the need reaches 5 points per week above the league's median team. Example: WillthePill99 ranks 12th of 12 at QB with an RB in the superflex (an average QB would add 10 points a week), so Lamar is worth 118% of his market value to them.
+* **Packages** of these values use `(Σ v^1.15)^(1/1.15)`: fit already discounts players who would not start, so the raw-market curve's "extra bodies are worth less" (exponent 1.4) would count that twice. What is left is a stud premium.
 
 Typical fits on the two test leagues: lone starters 0.9–1.0, starters with a good backup 0.8, superflex QBs 0.65–0.72, flex players 0.5–0.78, bench 0.25–0.36.
 
 **Profiles** (Analyzer table, trade-finder cards), per team and position: points per week from that position's starters (flex included) and league rank; flex usage by position; **upgrade value** (points per week a league-median starter at the position would add to this lineup in this league's slots: positional value for this roster); fragility (points per week lost if the top player there goes down); **needs** (upgrade value at least 0.5/week above the league's median team, at a position where the team ranks in the bottom half: needs are relative, since every roster gains most from RB/WR help); **surplus** (players at or above the roster's median market value whose fit is 0.5 or less).
 
-The calculator's "would they accept" uses the same test: yes at ≥ 1.05× by their roster, maybe at ≥ 0.9×, no below, and no whenever their ROS lineup loses 15+ points.
+**Would they accept** (calculator verdict and the trade finder's label): no whenever their ROS lineup loses 15+ points; yes at ≥ 1.05× by their roster, or at ≥ 0.95× when their projected lineup and title odds both improve; maybe at ≥ 0.9×; no below.
 
 ## 13. Injuries: return timetables, injury risk, and pre-kickoff alerts
 

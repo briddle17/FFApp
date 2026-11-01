@@ -13,7 +13,12 @@ wire for his spot, near 0 for a flex WR whose spot an RB4 fills almost as well.
 Value to a team. market x fit, fit = BENCH_W + (1 - BENCH_W) x role x (REP_FLOOR + (1 - REP_FLOOR) x
 replaceability), for players leaving (gap left behind) and arriving (gap filled). The role dominates: a
 dedicated starter stays core even when his bench covers him (a superflex QB whose spot a WR could fill is
-still the QB), while replaceability separates the flex and depth pieces a team would actually part with. A clear starter is valued near full market; a body who would sit or barely
+still the QB), while replaceability separates the flex and depth pieces a team would actually part with.
+Need premium: market value is league-wide demand, and a team with a hole pays more. A player who would start at
+one of the team's need positions (see Profiles) is worth up to NEED_PREMIUM above market to it, in full once
+the need reaches NEED_FULL points per week above the league's median team. Packages of these values use a mild
+consolidation curve (ROSTER_P): fit already discounts players who would not start, so the raw-market curve's
+"extra bodies are worth less" would count that twice; what is left is a stud premium. A clear starter is valued near full market; a body who would sit or barely
 move the lineup keeps BENCH_W (depth, a trade chip). The trade finder and calculator use it to judge whether a
 partner would say yes: what he receives, valued for *his* roster, against what he gives up.
 
@@ -35,6 +40,9 @@ FLEX_W = 0.65      # a flex starter vs a dedicated starter
 SKILL = ["QB", "RB", "WR", "TE"]
 SUPER = {"SUPERFLEX", "OP"}
 REP_FLOOR = 0.4    # replaceability adjusts the role, it does not erase it
+NEED_PREMIUM = 0.25  # most a starter at a need position is worth above market to that team
+NEED_FULL = 5.0      # need (points per week above the league's median team) that earns the full premium
+ROSTER_P = 1.15      # consolidation exponent for packages of roster values (a stud premium)
 SURPLUS_FIT = 0.5  # value to his own team at or below this share of market = surplus
 WAIVER_DEPTH = 3   # waiver level = average points per game of the best N free agents at the position
 
@@ -48,6 +56,17 @@ def waiver_levels(values) -> dict[str, float]:
         v = v[~v.injury.fillna("").isin(["IR", "Out", "PUP", "Suspended", "Doubtful", "NFI"])]
     return {p: float(g.nlargest(WAIVER_DEPTH, "ros_ppg").ros_ppg.mean())
             for p, g in v.dropna(subset=["ros_ppg"]).groupby("position")}
+
+
+def roster_package(v) -> float:
+    """Package value of roster values: (sum v^ROSTER_P)^(1/ROSTER_P)."""
+    v = np.clip(np.asarray(v, float), 0, None)
+    return float((v ** ROSTER_P).sum() ** (1 / ROSTER_P)) if len(v) else 0.0
+
+
+def need_map(team_profile: dict) -> dict[str, float]:
+    """{position: need in points per week} for a team's need positions (profile()["needs"])."""
+    return {p: team_profile["positions"][p]["need"] for p in team_profile.get("needs", [])}
 
 
 def fit_of(role, rep):
@@ -111,12 +130,14 @@ def roles(sc, rows: np.ndarray, mask: np.ndarray, kinds: np.ndarray | None = Non
 
 
 def team_value(sc, with_ids: list[str], without_ids: list[str], moving: list[str], market: dict,
-               waiver: dict, labels: bool = True, cache: dict | None = None, lineup=None) -> dict:
+               waiver: dict, labels: bool = True, cache: dict | None = None, lineup=None,
+               needs: dict[str, float] | None = None) -> dict:
     """What `moving` is worth to a team whose roster is `with_ids` with them and `without_ids` without them.
     Returns {"value": package values (list, per moving player), "fit": per player, "role": per player,
     "label": per player (with `labels`), "replace": shared replaceability, "gain": lineup points per week they
     are worth to the team}. `cache`: {roster: lineup total} shared across calls (the trade finder); `lineup`:
-    (rows, starter mask) of `with_ids` already computed by the caller."""
+    (rows, starter mask) of `with_ids` already computed by the caller; `needs`: need_map of the team, for the
+    need premium (players who would start there: role >= 0.5)."""
     if lineup is not None and all(p in with_ids for p in moving):
         rw, mask = lineup
         tot_w = np.where(mask, sc.pts[rw], 0.0).sum(axis=0)
@@ -138,6 +159,10 @@ def team_value(sc, with_ids: list[str], without_ids: list[str], moving: list[str
     kinds = slot_kinds(sc, rw, mask)
     role = roles(sc, rw, mask, kinds)[loc]
     fit = fit_of(role, rep)
+    if needs:
+        pos = sc.pos[rw[loc]]
+        prem = np.array([1 + NEED_PREMIUM * min(max(needs.get(p, 0.0), 0.0) / NEED_FULL, 1.0) for p in pos])
+        fit = fit * np.where(role >= 0.5, prem, 1.0)
     return {"value": [market.get(p, 0.0) * f for p, f in zip(moving, fit)], "fit": fit.tolist(),
             "role": role.tolist(), "replace": rep, "gain": gain / max(len(sc.weeks), 1),
             "label": [role_label(kinds[i], sc.pts[rw[i]]) for i in loc] if labels else None}

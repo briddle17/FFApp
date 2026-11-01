@@ -10,6 +10,18 @@ the single source (read by `ffproj.__version__`, the API, and the web build).
 Within 0.x, bump the minor version for a new feature area and the patch version for fixes.
 To release: edit `VERSION` (and `web/package.json`), add a section here, commit, then `git tag v<version>`.
 
+## 0.3.0-alpha.2 (2026-11-01)
+
+* **"Will they accept" is a label, not a filter.** The trade finder generates deals by market value again
+  (0.9x, partner guard, re-checked on the simulation) and labels each likely yes / maybe / no with the
+  reasons; "Hide deals they'd likely turn down" is an option. Package searches are back to their old speed.
+* **Need premium.** A starter at a position a team badly needs is worth up to 25% above market to it.
+* **No double discount.** Packages of roster values use a mild stud premium (exponent 1.15) instead of the
+  raw-market curve (1.4), which counted bench players twice.
+* **Calculator.** A deal about even for the partner's roster (>= 0.95x) that improves his projected lineup
+  and title odds is a "yes". Example: Lamar + McMillan + Pickens for Walker + Flowers went from "no" (0.82x)
+  to "yes" (0.98x, Lamar fills their 12th-ranked QB spot; their lineup +7 points).
+
 ## 0.3.0-alpha.1 (2026-11-01)
 
 * **Team needs.** New `ffproj/team_needs.py`: each team's starters by position (flex and superflex included),

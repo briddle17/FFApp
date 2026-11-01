@@ -442,6 +442,7 @@ class FindIn(BaseModel):
     max_get: int = 3
     partners: list[str] | None = None
     want: list[str] | None = None     # positions the incoming side must include
+    likely_only: bool = False         # hide deals the partner would likely turn down
     season: int | None = None
     week: int | None = None
 
@@ -481,7 +482,7 @@ def trade_find(key: str, body: FindIn):
                                 fair=fair, partner_guard=guard, max_give=min(max(body.max_give, 1), 4),
                                 max_get=min(max(body.max_get, 1), 3), partners=body.partners, want=body.want,
                                 depth=body.depth, base=c["base"], vm=vm, avail=c["avail"],
-                                needs=body.fairness != "market")
+                                likely_only=body.likely_only)
         res["team_names"] = {t.team_id: t.name for t in lg.teams.values()}
         res["week"] = week
         res["has_matchup"] = week <= c["info"].reg_season_end

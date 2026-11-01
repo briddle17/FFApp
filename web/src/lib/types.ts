@@ -808,6 +808,8 @@ export interface TradeFindIn {
   max_get: number;
   partners?: string[] | null;
   want?: string[] | null;
+  /** Hide deals the partner would likely turn down. */
+  likely_only?: boolean;
 }
 
 export interface MetricDelta {
@@ -846,8 +848,9 @@ export interface FoundTrade {
   accept: FoundAccept | null;
 }
 
-/** Why the partner would say yes: what each player is worth to his roster. */
+/** Will the partner accept: what each player is worth to his roster, and the verdict. */
 export interface FoundAccept {
+  likely: "yes" | "maybe" | "no";
   ratio: number;
   value_in: number;
   value_out: number;

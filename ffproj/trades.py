@@ -172,8 +172,8 @@ def acceptance(league: League, after: League, projs, values, me: str, partner: s
         return None
     from . import team_needs as TN
     from .simcore import Scorer
-    from .trade_finder import package_value
     sc = Scorer(league, projs, values, avail=avail)
+    need = {t: TN.need_map(d) for t, d in TN.profile(league, sc, values).items()}
     mkt = dict(zip(values.player_id, values.market.fillna(0.0)))
     waiver = TN.waiver_levels(values)
     name = {s.player_id: s.name for t in league.teams.values() for s in t.roster}
@@ -184,11 +184,13 @@ def acceptance(league: League, after: League, projs, values, me: str, partner: s
         s_ids = [s.player_id for s in o.roster if s.platform_id in sends and s.player_id]
         g_ids = [s.player_id for s in src.roster if s.platform_id in gets and s.player_id]
         before, aft = active(o.roster), active(after.teams[t].roster)
-        vo = TN.team_value(sc, before, [x for x in before if x not in s_ids], s_ids, mkt, waiver) if s_ids else None
+        vo = TN.team_value(sc, before, [x for x in before if x not in s_ids], s_ids, mkt, waiver,
+                           needs=need[t]) if s_ids else None
         g_in = [x for x in g_ids if x in aft]
-        vi = TN.team_value(sc, aft, [x for x in aft if x not in g_in], g_in, mkt, waiver) if g_in else None
-        v_in = package_value(vi["value"]) if vi else 0.0
-        v_out = package_value(vo["value"]) if vo else 0.0
+        vi = TN.team_value(sc, aft, [x for x in aft if x not in g_in], g_in, mkt, waiver,
+                           needs=need[t]) if g_in else None
+        v_in = TN.roster_package(vi["value"]) if vi else 0.0
+        v_out = TN.roster_package(vo["value"]) if vo else 0.0
         side = lambda ids, v: [{"name": name.get(p), "role": lab, "fit": f}  # noqa: E731
                                for p, lab, f in zip(ids, v["label"], v["fit"])] if v else []
         out[t] = {"ratio": v_in / max(v_out, 1.0), "value_in": v_in, "value_out": v_out,
@@ -221,15 +223,19 @@ def verdict(mine: dict, theirs: dict, s_me: dict, s_them: dict, you_get: dict, y
     return {"this_week_win_delta": now, "ros_points_delta": ros, "playoff_delta": po, "title_delta": title,
             "partner_ros_points_delta": their_ros, "partner_title_delta": their_title,
             "market_edge": market_edge, "value_edge": you_get["value"] - you_give["value"], "flags": flags,
-            "partner_likely": _likely(their_ros, market_edge, acc)}
+            "partner_likely": _likely(their_ros, their_title, market_edge, acc)}
 
 
-def _likely(their_ros: float, market_edge: float, acc: dict | None) -> str:
+def _likely(their_ros: float, their_title: float, market_edge: float, acc: dict | None) -> str:
     """yes / maybe / no for the partner. By value to his roster when known (the trade finder's test: he must
-    get >= 0.9 x what he gives, and his lineup must not lose more than 15 ROS points); else by market value."""
+    get >= 0.9 x what he gives, and his lineup must not lose more than 15 ROS points); a deal about even for his
+    roster (>= 0.95x) that also improves his own projected lineup and title odds is a yes. Else by market."""
     if acc is None:
         return ("yes" if their_ros > 0 or market_edge < -0.1 else
                 "maybe" if their_ros > -15 and market_edge < 0.15 else "no")
     if their_ros <= -15:
         return "no"
-    return "yes" if acc["ratio"] >= 1.05 else "maybe" if acc["ratio"] >= 0.9 else "no"
+    r = acc["ratio"]
+    if r >= 1.05 or (r >= 0.95 and their_ros > 0 and their_title >= 0):
+        return "yes"
+    return "maybe" if r >= 0.9 else "no"
