@@ -154,15 +154,52 @@ def evaluate(league: League, info, base: pd.DataFrame, projs: dict[int, pd.DataF
 
     you_get, you_give = side(partner, get), side(me, give)
     mine, theirs = team_view(me), team_view(partner)
+    acc = acceptance(league, after, projs, values, me, partner, give, get, avail)
     return {"me": me, "partner": partner, "you_get": you_get, "you_give": you_give, "dropped": dropped,
             "added": added,
             "teams": {me: mine | {"season": season[me]}, partner: theirs | {"season": season[partner]}},
-            "verdict": verdict(mine, theirs, season[me], season[partner], you_get, you_give),
+            "acceptance": acc,
+            "verdict": verdict(mine, theirs, season[me], season[partner], you_get, you_give,
+                               acc[partner] if acc else None),
             "n_sims": n_sims}
 
 
-def verdict(mine: dict, theirs: dict, s_me: dict, s_them: dict, you_get: dict, you_give: dict) -> dict:
-    """Plain-language read of the numbers: now vs later for you, and whether they would likely say yes."""
+def acceptance(league: League, after: League, projs, values, me: str, partner: str, give: list[str],
+               get: list[str], avail=None) -> dict | None:
+    """Each side's view of the deal, valued for its own roster (ffproj.team_needs): what it receives (on its
+    roster after the trade) vs what it sends (before). ratio >= 1 means the side gains by its own needs."""
+    if values is None or "market" not in values:
+        return None
+    from . import team_needs as TN
+    from .simcore import Scorer
+    from .trade_finder import package_value
+    sc = Scorer(league, projs, values, avail=avail)
+    mkt = dict(zip(values.player_id, values.market.fillna(0.0)))
+    waiver = TN.waiver_levels(values)
+    name = {s.player_id: s.name for t in league.teams.values() for s in t.roster}
+    active = lambda spots: [s.player_id for s in spots if s.player_id and s.slot not in ("IR", "TAXI")]  # noqa: E731
+    out = {}
+    for t, sends, gets in ((me, give, get), (partner, get, give)):
+        o, src = league.teams[t], league.teams[partner if t == me else me]
+        s_ids = [s.player_id for s in o.roster if s.platform_id in sends and s.player_id]
+        g_ids = [s.player_id for s in src.roster if s.platform_id in gets and s.player_id]
+        before, aft = active(o.roster), active(after.teams[t].roster)
+        vo = TN.team_value(sc, before, [x for x in before if x not in s_ids], s_ids, mkt, waiver) if s_ids else None
+        g_in = [x for x in g_ids if x in aft]
+        vi = TN.team_value(sc, aft, [x for x in aft if x not in g_in], g_in, mkt, waiver) if g_in else None
+        v_in = package_value(vi["value"]) if vi else 0.0
+        v_out = package_value(vo["value"]) if vo else 0.0
+        side = lambda ids, v: [{"name": name.get(p), "role": lab, "fit": f}  # noqa: E731
+                               for p, lab, f in zip(ids, v["label"], v["fit"])] if v else []
+        out[t] = {"ratio": v_in / max(v_out, 1.0), "value_in": v_in, "value_out": v_out,
+                  "gets": side(g_in, vi), "sends": side(s_ids, vo)}
+    return out
+
+
+def verdict(mine: dict, theirs: dict, s_me: dict, s_them: dict, you_get: dict, you_give: dict,
+            acc: dict | None = None) -> dict:
+    """Plain-language read of the numbers: now vs later for you, and whether they would likely say yes. With
+    `acc` (the partner's side of `acceptance`) his yes is judged by value to his roster, as the finder does."""
     tw = mine.get("this_week", {})
     now = (tw.get("win_after") or 0) - (tw.get("win_before") or 0) if tw.get("win_before") is not None else None
     ros = mine["ros"]["proj_after"] - mine["ros"]["proj_before"]
@@ -184,5 +221,15 @@ def verdict(mine: dict, theirs: dict, s_me: dict, s_them: dict, you_get: dict, y
     return {"this_week_win_delta": now, "ros_points_delta": ros, "playoff_delta": po, "title_delta": title,
             "partner_ros_points_delta": their_ros, "partner_title_delta": their_title,
             "market_edge": market_edge, "value_edge": you_get["value"] - you_give["value"], "flags": flags,
-            "partner_likely": "yes" if their_ros > 0 or market_edge < -0.1 else
-                              "maybe" if their_ros > -15 and market_edge < 0.15 else "no"}
+            "partner_likely": _likely(their_ros, market_edge, acc)}
+
+
+def _likely(their_ros: float, market_edge: float, acc: dict | None) -> str:
+    """yes / maybe / no for the partner. By value to his roster when known (the trade finder's test: he must
+    get >= 0.9 x what he gives, and his lineup must not lose more than 15 ROS points); else by market value."""
+    if acc is None:
+        return ("yes" if their_ros > 0 or market_edge < -0.1 else
+                "maybe" if their_ros > -15 and market_edge < 0.15 else "no")
+    if their_ros <= -15:
+        return "no"
+    return "yes" if acc["ratio"] >= 1.05 else "maybe" if acc["ratio"] >= 0.9 else "no"

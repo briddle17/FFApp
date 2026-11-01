@@ -1,10 +1,11 @@
 import { useMemo, useState } from "react";
 import { ArrowRight, Info, Loader2, Search, Shield, Shuffle, Sparkles, Target } from "lucide-react";
-import { useTradeFind } from "@/app/hooks";
+import { useNeeds, useTradeFind } from "@/app/hooks";
 import type {
-  FindDepth, FindFairness, FindMode, FoundMetrics, FoundPlayer, FoundScenario, FoundTrade, Objective, ObjectiveLevel,
+  FindDepth, FindFairness, FindMode, FoundAccept, FoundMetrics, FoundPlayer, FoundScenario, FoundTrade, Objective, ObjectiveLevel,
   RosterValueRow, TradeFindIn,
 } from "@/lib/types";
+import { NeedsCard, ROLE_LABEL } from "@/components/TeamNeeds";
 import { DASH, pct, plural, pts } from "@/lib/format";
 import { cn } from "@/lib/cn";
 import { Badge, Card } from "@/components/ui/Card";
@@ -43,9 +44,9 @@ const LEVELS: { value: ObjectiveLevel; label: string }[] = [
   { value: "off", label: "Off" }, { value: "protect", label: "Protect" }, { value: "want", label: "Want" }, { value: "priority", label: "Priority" },
 ];
 const FAIRNESS: { value: FindFairness; label: string; hint: string }[] = [
-  { value: "realistic", label: "Realistic", hint: "Fair on the trade market, and their starting lineup loses no more than 15 points the rest of the way." },
-  { value: "win_win", label: "Win-win", hint: "Fair on the trade market, and their lineup gets better too. The easiest deals to get accepted." },
-  { value: "market", label: "Market only", hint: "Fair on the trade market, however much it hurts their lineup. They may still say yes." },
+  { value: "realistic", label: "Realistic", hint: "Worth it to their roster: each player is valued by the role he'd fill for them (a starter they need near full market, a flex piece less, a bench body a quarter), and their starting lineup loses no more than 15 points the rest of the way." },
+  { value: "win_win", label: "Win-win", hint: "Worth it to their roster, and their lineup gets better too. The easiest deals to get accepted." },
+  { value: "market", label: "Market only", hint: "Fair on raw trade-market value, ignoring their roster and however much it hurts their lineup." },
 ];
 const DEPTHS: { value: FindDepth; label: string; hint: string }[] = [
   { value: "quick", label: "Quick", hint: "Simulates the 30 most promising deals (about 3 seconds)" },
@@ -99,6 +100,21 @@ function MetricGrid({ m, levels }: { m: FoundMetrics; levels: Levels }) {
     <div className="grid grid-cols-4 gap-1.5 lg:grid-cols-7">
       {keys.map((k) => <MetricCell key={k} k={k} m={m} level={levels[k]} />)}
     </div>
+  );
+}
+
+/** Why the partner would say yes: what the deal is worth to his roster. */
+function Accept({ a }: { a: FoundAccept }) {
+  const r = a.ratio;
+  const tone = r >= 1.05 ? "text-good" : r >= 0.9 ? "text-warn" : "text-bad";
+  const who = (xs: FoundAccept["they_get"]) => xs.map((p) => `${p.name} (${ROLE_LABEL[p.role]} ${Math.round(p.fit * 100)}%)`).join(", ");
+  return (
+    <p className="text-[12px] text-muted"
+      title="Each player valued for their roster: market value x the share a player in that role is worth to them (starter near 100%, flex less, bench 25%), adjusted for how well the rest of their roster covers him">
+      Their side: <span className={cn("num font-semibold", tone)}>{r.toFixed(2)}x</span> by their roster.
+      {" "}They get {who(a.they_get)}; they give {who(a.they_give)}.
+      {a.fills.length > 0 && <> Fills their {a.fills.join("/")} need.</>}
+    </p>
   );
 }
 
@@ -182,6 +198,7 @@ function TradeCard({ t, rank, levels, names, me, onOpen }: { t: FoundTrade; rank
       )}
       <div className="border-t border-line pt-2"><MetricGrid m={t.me} levels={levels} /></div>
       <Them m={t.them} name={names[t.partner] ?? t.partner} />
+      {t.accept && <Accept a={t.accept} />}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <Dropped dropped={t.dropped} added={t.added} names={names} me={me} />
         <Button size="sm" variant="secondary" className="ml-auto" onClick={() => onOpen(t.partner, t.give.map((p) => p.platform_id), t.get.map((p) => p.platform_id))}>
@@ -217,6 +234,7 @@ function ScenarioCard({ s, rank, levels, names, me, onOpen }: { s: FoundScenario
                 <Players title="You give" players={t.give} tone="a" />
                 <Players title="You get" players={t.get} tone="b" />
               </div>
+              {t.accept && <div className="mt-2"><Accept a={t.accept} /></div>}
             </div>
           );
         })}
@@ -281,6 +299,8 @@ export function Finder({ leagueKey, me, teams, onOpen }: {
   const [body, setBody] = useState<TradeFindIn | null>(null);
   const [view, setView] = useState<View>("best");
   const q = useTradeFind(leagueKey, body);
+  const needs = useNeeds(leagueKey);
+  const needOf = (id: string) => needs.data?.teams.find((t) => t.team_id === id);
 
   const current = useMemo<TradeFindIn>(() => ({
     team_id: me.team_id, marked, mode, must_all: mustAll, objectives: levels, depth, fairness,
@@ -359,12 +379,25 @@ export function Finder({ leagueKey, me, teams, onOpen }: {
         </div>
       </Card>
 
+      {needs.data && (
+        <div className="grid gap-4 lg:grid-cols-2">
+          {needOf(me.team_id) && <NeedsCard team={needOf(me.team_id)!} nTeams={needs.data.n_teams} title={`${me.name} (you)`} />}
+          {partner && needOf(partner)
+            ? <NeedsCard team={needOf(partner)!} nTeams={needs.data.n_teams} />
+            : (
+              <Card className="flex items-center text-[13px] text-muted">
+                Pick a trade partner above to compare rosters side by side. Every deal also says what it&rsquo;s worth to the other team&rsquo;s roster and which of their needs it fills.
+              </Card>
+            )}
+        </div>
+      )}
+
       {body && (
         <div className="space-y-4" aria-busy={q.isFetching}>
           {q.isFetching && (
             <div className="flex items-center gap-2 rounded-lg border border-line bg-surface-2 px-3 py-2 text-[13px] text-muted" role="status">
               <Loader2 className="size-4 animate-spin text-accent" aria-hidden />
-              Screening every market-fair deal, then playing out the season for the most promising ones&hellip; {depthDef.hint.match(/\(.*\)/)?.[0]}
+              Screening every deal their rosters would consider, then playing out the season for the most promising ones&hellip; {depthDef.hint.match(/\(.*\)/)?.[0]}
             </div>
           )}
           {q.isError && <ErrorState error={q.error} onRetry={() => q.refetch()} title="Could not search trades" />}
@@ -379,7 +412,7 @@ export function Finder({ leagueKey, me, teams, onOpen }: {
                   ]} />
                 <p className="min-w-0 flex-1 text-[12px] text-muted">
                   {view === "best"
-                    ? `${d.searched.toLocaleString()} market-fair deals screened; the ${d.simulated} most promising played out ${d.n_sims.toLocaleString()} times each through the rest of the season and playoffs.`
+                    ? `${d.searched.toLocaleString()} deals screened; the ${d.simulated} most promising played out ${d.n_sims.toLocaleString()} times each through the rest of the season and playoffs.`
                     : "Your marked players sent to different teams in separate deals, simulated together."}
                 </p>
               </div>

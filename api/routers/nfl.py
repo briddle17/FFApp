@@ -8,7 +8,9 @@ import pandas as pd
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
-from ffproj import injuries, market, optimizer, ros, season as season_mod, settings, trade_finder, trades, values as values_mod
+from ffproj import (injuries, market, optimizer, ros, season as season_mod, settings, team_needs, trade_finder, trades,
+                    values as values_mod)
+from ffproj.simcore import Scorer
 from ffproj.config import ARTIFACT_DIR, ROOT
 from ffproj.data import load_games
 from ffproj.leagues import espn, sleeper
@@ -478,12 +480,42 @@ def trade_find(key: str, body: FindIn):
                                 must_all=body.must_all, objectives=body.objectives, preset=body.preset,
                                 fair=fair, partner_guard=guard, max_give=min(max(body.max_give, 1), 4),
                                 max_get=min(max(body.max_get, 1), 3), partners=body.partners, want=body.want,
-                                depth=body.depth, base=c["base"], vm=vm, avail=c["avail"])
+                                depth=body.depth, base=c["base"], vm=vm, avail=c["avail"],
+                                needs=body.fairness != "market")
         res["team_names"] = {t.team_id: t.name for t in lg.teams.values()}
         res["week"] = week
         res["has_matchup"] = week <= c["info"].reg_season_end
         return res
     return state.clean(state.cached(("trade_find", key, season, week, body.model_dump_json()), 600, build))
+
+
+def _needs(key: str, season: int, week: int) -> dict:
+    """team_needs.profile for every team, with player names, cached with the season context."""
+    c = _season_ctx(key, season, week)
+
+    def build():
+        lg = c["lg"]
+        sc = Scorer(lg, c["projs"], c["values"], avail=c["avail"])
+        prof = team_needs.profile(lg, sc, c["values"])
+        name = dict(zip(c["values"].player_id, c["values"].name))
+        for d in prof.values():
+            for p in d["players"]:
+                p["name"] = name.get(p["player_id"])
+        return prof
+    return state.cached(("needs", key, season, week), 600, build)
+
+
+@router.get("/leagues/{key}/needs")
+def needs(key: str, season: int | None = None, week: int | None = None):
+    """Each team's positional strength, needs, flex mix, fragility and surplus (ffproj.team_needs)."""
+    season, week = _when(season, week)
+    c = _season_ctx(key, season, week)
+    lg = c["lg"]
+    prof = _needs(key, season, week)
+    return state.clean({"key": key, "season": season, "week": week, "n_teams": len(lg.teams),
+                        "my_team_id": optimizer.find_my_team(lg, settings.load().get("sleeper_username")),
+                        "superflex": any(s in ("SUPERFLEX", "OP") for s in lg.lineup_slots),
+                        "teams": [{"team_id": t, "name": lg.teams[t].name, **d} for t, d in prof.items()]})
 
 
 @router.get("/alerts")

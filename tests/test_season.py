@@ -283,15 +283,70 @@ def _trade_league():
 def test_finder_finds_the_positional_swap_the_market_calls_fair():
     from ffproj import trade_finder as F
     lg, projs, vals, info = _trade_league()
-    res = F.find(lg, info, projs, vals, "a", ["a_rb2"], mode="only", objectives={"ros": "want"})
+    # Market only: b_wr1 would help more but a_rb2 (50) is not enough for him (60).
+    res = F.find(lg, info, projs, vals, "a", ["a_rb2"], mode="only", objectives={"ros": "want"}, needs=False)
     top = res["trades"][0]
-    # b_wr1 would help more but the market says a_rb2 (50) is not enough for him (60).
     assert top["partner"] == "b" and [p["platform_id"] for p in top["get"]] == ["b_wr2"]
     assert top["me"]["ros"]["delta"] == pytest.approx(3 * 22.0)   # WR slot 2 -> 24, three weeks
     assert top["them"]["ros"]["delta"] == pytest.approx(3 * 22.0)  # RB 3 -> 25; the WR they send was on their bench
     assert top["win_win"]
     for t in res["trades"]:
         assert [p["platform_id"] for p in t["give"]] == ["a_rb2"]
+
+
+def test_finder_judges_the_partner_by_his_roster():
+    from ffproj import trade_finder as F
+    lg, projs, vals, info = _trade_league()
+    res = F.find(lg, info, projs, vals, "a", ["a_rb2"], mode="only", objectives={"ros": "want"})
+    deals = {(t["partner"], tuple(p["platform_id"] for p in t["get"])): t for t in res["trades"]}
+    # b has WR depth and a 3-point RB: by his roster, his WR1 (covered by his WR2) for a starting RB is a yes.
+    top = res["trades"][0]
+    assert top["partner"] == "b" and [p["platform_id"] for p in top["get"]] == ["b_wr1"]
+    assert top["me"]["ros"]["delta"] == pytest.approx(3 * 26.0)
+    assert top["them"]["ros"]["delta"] == pytest.approx(3 * (22.0 - 4.0))
+    acc = top["accept"]
+    assert acc["ratio"] >= 0.9 and acc["they_get"][0]["role"] == "starter" and acc["fills"] == ["RB"]
+    # c: the market says a_rb2 (50) for c_wr (40) is fair, but c would bench his own RB to start him and lose
+    # his only real WR: a no by his roster.
+    assert ("c", ("c_wr",)) not in deals
+
+
+def test_pickups_skip_a_second_kicker_or_defense():
+    from ffproj import trade_finder as F
+    from ffproj.leagues.base import RosterSpot
+    me = _team("a", [("a_rb", "RB", "RB"), ("a_k", "K", "K")])
+    lg = _league(["RB", "K"], me)
+    p = _proj([{"player_id": "a_rb", "name": "a_rb", "position": "RB", "proj": 10.0},
+               {"player_id": "a_k", "name": "a_k", "position": "K", "proj": 8.0},
+               {"player_id": "fa_k", "name": "fa_k", "position": "K", "proj": 9.0},
+               {"player_id": "fa_rb", "name": "fa_rb", "position": "RB", "proj": 6.0}])
+    projs = {w: p.assign(injury=np.where((w == 4) & (p.player_id == "a_k"), "BYE", ""),
+                         game_id=np.where((w == 4) & (p.player_id == "a_k"), None, p.game_id))
+             for w in (3, 4, 5, 6, 7)}
+    fas = [RosterSpot(f"fa:{x}", x, pos, "BENCH", False, x) for x, pos in (("fa_k", "K"), ("fa_rb", "RB"))]
+    sc = F.Scorer(lg, projs, extra_ids=["fa_k", "fa_rb"])
+    picks = F.best_pickups(sc, me.roster, 2, fas)
+    # The free-agent kicker beats a_k and covers his bye, but nobody rosters two kickers; the RB adds nothing
+    # (the RB slot is full) so the spots stay open.
+    assert [x.player_id for x in picks] == []
+    no_k = [s for s in me.roster if s.position != "K"]
+    assert [x.player_id for x in F.best_pickups(sc, no_k, 1, fas)] == ["fa_k"]
+
+
+def test_team_needs_profile_roles_needs_and_surplus():
+    from ffproj import team_needs as TN
+    from ffproj.simcore import Scorer
+    lg, projs, vals, info = _trade_league()
+    sc = Scorer(lg, projs, vals)
+    prof = TN.profile(lg, sc, vals)
+    b = {x["player_id"]: x for x in prof["b"]["players"]}
+    assert b["b_wr1"]["role"] == "starter" and b["b_wr2"]["role"] == "bench"
+    assert b["b_wr2"]["fit"] == pytest.approx(TN.BENCH_W)
+    # b's WR1 is covered by his WR2 (28 -> 24): well below a lone starter's value to his team.
+    assert b["b_wr1"]["replaceability"] == pytest.approx(4 / 28)
+    assert prof["b"]["positions"]["RB"]["rank"] == 3 and prof["b"]["positions"]["WR"]["rank"] == 1
+    assert prof["a"]["positions"]["WR"]["upgrade_ppw"] > prof["b"]["positions"]["WR"]["upgrade_ppw"]
+    assert "b_wr2" in prof["b"]["surplus"]
 
 
 def test_finder_package_mode_always_sends_the_marked_player_and_guards_partners():

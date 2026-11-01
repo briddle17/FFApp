@@ -3,7 +3,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import { BarChart3, Link2 } from "lucide-react";
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { useApp } from "@/app/context";
-import { useAnalysis, useLeagueChoice } from "@/app/hooks";
+import { useAnalysis, useLeagueChoice, useNeeds } from "@/app/hooks";
 import type { AnalysisResponse, AnalysisTeam } from "@/lib/types";
 import { DASH, pts, signed } from "@/lib/format";
 import { useTitle } from "@/lib/useTitle";
@@ -15,6 +15,7 @@ import { Select } from "@/components/ui/Form";
 import { CardSkeleton, EmptyState, ErrorState } from "@/components/ui/States";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { StatTile } from "@/components/stats";
+import { NeedsTable } from "@/components/TeamNeeds";
 
 /** Whole-percent formatter with "<1%" / ">99%" at the extremes. */
 function pc(n: number | null | undefined): string {
@@ -92,6 +93,7 @@ export default function Analyzer() {
           <Summary d={d} />
           <StandingsSection d={d} />
           <SeedSection d={d} />
+          <NeedsSection leagueKey={league?.key} />
           <LuckSection d={d} />
           <WeeklySection d={d} />
           <p className="text-[12px] leading-relaxed text-muted">
@@ -234,6 +236,19 @@ function SeedSection({ d }: { d: AnalysisResponse }) {
           </tbody>
         </table>
         {d.byes > 0 && <p className="px-3 py-2 text-[11px] text-muted">* bye seeds</p>}
+      </Card>
+    </section>
+  );
+}
+
+function NeedsSection({ leagueKey }: { leagueKey: string | undefined }) {
+  const q = useNeeds(leagueKey);
+  return (
+    <section aria-labelledby="needs-h">
+      <SectionTitle title={<span id="needs-h">Roster strengths and needs</span>}
+        hint="Each position's starters (flex and superflex included), ranked across the league. Needs: where an average starter would add more to that lineup than to most teams'. Can spare: valuable players the lineup barely needs, the natural trade chips." />
+      <Card className="min-w-0">
+        {q.data ? <NeedsTable data={q.data} /> : q.isError ? <p className="text-[13px] text-muted">Could not load roster needs.</p> : <CardSkeleton rows={6} />}
       </Card>
     </section>
   );

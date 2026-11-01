@@ -704,6 +704,8 @@ export interface TradeResponse {
   added?: Record<string, string[]>;
   teams: Record<string, TradeTeamView>;
   team_names: Record<string, string>;
+  /** Each side's view of the deal, valued for its own roster (team id -> view). */
+  acceptance?: Record<string, SideAcceptance> | null;
   verdict: {
     this_week_win_delta: number | null;
     ros_points_delta: number;
@@ -718,6 +720,72 @@ export interface TradeResponse {
     partner_likely: "yes" | "maybe" | "no";
   };
   n_sims: number;
+}
+
+// ---------------------------------------------------------------------------- team needs
+
+export type RosterRole = "starter" | "flex" | "superflex" | "bench";
+
+/** A player moving in a trade, as one team sees him: his role there and value to that roster (share of market). */
+export interface AcceptPlayer {
+  name: string | null;
+  position?: string;
+  role: RosterRole;
+  fit: number;
+}
+
+export interface SideAcceptance {
+  /** Value to this roster of what it gets / of what it sends (>= 1: it gains by its own needs). */
+  ratio: number;
+  value_in: number;
+  value_out: number;
+  gets: AcceptPlayer[];
+  sends: AcceptPlayer[];
+}
+
+export interface NeedsPosition {
+  starter_ppw: number;
+  upgrade_ppw: number;
+  fragility_ppw: number;
+  starters: number;
+  dedicated: number;
+  rank: number;
+  /** Upgrade value above the league's median team at this position. */
+  need: number;
+}
+
+export interface NeedsPlayer {
+  player_id: string;
+  name: string | null;
+  position: string;
+  role: RosterRole;
+  start_share: number;
+  replaceability: number;
+  fit: number;
+  loss_ppw: number;
+  market: number | null;
+}
+
+export interface TeamNeeds {
+  team_id: string;
+  name: string;
+  lineup_ppw: number;
+  needs: string[];
+  strengths: string[];
+  surplus: string[];
+  flex_mix: Record<string, number>;
+  positions: Record<string, NeedsPosition>;
+  players: NeedsPlayer[];
+}
+
+export interface NeedsResponse {
+  key: string;
+  season: number;
+  week: number;
+  n_teams: number;
+  my_team_id: string | null;
+  superflex: boolean;
+  teams: TeamNeeds[];
 }
 
 // ---------------------------------------------------------------------------- trade finder
@@ -775,12 +843,26 @@ export interface FoundTrade {
   added: Record<string, string[]>;
   win_win: boolean;
   variants: { out: string; in: string; score: number }[];
+  accept: FoundAccept | null;
+}
+
+/** Why the partner would say yes: what each player is worth to his roster. */
+export interface FoundAccept {
+  ratio: number;
+  value_in: number;
+  value_out: number;
+  they_get: AcceptPlayer[];
+  they_give: AcceptPlayer[];
+  gain_ppw: number;
+  loss_ppw: number;
+  needs: string[];
+  fills: string[];
 }
 
 export interface FoundScenario {
   score: number;
   me: FoundMetrics;
-  trades: { partner: string; give: FoundPlayer[]; get: FoundPlayer[]; them: FoundMetrics; market_edge: number }[];
+  trades: { partner: string; give: FoundPlayer[]; get: FoundPlayer[]; them: FoundMetrics; market_edge: number; accept: FoundAccept | null }[];
   dropped: Record<string, string[]>;
   added: Record<string, string[]>;
 }

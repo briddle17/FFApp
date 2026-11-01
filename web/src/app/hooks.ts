@@ -118,6 +118,17 @@ export function useTrade(key: string | null | undefined, body: TradeIn | null) {
   });
 }
 
+/** Every team's positional strengths, needs, flex mix and surplus (ffproj.team_needs). */
+export function useNeeds(key: string | null | undefined) {
+  const { sport, season, week } = useApp();
+  return useQuery({
+    queryKey: ["needs", sport.id, key, season, week],
+    queryFn: () => api.needs(sport.id, key!, { season, week }),
+    enabled: !!key,
+    staleTime: 5 * 60_000,
+  });
+}
+
 /** Trade finder search (a POST). Runs only when `body` is set, i.e. after the user presses Find. */
 export function useTradeFind(key: string | null | undefined, body: TradeFindIn | null) {
   const { sport, season, week } = useApp();

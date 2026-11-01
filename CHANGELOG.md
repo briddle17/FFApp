@@ -10,6 +10,20 @@ the single source (read by `ffproj.__version__`, the API, and the web build).
 Within 0.x, bump the minor version for a new feature area and the patch version for fixes.
 To release: edit `VERSION` (and `web/package.json`), add a section here, commit, then `git tag v<version>`.
 
+## 0.3.0-alpha.1 (2026-11-01)
+
+* **Team needs.** New `ffproj/team_needs.py`: each team's starters by position (flex and superflex included),
+  league rank, flex mix, upgrade value (positional value for that roster), fragility, needs and surplus. Shown
+  as a league table on the Analyzer and as you-vs-partner cards on the trade finder (`/leagues/{key}/needs`).
+* **Trades judged by the partner's roster.** A player is worth market x fit to the team holding him: near
+  full value for a starter it needs, 0.65 weight for a flex start, 0.25 for a body who would sit, adjusted for
+  how well the rest of the roster covers him. The finder only proposes deals worth >= 0.9x to the partner's
+  roster (raw market >= 0.8x), checks the 15-point partner guard again on the simulated result, and says why
+  the partner would say yes. The calculator's "would they accept" uses the same test. "Market only" keeps the
+  old raw-market behaviour.
+* **Pickups make sense.** No second kicker or D/ST after a trade; a pickup must add 3+ ROS lineup points.
+* Package-mode searches are slower (about 50s at quick depth in a 12-team league, from about 33s).
+
 ## 0.2.0-alpha.3 (2026-11-01)
 
 * **Backup QBs in the season sim.** Every game is also projected with the team's QB situation flipped (primary

@@ -1,5 +1,6 @@
 import type {
   AlertsResponse, AnalysisResponse, CustomMatchupResponse, DashboardResponse, LeagueDetail, LeagueIn, LeagueLookupItem, ModelReport,
+  NeedsResponse,
   OptimizerResponse, PlayerDetail, ProjectionsResponse, RostersResponse, Settings, Sport, TradeFindIn, TradeFindResponse, TradeIn, TradeResponse,
   ValuesResponse, WaiversResponse,
 } from "./types";
@@ -97,6 +98,8 @@ export const api = {
     request<AnalysisResponse>(`/api/${sport}/leagues/${encodeURIComponent(key)}/analysis${qs(c)}`),
   values: (sport: string, key: string, c: Pick<Ctx, "season" | "week">) =>
     request<ValuesResponse>(`/api/${sport}/leagues/${encodeURIComponent(key)}/values${qs(c)}`),
+  needs: (sport: string, key: string, c: Pick<Ctx, "season" | "week">) =>
+    request<NeedsResponse>(`/api/${sport}/leagues/${encodeURIComponent(key)}/needs${qs(c)}`),
   rosters: (sport: string, key: string, c: Pick<Ctx, "season" | "week">) =>
     request<RostersResponse>(`/api/${sport}/leagues/${encodeURIComponent(key)}/rosters${qs(c)}`),
   trade: (sport: string, key: string, body: TradeIn & Pick<Ctx, "season" | "week">) =>

@@ -1,7 +1,10 @@
-import type { TradeResponse } from "@/lib/types";
+import type { AcceptPlayer, TradeResponse } from "@/lib/types";
 import { dOdds, dProb, dPts, PROB_EPS } from "./fmt";
 
 export type Goal = "now" | "ros";
+
+/** "Name (starter)": how the other team would use a player it receives. */
+const rolePhrase = (p: AcceptPlayer) => `${p.name ?? "?"} (${p.role})`;
 export type Polarity = "good" | "bad" | "flat";
 
 export interface VerdictText {
@@ -74,10 +77,14 @@ export function buildVerdict(t: TradeResponse, goal: Goal): VerdictText {
   const theirs = `their lineup ${dPts(v.partner_ros_points_delta)} pts rest of season, ${dOdds(v.partner_title_delta)} title odds`;
   const lead = v.partner_likely === "yes" ? `${name} would likely accept`
     : v.partner_likely === "maybe" ? `${name} might accept` : `${name} would likely decline`;
+  const acc = t.acceptance?.[t.partner];
+  const roster = acc
+    ? `; for their roster it's worth ${acc.ratio.toFixed(2)}x what they give (they get ${acc.gets.map(rolePhrase).join(", ") || "nobody"})`
+    : "";
 
   return {
     headline, tone,
-    partner: `${lead}: ${theirs}; ${market}.`,
+    partner: `${lead}: ${theirs}${roster}; ${market}.`,
     partnerTone: v.partner_likely === "yes" ? "good" : v.partner_likely === "maybe" ? "warn" : "bad",
   };
 }
