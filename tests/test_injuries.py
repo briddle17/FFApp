@@ -132,6 +132,19 @@ def test_healthy_or_questionable_players_with_news_are_not_timed_out():
         assert src == "healthy" and (p == 0).all()
 
 
+def test_live_rulings_this_week_and_stale_inactives():
+    # Game-day rulings from the live feed sit a player this week; an inactive from last week's game does not.
+    info = {"hall": {"designation": "INACTIVE", "date": "2026-11-01T16:32Z"},
+            "scratch": {"designation": "INACTIVE", "date": "2026-10-26T16:00Z"},
+            "brown": {"designation": "OUT", "date": "2026-11-01T15:00Z"},
+            "long": {"designation": "OUT", "date": "2026-10-20T15:00Z"},
+            "ir": {"designation": "IR-R"}, "dbt": {"designation": "DOUBTFUL"}, "q": {"designation": "QUESTIONABLE"}}
+    av = I.Availability([8], {}, {}, np.array([1.0]), {}, info=info)
+    live = av.live_status(pd.Timestamp("2026-10-28", tz="UTC"))
+    assert live == {"hall": "Inactive", "brown": "Out", "long": "Out", "ir": "IR", "dbt": "Doubtful"}
+    assert "scratch" in av.live_status()
+
+
 # ---------------------------------------------------------------------------- starting QB
 
 def _qb_world():

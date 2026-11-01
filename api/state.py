@@ -81,6 +81,13 @@ def current_week(season: int) -> int:
     return next_week(teams, season)
 
 
+def _week_start(season: int, week: int):
+    """The day after last week's final game (UTC): injury rulings for this week's games come after it."""
+    _, teams, _ = history()
+    prev = pd.to_datetime(teams[(teams.season == season) & (teams.week == week - 1)].gameday)
+    return (prev.max() + pd.Timedelta(days=1)).tz_localize("UTC") if len(prev) else None
+
+
 def availability(season: int, week: int):
     """Injury outlook for every player over the rest of the season (ffproj.injuries), or None if it cannot be
     built (no model artifact). Refreshed with the ESPN feed every 15 minutes."""
@@ -103,20 +110,23 @@ def availability(season: int, week: int):
 def projections(season: int, week: int, scoring: Scoring, blend: bool = True) -> pd.DataFrame:
     """Weekly projections. `proj` is the expert blend (ros.blend_week) when this week's expert ranks are
     available; our model's own number is always in `model_proj`. A future week sits injured players until
-    their most likely return week (injuries.Availability.out_through)."""
+    their most likely return week (injuries.Availability.out_through); this week takes game-day rulings from
+    the live injury feeds (Availability.live_status)."""
     players, teams, _ = history()
     key = json.dumps(scoring.to_dict(), sort_keys=True)
     now = current_week(season)
-    out = None
-    if week > now:
+    out = live = None
+    if week >= now:
         av = availability(season, now)
-        out = av.out_through() if av is not None else None
-    tt = tuple(sorted(out.items())) if out else ()
-    raw = cached(("proj", season, week, key, hash(tt)), 900,
-                 lambda: project_week(players, teams, season, week, scoring, vm=variance(), out_through=out))
+        if av is not None:
+            out, live = (av.out_through(), None) if week > now else (None, av.live_status(_week_start(season, now)))
+    tt = hash((tuple(sorted((out or {}).items())), tuple(sorted((live or {}).items()))))
+    raw = cached(("proj", season, week, key, tt), 900,
+                 lambda: project_week(players, teams, season, week, scoring, vm=variance(), out_through=out,
+                                      live=live))
     if not blend:
         return raw
-    return cached(("proj_blend", season, week, key), 900, lambda: ros.blend_week(raw, weekly_ecr(season, week)))
+    return cached(("proj_blend", season, week, key, tt), 900, lambda: ros.blend_week(raw, weekly_ecr(season, week)))
 
 
 def scoring_from(name: str | None, league=None) -> Scoring:

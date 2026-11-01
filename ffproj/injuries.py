@@ -225,6 +225,23 @@ class Availability:
             newout[s:] += h * S[np.minimum(np.arange(n_weeks - s), len(S) - 1)]
         return np.clip(1.0 - newout, 0.0, 1.0)
 
+    def live_status(self, since=None) -> dict[str, str]:
+        """{player_id: label} for players the live reports (ESPN, else Sleeper) rule out of this week's game:
+        game-day inactives and late downgrades that nflverse's Friday injury report never picks up. An inactive
+        ruling is for one game: one reported before `since` (the end of last week's games) is ignored."""
+        since = pd.to_datetime(since, utc=True) if since is not None else None
+        res = {}
+        for pid, d in self.info.items():
+            des = (d.get("designation") or "").upper()
+            if des not in OUT_NOW and des not in DESIGNATED:
+                continue
+            when = pd.to_datetime(d.get("date"), utc=True, errors="coerce")
+            if des == "INACTIVE" and since is not None and pd.notna(when) and when < since:
+                continue
+            res[pid] = ("Doubtful" if des == "DOUBTFUL" else "Inactive" if des == "INACTIVE"
+                        else "IR" if des.startswith(("IR", "PUP", "NFI")) else "Out")
+        return res
+
     def out_through(self, threshold: float = 0.5) -> dict[str, int]:
         """Last NFL week each known-injured player is more likely out than not, counting from this week
         (99 = the rest of the season). Used to sit him in projections and give his volume to teammates."""
@@ -348,7 +365,7 @@ def build(season: int, week: int, weeks: list[int], players_pool: pd.DataFrame, 
         # a bye week: nothing to miss, but carry the outlook so the curve stays monotone
         p_out[pid], sources[pid] = per_week, src
         info[pid] = {"designation": r.get("designation"), "body": r.get("body"), "detail": r.get("detail"),
-                     "games_missed": missed, "source": src, "comment": r.get("comment"),
+                     "games_missed": missed, "source": src, "comment": r.get("comment"), "date": r.get("date"),
                      "weeks_lo": r.get("weeks_lo"), "weeks_hi": r.get("weeks_hi")}
     return Availability(weeks, p_out, hazard, new_curve, pos, sources, info)
 

@@ -36,14 +36,16 @@ def week_slate(teams: pd.DataFrame, season: int, week: int) -> pd.DataFrame:
 
 
 def player_pool(season: int, week: int, players: pd.DataFrame, asof: int | None = None,
-                out_through: dict[str, int] | None = None) -> pd.DataFrame:
+                out_through: dict[str, int] | None = None, live: dict[str, str] | None = None) -> pd.DataFrame:
     """Every active offensive player and their current team, with injury designations for `week`.
 
     `asof`: the latest week whose rosters / injury reports are known (default `week`). Projecting a later week
     keeps roster statuses (IR) as of `asof` but has no injury report, exactly as live projections of future
     weeks do. `out_through` (future weeks, from ffproj.injuries): {player_id: last week he is more likely out
     than not}. Those players sit through that week (their volume goes to teammates) and are projected healthy
-    after it, instead of "IR = out for the season, Out = back next week"."""
+    after it, instead of "IR = out for the season, Out = back next week". `live` (this week, from
+    injuries.Availability.live_status): {player_id: status} from the live injury feeds, which outranks the
+    nflverse report (it only carries the official practice-report designations, not game-day inactives)."""
     asof = week if asof is None else min(asof, week)
     ros = load_roster_weekly(season)
     if len(ros):
@@ -68,6 +70,8 @@ def player_pool(season: int, week: int, players: pd.DataFrame, asof: int | None 
         wk = inj[(inj.week == week) & (inj.week <= asof) & (kind == "REG")]
         status = wk.drop_duplicates("gsis_id", keep="last").set_index("gsis_id").report_status
         pool["injury"] = pool.player_id.map(status).fillna("")
+    if live and week == asof:
+        pool["injury"] = pool.player_id.map(live).fillna(pool.injury)
     # Roster status (IR, inactive) outranks the weekly report.
     pool["injury"] = pool.status.map(ROSTER_STATUS).replace("", np.nan).fillna(pool.injury)
     if out_through:
@@ -236,7 +240,8 @@ def flip_qbs(teams: pd.DataFrame, players: pd.DataFrame, target: pd.DataFrame, s
 
 def project_week(players: pd.DataFrame, teams: pd.DataFrame, season: int, week: int, scoring: Scoring,
                  params: Params | None = None, vm: VarianceModel | None = None,
-                 asof: int | None = None, out_through: dict[str, int] | None = None) -> pd.DataFrame:
+                 asof: int | None = None, out_through: dict[str, int] | None = None,
+                 live: dict[str, str] | None = None) -> pd.DataFrame:
     """Projections (and P10/P50/P90 outcomes) for every player in `season`/`week`.
 
     `proj` is always the pre-game projection (for finished games it is rebuilt from games before this one,
@@ -246,7 +251,7 @@ def project_week(players: pd.DataFrame, teams: pd.DataFrame, season: int, week: 
     params = params or load_params()
     vm = vm or load_variance()
     slate = week_slate(teams, season, week)
-    pool = player_pool(season, week, players, asof, out_through)
+    pool = player_pool(season, week, players, asof, out_through, live)
     rows = pool.merge(slate[["game_id", "team", "opp", "played"]], on="team", how="left")
     bye = rows[rows.game_id.isna()]
     # A game is "done" only once both the score and the player stat lines are published; the schedule can

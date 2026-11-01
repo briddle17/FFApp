@@ -10,6 +10,14 @@ the single source (read by `ffproj.__version__`, the API, and the web build).
 Within 0.x, bump the minor version for a new feature area and the patch version for fixes.
 To release: edit `VERSION` (and `web/package.json`), add a section here, commit, then `git tag v<version>`.
 
+## 0.3.1-alpha.1 (2026-11-01)
+
+* **Game-day injury rulings.** This week's projections and lineups take Out / Doubtful / Inactive / IR from the
+  live ESPN (else Sleeper) feed, refreshed every 15 minutes, instead of only nflverse's Friday injury report,
+  which never records game-day inactives or late downgrades (Breece Hall was still "Questionable" after being
+  ruled inactive). A sitting player's volume goes to his teammates as before. Inactive rulings from last
+  week's games are ignored.
+
 ## 0.3.0-alpha.2 (2026-11-01)
 
 * **"Will they accept" is a label, not a filter.** The trade finder generates deals by market value again
