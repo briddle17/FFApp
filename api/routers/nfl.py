@@ -304,6 +304,7 @@ def _season_ctx(key: str, season: int, week: int) -> dict:
         raw = {w: state.projections(season, w, lg.scoring) for w in range(week, last + 1)}
         ecr, fc = _market_inputs(lg, season, week)
         projs, factors = ros.expert_blend(raw, ecr)
+        projs = ros.calibrate(projs)  # TE rest-of-season spread fix (scripts/ros_calibration.py)
         po = [w for r in info.playoff_rounds for w in r]
         vals = values_mod.market_values(values_mod.our_values(lg, projs, po), ecr, fc)
         return {"lg": lg, "info": info, "base": season_mod.standings(lg, info), "projs": projs, "ecr": ecr,

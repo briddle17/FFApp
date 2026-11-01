@@ -370,3 +370,62 @@ def test_presets_and_levels():
     assert F.levels_for(None, "win_now")["this_week"] == "priority"
     assert F.levels_for({"floor": "protect"}) == {"floor": "protect", "ros": "want"}  # something to maximize
     assert F.levels_for({"bogus": "want", "ros": "nope"}) == {"ros": "want"}
+
+
+# ---------------------------------------------------------------------------- free-agent pickups, ROS calibration
+
+def _four_with_fa():
+    lg, proj = _four(proj_a=30.0)
+    proj = pd.concat([proj, _proj([{"player_id": "fa_rb", "name": "fa_rb", "position": "RB", "proj": 15.0},
+                                   {"player_id": "fa_k", "name": "fa_k", "position": "K", "proj": 9.0}])],
+                     ignore_index=True)
+    ids = list(proj.player_id)
+    vals = pd.DataFrame({"player_id": ids, "name": ids, "position": list(proj.position),
+                         "value": [0.0] * len(ids), "ros_pts": list(proj.proj * 3), "injury": ""})
+    return lg, proj, vals
+
+
+def test_sending_more_players_picks_up_the_best_free_agent():
+    lg, proj, vals = _four_with_fa()
+    info = _info()
+    base = S.standings(lg, info)
+    projs = {w: proj for w in (3, 4, 5)}
+    # a sends both players for b's 10-pt RB: one spot opens, and the 15-pt free-agent RB beats the 10-pt RB.
+    res = T.evaluate(lg, info, base, projs, _vm(), "a", "b", ["a_rb", "a_wr"], ["b_rb"], vals, n_sims=2000)
+    assert res["added"] == {"a": ["fa_rb"]}
+    assert res["verdict"]["ros_points_delta"] == pytest.approx(3 * (15.0 - 30.0))  # not 3 * (10 - 30)
+    # A one-for-one opens nothing.
+    even = T.evaluate(lg, info, base, projs, _vm(), "a", "b", ["a_rb"], ["b_rb"], vals, n_sims=2000)
+    assert even["added"] == {}
+
+
+def test_pickups_only_when_they_help_and_never_the_same_player_twice():
+    from ffproj import trade_finder as F
+    lg, proj, vals = _four_with_fa()
+    fas = F.free_agents(lg, vals)
+    assert {f.player_id for f in fas} == {"fa_rb", "fa_k"}
+    sc = F.Scorer(lg, {3: proj}, vals, extra_ids=[f.player_id for f in fas])
+    after, _ = T.apply_trade(lg, "a", "b", ["a_rb", "a_wr"], ["b_rb"], vals)
+    after2, _ = T.apply_trade(after, "c", "d", ["c_rb", "c_wr"], ["d_rb"], vals)
+    added = F.fill_open_spots(after2, ["a", "c"], sc, fas, set(), {t: set() for t in lg.teams}, lg)
+    assert added == {"a": ["fa_rb"]}  # c gets nothing better than its RB; a kicker never starts (RB-only lineup)
+    # A spot that was already empty before the trade is not filled (it is empty in the before version too).
+    lg.teams["b"].roster = lg.teams["b"].roster[:1]
+    after3, _ = T.apply_trade(lg, "a", "b", ["a_wr"], ["b_rb"], vals)
+    assert F.fill_open_spots(after3, ["b"], sc, fas, set(), {t: set() for t in lg.teams}, lg) == {}
+
+
+def test_ros_calibration_shrinks_later_weeks_only():
+    rows = [{"player_id": "te1", "name": "te1", "position": "TE", "proj": 14.0},
+            {"player_id": "te2", "name": "te2", "position": "TE", "proj": 6.0},
+            {"player_id": "te0", "name": "te0", "position": "TE", "proj": 1.0},
+            {"player_id": "wr", "name": "wr", "position": "WR", "proj": 14.0}]
+    projs = {w: _proj(rows) for w in (8, 9)}
+    cal = {"TE": {"a": 3.0, "b": 0.6, "x_min": 2.0, "x_max": 12.0}}
+    out = ros.calibrate(projs, cal)
+    assert out[8] is projs[8]  # this week untouched
+    p = out[9].set_index("player_id").proj
+    assert p["te1"] == pytest.approx(14.0 - (12.0 - (3.0 + 0.6 * 12.0)))  # above x_max: same cut as at x_max
+    assert p["te2"] == pytest.approx(3.0 + 0.6 * 6.0)    # 6.6: the middle goes up
+    assert p["te0"] == 1.0 and p["wr"] == 14.0            # outside the fitted range / other positions
+    assert ros.calibrate(projs, {}) is projs

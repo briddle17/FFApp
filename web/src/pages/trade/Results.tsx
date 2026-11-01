@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { AlertTriangle, CheckCircle2, Info, Lock, ThumbsDown, ThumbsUp, XCircle } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Info, Lock, ThumbsDown, ThumbsUp, XCircle, UserPlus } from "lucide-react";
 import type { TradeResponse, TradeSide, TradeTeamView, TradeWeekView } from "@/lib/types";
 import { DASH, int, pts } from "@/lib/format";
 import { cn } from "@/lib/cn";
@@ -248,9 +248,10 @@ export function WeeklyChart({ t }: { t: TradeResponse }) {
 
 export function Notes({ t }: { t: TradeResponse }) {
   const dropped = Object.entries(t.dropped).filter(([, names]) => names.length > 0);
+  const added = Object.entries(t.added ?? {}).filter(([, names]) => names.length > 0);
   const lockedGet = t.you_get.players.filter((p) => p.locked_this_week);
   const lockedGive = t.you_give.players.filter((p) => p.locked_this_week);
-  if (dropped.length + lockedGet.length + lockedGive.length === 0) return null;
+  if (dropped.length + added.length + lockedGet.length + lockedGive.length === 0) return null;
   const partnerName = t.team_names[t.partner] ?? "your partner";
   return (
     <Card className="space-y-2 text-[13px]">
@@ -258,6 +259,12 @@ export function Notes({ t }: { t: TradeResponse }) {
         <p key={id} className="flex items-start gap-2">
           <AlertTriangle className="mt-0.5 size-4 shrink-0 text-warn" aria-hidden />
           <span><strong>{id === t.me ? "You" : (t.team_names[id] ?? `Team ${id}`)}</strong> must drop {names.join(", ")} to stay under the roster limit.</span>
+        </p>
+      ))}
+      {added.map(([id, names]) => (
+        <p key={`add-${id}`} className="flex items-start gap-2">
+          <UserPlus className="mt-0.5 size-4 shrink-0 text-good" aria-hidden />
+          <span><strong>{id === t.me ? "You" : (t.team_names[id] ?? `Team ${id}`)}</strong> {id === t.me ? "pick" : "picks"} up {names.join(", ")} with the open roster spot (the free agent who helps the lineup most; counted in the numbers above).</span>
         </p>
       ))}
       {lockedGet.length > 0 && (

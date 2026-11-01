@@ -700,6 +700,8 @@ export interface TradeResponse {
   you_give: TradeSide;
   /** team_id -> names of bench players that team must drop to stay under the roster limit. */
   dropped: Record<string, string[]>;
+  /** Free agents picked up with open roster spots (team id -> names). */
+  added?: Record<string, string[]>;
   teams: Record<string, TradeTeamView>;
   team_names: Record<string, string>;
   verdict: {
@@ -770,6 +772,7 @@ export interface FoundTrade {
   market_edge: number;
   value_edge: number;
   dropped: Record<string, string[]>;
+  added: Record<string, string[]>;
   win_win: boolean;
   variants: { out: string; in: string; score: number }[];
 }
@@ -779,6 +782,7 @@ export interface FoundScenario {
   me: FoundMetrics;
   trades: { partner: string; give: FoundPlayer[]; get: FoundPlayer[]; them: FoundMetrics; market_edge: number }[];
   dropped: Record<string, string[]>;
+  added: Record<string, string[]>;
 }
 
 export interface TradeFindResponse {

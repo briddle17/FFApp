@@ -76,11 +76,12 @@ def package_value(v) -> float:
 class Scorer:
     """Fast lineups for every remaining week, for any roster."""
 
-    def __init__(self, league: League, projs: dict[int, pd.DataFrame], values: pd.DataFrame | None = None):
+    def __init__(self, league: League, projs: dict[int, pd.DataFrame], values: pd.DataFrame | None = None,
+                 extra_ids=()):
         self.weeks = sorted(projs)
         self.week0 = self.weeks[0]
         self.slots = [s for s in league.lineup_slots if s not in ("BENCH", "IR")]
-        ids = sorted({s.player_id for t in league.teams.values() for s in t.roster if s.player_id})
+        ids = sorted({s.player_id for t in league.teams.values() for s in t.roster if s.player_id} | set(extra_ids))
         self.ids = ids
         self.idx = {p: i for i, p in enumerate(ids)}
         n, W = len(ids), len(self.weeks)
@@ -172,7 +173,9 @@ class Scorer:
         pts = self.pts[rows].copy()
         pos = self.pos[rows]
         mask = self._fill(pts, pos, self.slots)
-        # Week 0 again, with locks.
+        # Week 0 again, with locks (only when this roster has a finished game or a just-arrived player in it).
+        if not self.final0[rows].any() and not (zero0 and any(s.player_id in zero0 for s in spots)):
+            return rows, mask
         p0 = pts[:, :1].copy()
         slots0 = list(self.slots)
         fixed = np.zeros(len(rows), bool)
@@ -203,6 +206,69 @@ class Scorer:
             pts[np.isin(rows, zero0), 0] = 0.0
         mask = self._fill(pts, self.pos[rows], self.slots)
         return np.where(mask, pts, 0.0).sum(axis=0), np.where(mask, self.var[rows], 0.0).sum(axis=0)
+
+
+FA_PER_POS = 3                # free agents per position considered for an open roster spot
+FA_MIN_GAIN = 1.0             # ROS lineup points a pickup must add (else the spot stays open)
+OUT = {"IR", "Out", "PUP", "Suspended", "Doubtful", "NFI"}
+
+
+def free_agents(league: League, values: pd.DataFrame, per_pos: int = FA_PER_POS) -> list:
+    """The best available players by ROS points, per position, as bench roster spots ("fa:<id>")."""
+    from .leagues.base import RosterSpot
+    if "ros_pts" not in values:
+        return []
+    rostered ={s.player_id for t in league.teams.values() for s in t.roster if s.player_id}
+    v = values[~values.player_id.isin(rostered) & values.ros_pts.notna() & (values.ros_pts > 0)]
+    if "injury" in v:
+        v = v[~v.injury.fillna("").isin(OUT)]
+    v = v.drop_duplicates("player_id").sort_values("ros_pts", ascending=False).groupby("position").head(per_pos)
+    return [RosterSpot(f"fa:{r.player_id}", r.name, r.position, "BENCH", False, r.player_id) for r in v.itertuples()]
+
+
+def open_spots(team, roster_size: int | None) -> int:
+    if not roster_size:
+        return 0
+    return max(roster_size - sum(1 for s in team.roster if s.slot not in ("IR", "TAXI")), 0)
+
+
+def best_pickups(sc: "Scorer", spots: list, n: int, fas: list, zero0: set | None = None,
+                 taken: set | None = None) -> list:
+    """Greedy: fill `n` open spots, each with the free agent who adds the most ROS lineup points."""
+    picks, spots = [], list(spots)
+    taken = set() if taken is None else taken
+    for _ in range(n):
+        base = sc.totals(*sc.pick(spots, zero0))[0].sum()
+        best, gain = None, FA_MIN_GAIN
+        for fa in fas:
+            if fa.player_id in taken or any(s.player_id == fa.player_id for s in spots):
+                continue
+            g = sc.totals(*sc.pick(spots + [fa], zero0))[0].sum() - base
+            if g > gain:
+                best, gain = fa, g
+        if best is None:
+            break
+        picks.append(best)
+        spots.append(best)
+        taken.add(best.player_id)
+    return picks
+
+
+def fill_open_spots(league_after: League, teams: list[str], sc: "Scorer", fas: list, locked: set,
+                    orig: dict[str, set], before: League) -> dict[str, list[str]]:
+    """Give each listed team the trade left short-handed its best free-agent pickups (in place: the teams must
+    be apply_trade copies). Only spots the trade opened are filled: a spot that was already empty is empty in
+    the before-trade version too. Returns {team_id: names added}."""
+    added, taken = {}, set()
+    for t in teams:
+        team = league_after.teams[t]
+        n = open_spots(team, league_after.roster_size) - open_spots(before.teams[t], before.roster_size)
+        if n:
+            picks = best_pickups(sc, team.roster, n, fas, locked - orig[t], taken)
+            team.roster = team.roster + picks
+            if picks:
+                added[t] = [p.name for p in picks]
+    return added
 
 
 def _roster_after(team, out_ids: set, in_spots: list, roster_size: int | None, value: dict) -> tuple[list, list]:
@@ -340,7 +406,8 @@ def find(league: League, info, projs: dict[int, pd.DataFrame], values: pd.DataFr
     lv = levels_for(objectives, preset)
     weights = {k: WEIGHTS[v] for k, v in lv.items() if WEIGHTS[v] > 0}
     protect = [k for k, v in lv.items() if v == "protect"]
-    sc = Scorer(league, projs, values)
+    fas = free_agents(league, values)
+    sc = Scorer(league, projs, values, extra_ids=[f.player_id for f in fas])
     v = values.drop_duplicates("player_id").set_index("player_id")
     mkt = v.market.fillna(0.0).to_dict() if "market" in v else {}
     ours = v.value.fillna(0.0).to_dict()
@@ -391,11 +458,24 @@ def find(league: League, info, projs: dict[int, pd.DataFrame], values: pd.DataFr
         op, ov = after.get(o, base_l(o))
         return _phi((pts[0] - op[0]) / math.sqrt(max(var[0] + ov[0], 1.0)))
 
+    pickup_cache = {}
+
+    def pickups(tid: str) -> list:
+        """Stage-1 shortcut: the free agents that best fit this team as it is now, best first (the exact,
+        post-trade choice is made for the simulated shortlist)."""
+        if tid not in pickup_cache:
+            pickup_cache[tid] = best_pickups(sc, league.teams[tid].roster, 2, fas, locked - orig[tid])
+        return pickup_cache[tid]
+
     def fast(changes: dict[str, tuple[set, list]]) -> dict:
         """Stage-1 evaluation. changes = {team_id: (platform ids leaving, spots arriving)}."""
         after, dropped = {}, {}
         for tid, (out_ids, in_spots) in changes.items():
             spots, d = _roster_after(league.teams[tid], out_ids, in_spots, league.roster_size, sc.value)
+            if league.roster_size:
+                n_open = (league.roster_size - sum(1 for s in spots if s.slot not in ("IR", "TAXI"))
+                          - open_spots(league.teams[tid], league.roster_size))
+                spots = spots + pickups(tid)[:max(n_open, 0)]
             after[tid] = lineup(tid, spots)
             if d:
                 dropped[tid] = d
@@ -472,20 +552,23 @@ def find(league: League, info, projs: dict[int, pd.DataFrame], values: pd.DataFr
         return (c["get_market"] - c["give_market"]) / max(c["get_market"], c["give_market"], 1.0)
 
     if simulate:
-        versions, teams, dropped = [league], [list(league.teams)], [{}]
+        versions, teams, dropped, added = [league], [list(league.teams)], [{}], [{}]
         for c in shortlist:
             lg, d = apply_trade(league, me, c["partner"], list(c["give"]), list(c["get"]), values)
             versions.append(lg)
             teams.append([me, c["partner"]])
             dropped.append(d)
+            added.append(fill_open_spots(lg, [me, c["partner"]], sc, fas, locked, orig, league))
         for p in plans:
             lg, d = league, {}
             for c in p["combo"]:
                 lg, dd = apply_trade(lg, me, c["partner"], list(c["give"]), list(c["get"]), values)
                 d.update({k: d.get(k, []) + x for k, x in dd.items()})
+            ts = [me] + [c["partner"] for c in p["combo"]]
             versions.append(lg)
-            teams.append([me] + [c["partner"] for c in p["combo"]])
+            teams.append(ts)
             dropped.append(d)
+            added.append(fill_open_spots(lg, ts, sc, fas, locked, orig, league))
         res = simulate_versions(sc, league, info, base, projs, vm, versions, teams, n_sims, seed)
         before = res[0]
 
@@ -505,31 +588,30 @@ def find(league: League, info, projs: dict[int, pd.DataFrame], values: pd.DataFr
             return sum(w * d(k) / UNITS[k][0] for k, w in weights.items())
 
         for i, c in enumerate(shortlist):
-            c["metrics"], c["dropped"] = metrics(1 + i), dropped[1 + i]
+            c["metrics"], c["dropped"], c["added"] = metrics(1 + i), dropped[1 + i], added[1 + i]
             c["score"] = final(c["metrics"])
         for i, p in enumerate(plans):
             k = 1 + len(shortlist) + i
-            p["metrics"], p["dropped"] = metrics(k), dropped[k]
+            p["metrics"], p["dropped"], p["added"] = metrics(k), dropped[k], added[k]
             p["score"] = final(p["metrics"])
     else:
-        for c in shortlist:
-            c["metrics"], c["dropped"], c["score"] = _fast_metrics(c["fast"]), c["fast"]["dropped"], c["screen"]
-        for p in plans:
-            p["metrics"], p["dropped"], p["score"] = _fast_metrics(p["fast"]), p["fast"]["dropped"], p["screen"]
+        for c in shortlist + plans:
+            c["metrics"], c["dropped"], c["added"] = _fast_metrics(c["fast"]), c["fast"]["dropped"], {}
+            c["score"] = c["screen"]
 
     ranked = _diverse(_variants([c for c in shortlist if np.isfinite(c["score"])]), limit, PER_PARTNER,
                       key="score", tol=0.05)
     trades = [{"partner": c["partner"], "give": [player(s) for s in c["_give"]],
                "get": [player(s) for s in c["_get"]], "score": c["score"], "me": c["metrics"][me],
                "them": c["metrics"][c["partner"]], "market_give": c["give_market"], "market_get": c["get_market"],
-               "market_edge": edge(c), "dropped": c["dropped"],
+               "market_edge": edge(c), "dropped": c["dropped"], "added": c["added"],
                "value_edge": sum(ours.get(s.player_id, 0) for s in c["_get"]) -
                              sum(ours.get(s.player_id, 0) for s in c["_give"]),
                "win_win": (c["metrics"][me]["ros"]["delta"] or 0) > 0 and (c["metrics"][c["partner"]]["ros"]["delta"] or 0) > 0,
                "variants": [{"out": by_pid[o].name, "in": by_pid[i].name, "score": sc_} for o, i, sc_ in c["variants"]]}
               for c in ranked]
     plans = _dedupe_plans(sorted([p for p in plans if np.isfinite(p["score"])], key=lambda p: -p["score"]), "score", 0.3)
-    scenarios = [{"score": p["score"], "me": p["metrics"][me], "dropped": p["dropped"],
+    scenarios = [{"score": p["score"], "me": p["metrics"][me], "dropped": p["dropped"], "added": p["added"],
                   "trades": [{"partner": c["partner"], "give": [player(s) for s in c["_give"]],
                               "get": [player(s) for s in c["_get"]], "them": p["metrics"][c["partner"]],
                               "market_edge": edge(c)} for c in p["combo"]]}

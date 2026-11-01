@@ -174,3 +174,53 @@ def expert_blend(projs: dict[int, pd.DataFrame], ecr: pd.DataFrame | None, weigh
     for w in weeks[1:]:
         out[w] = _scale(projs[w], projs[w].player_id.map(fac).fillna(1.0).to_numpy())
     return out, fac
+
+
+# ---------------------------------------------------------------------------- ROS calibration
+
+def load_calibration() -> dict:
+    """artifacts/ros_calibration.json (scripts/ros_calibration.py); {} when missing."""
+    import json
+
+    from .config import ARTIFACT_DIR
+    path = ARTIFACT_DIR / "ros_calibration.json"
+    if not path.exists():
+        return {}
+    d = json.loads(path.read_text())
+    return {p: d["coef"][p] | {"x_min": d.get("x_min", {}).get(p, 0.0), "x_max": d.get("x_max", {}).get(p)}
+            for p in d.get("apply", []) if p in d["coef"]}
+
+
+def calibrate(projs: dict[int, pd.DataFrame], cal: dict | None = None) -> dict[int, pd.DataFrame]:
+    """Pull later-week projections toward the middle where the backtest says they are too spread out.
+
+    Weekly projections are well calibrated, but over a rest-of-season horizon some positions spread too wide:
+    the best are projected too high and the middle too low (injuries and role changes even things out). For
+    each position in `cal` (only TE survived the out-of-sample test; see scripts/ros_calibration.py), a week
+    with a game becomes a + b * proj for players inside the range the fit was made on (proj >= x_min); above
+    x_max a player loses the same points as at x_max (no extrapolating the line onto elite outliers).
+    The current week is untouched, as are byes, players ruled out and finished games."""
+    cal = load_calibration() if cal is None else cal
+    weeks = sorted(projs)
+    if not cal or len(weeks) < 2:
+        return projs
+    out = {weeks[0]: projs[weeks[0]]}
+    for w in weeks[1:]:
+        p = projs[w]
+        f = np.ones(len(p))
+        for pos, c in cal.items():
+            m = ((p.position == pos) & (p.proj >= max(c["x_min"], 1e-9)) & ~p.locked.fillna(False).astype(bool)).to_numpy()
+            x = p.proj.to_numpy(float)
+            new = np.maximum(c["a"] + c["b"] * x, 0.0)
+            if c.get("x_max") is not None:
+                top = x > c["x_max"]
+                new[top] = x[top] - (c["x_max"] - (c["a"] + c["b"] * c["x_max"]))
+            f[m] = new[m] / p.proj.to_numpy(float)[m]
+        if np.any(f != 1.0):
+            p = p.copy()
+            for col in ("proj", "p10", "p50", "p90"):
+                if col in p:
+                    p[col] = p[col] * f
+            p["ros_calibration"] = f
+        out[w] = p
+    return out

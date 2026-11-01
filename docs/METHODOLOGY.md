@@ -282,8 +282,35 @@ its best projected lineup, and all starters are drawn jointly from the variance 
 tiebreaks and the bracket follow the league's settings. Trade before/after sims share random numbers, and a
 null trade gives exactly zero change.
 
-Projections run about 4% low on absolute points, the same for every team. That shifts projected scores but
-not odds.
+**Rest-of-season calibration** (`scripts/ros_calibration.py`, `ros.calibrate`). Earlier this section said
+ROS projections run "about 4% low". A closer look at the blended ROS numbers the app uses shows something
+different:
+* The average miss is small: +1.7 points per player over the rest of the season.
+* Season-to-season swings are much larger, from −4 to +7. No fixed correction can predict a high-scoring year, and
+  a flat per-position factor made out-of-sample accuracy worse.
+* What is stable is spread. Over a multi-week horizon, top players are projected too high and the middle too low:
+  injuries and role changes even things out. The worst case is TE: the top 6 were 7.3 points too high and TEs
+  ranked 13–24 were 7.9 too low.
+
+The fix tested per position was `actual per week = a + b × projected per week`, checked by holding out one season
+at a time. It is applied only where it lowered error without hurting the cross-position ranking, which drives
+flex and trade values. That was **TE only** (a = 3.27, b = 0.61):
+
+| | TE error | All-position error | Cross-position ranking | Top-6 TE miss |
+|---|---|---|---|---|
+| Before | 27.85 | 29.09 | .5499 | −7.3 |
+| After | 26.98 | 28.98 | .5507 | +1.6 |
+
+Above the fitted range (13.5 points per game), a TE loses the same 2.0 points per game as at the top of the range,
+rather than an extrapolated amount. Effect today: McBride and Bowers lose about 10% of their ROS points, mid-tier
+TEs about 8%, and low-end TEs about nothing. The current week is never touched; weekly projections are calibrated
+separately and are unbiased.
+
+**Open roster spots** (`trade_finder.fill_open_spots`, used by the calculator and finder). A side that sends
+more players than it gets picks up free agents with the spots the trade opened. It takes the best available
+players by ROS points, 3 per position, and picks the one that adds the most to its lineup, with a 1-point minimum.
+Spots that were already empty before the trade stay empty in both versions, so they don't skew the comparison.
+Before this, consolidation trades were undervalued for the side freeing the spot.
 
 ### Trade finder (`ffproj/trade_finder.py`)
 

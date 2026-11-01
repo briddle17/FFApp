@@ -149,10 +149,14 @@ function Players({ title, players, tone }: { title: string; players: FoundPlayer
   );
 }
 
-function Dropped({ dropped, names, me }: { dropped: Record<string, string[]>; names: Record<string, string>; me: string }) {
-  const rows = Object.entries(dropped).filter(([, v]) => v.length);
+function Dropped({ dropped, added, names, me }: { dropped: Record<string, string[]>; added?: Record<string, string[]>; names: Record<string, string>; me: string }) {
+  const who = (t: string, mine: string, theirs: string) => (t === me ? `you ${mine}` : `${names[t] ?? t} ${theirs}`);
+  const rows = [
+    ...Object.entries(dropped).filter(([, v]) => v.length).map(([t, v]) => `${who(t, "drop", "drops")} ${v.join(", ")}`),
+    ...Object.entries(added ?? {}).filter(([, v]) => v.length).map(([t, v]) => `${who(t, "pick up", "picks up")} ${v.join(", ")}`),
+  ];
   if (!rows.length) return null;
-  return <p className="text-[12px] text-muted">Roster spots: {rows.map(([t, v]) => `${t === me ? "you drop" : `${names[t] ?? t} drops`} ${v.join(", ")}`).join("; ")}.</p>;
+  return <p className="text-[12px] text-muted" title="Pickups fill an open roster spot with the free agent who helps that lineup most; they are counted in the numbers">Roster spots: {rows.join("; ")}.</p>;
 }
 
 function TradeCard({ t, rank, levels, names, me, onOpen }: { t: FoundTrade; rank: number; levels: Levels; names: Record<string, string>; me: string; onOpen: Open }) {
@@ -179,7 +183,7 @@ function TradeCard({ t, rank, levels, names, me, onOpen }: { t: FoundTrade; rank
       <div className="border-t border-line pt-2"><MetricGrid m={t.me} levels={levels} /></div>
       <Them m={t.them} name={names[t.partner] ?? t.partner} />
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <Dropped dropped={t.dropped} names={names} me={me} />
+        <Dropped dropped={t.dropped} added={t.added} names={names} me={me} />
         <Button size="sm" variant="secondary" className="ml-auto" onClick={() => onOpen(t.partner, t.give.map((p) => p.platform_id), t.get.map((p) => p.platform_id))}>
           Open in calculator<ArrowRight className="size-3.5" aria-hidden />
         </Button>
@@ -218,7 +222,7 @@ function ScenarioCard({ s, rank, levels, names, me, onOpen }: { s: FoundScenario
         })}
       </div>
       <div className="border-t border-line pt-2"><MetricGrid m={s.me} levels={levels} /></div>
-      <Dropped dropped={s.dropped} names={names} me={me} />
+      <Dropped dropped={s.dropped} added={s.added} names={names} me={me} />
     </Card>
   );
 }

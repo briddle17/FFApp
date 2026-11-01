@@ -10,6 +10,17 @@ the single source (read by `ffproj.__version__`, the API, and the web build).
 Within 0.x, bump the minor version for a new feature area and the patch version for fixes.
 To release: edit `VERSION` (and `web/package.json`), add a section here, commit, then `git tag v<version>`.
 
+## 0.1.0-alpha.2 (2026-10-31)
+
+* **Trades: open roster spots are filled.** In the calculator and the finder, a side that sends more players
+  than it gets picks up the free agent(s) who add the most to its lineup. Only spots opened by the trade are
+  filled. The calculator notes and finder cards list the pickups.
+* **Rest-of-season TE calibration.** Later-week TE projections are pulled toward the middle (elite TEs about 10%
+  lower, mid-tier slightly higher), fit and checked one held-out season at a time in `scripts/ros_calibration.py`.
+  The often-quoted "projections run 4% low" turned out to be season-to-season swings plus spread; a flat correction
+  was tested and rejected.
+* The web sidebar shows the app version.
+
 ## 0.1.0-alpha.1 (2026-10-31)
 
 First tracked version. Includes:

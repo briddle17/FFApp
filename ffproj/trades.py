@@ -10,7 +10,8 @@ Reported per team:
   * rest of season: projected starting-lineup points, regular season and playoff weeks separately;
   * season outcome: projected wins, playoff %, title %;
   * value: our ROS value and the trade market's (FantasyCalc) on each side of the deal.
-A side that receives more players than it sends drops its least valuable bench players to stay legal.
+A side that receives more players than it sends drops its least valuable bench players to stay legal; a side
+that sends more fills the open spots with the free agents who add the most to its lineup.
 """
 from __future__ import annotations
 
@@ -56,6 +57,25 @@ def apply_trade(league: League, a: str, b: str, a_gives: list[str], b_gives: lis
     return lg, dropped
 
 
+def _pick_up(league: League, after: League, projs: dict[int, pd.DataFrame], values: pd.DataFrame | None,
+             teams: list[str]) -> dict[str, list[str]]:
+    """A side that sends more players than it gets has open roster spots: fill them with the free agents who
+    add the most to its lineup (in place on `after`, whose traded teams are copies). {team_id: names added}."""
+    if values is None or not league.roster_size or "ros_pts" not in values:
+        return {}
+    from .trade_finder import Scorer, fill_open_spots, free_agents, open_spots
+    if not any(open_spots(after.teams[t], after.roster_size) > open_spots(league.teams[t], league.roster_size)
+               for t in teams):
+        return {}
+    fas = free_agents(league, values)
+    if not fas:
+        return {}
+    sc = Scorer(league, projs, values, extra_ids=[f.player_id for f in fas])
+    orig = {t: {s.player_id for s in tm.roster} for t, tm in league.teams.items()}
+    locked = {sc.ids[i] for i in np.where(sc.locked0[:-1])[0]}
+    return fill_open_spots(after, teams, sc, fas, locked, orig, league)
+
+
 def _opponent(info, week: int, team: str) -> str | None:
     for x, y in info.schedule.get(week, []):
         if x == team:
@@ -73,6 +93,7 @@ def evaluate(league: League, info, base: pd.DataFrame, projs: dict[int, pd.DataF
              me: str, partner: str, give: list[str], get: list[str], values: pd.DataFrame | None = None,
              n_sims: int = 5000, seed: int = 7) -> dict:
     after, dropped = apply_trade(league, me, partner, give, get, values)
+    added = _pick_up(league, after, projs, values, [me, partner])
     ids = list(league.teams)
     idx = {t: i for i, t in enumerate(ids)}
     week0 = min(projs)
@@ -84,6 +105,8 @@ def evaluate(league: League, info, base: pd.DataFrame, projs: dict[int, pd.DataF
     locked = set(p0.player_id[p0.locked.fillna(False).astype(bool)])
     moved_in = {me: {s.player_id for s in league.teams[partner].roster if s.platform_id in get},
                 partner: {s.player_id for s in league.teams[me].roster if s.platform_id in give}}
+    for t in (me, partner):  # free-agent pickups are new arrivals too
+        moved_in[t] |= {s.player_id for s in after.teams[t].roster if s.platform_id.startswith("fa:")}
     exclude = {week0: {t: ids_ & locked for t, ids_ in moved_in.items()}}
     (sb, sa), (pb, pa) = week_scores([league, after], projs, weeks, vm, n_sims, seed, exclude)
 
@@ -132,6 +155,7 @@ def evaluate(league: League, info, base: pd.DataFrame, projs: dict[int, pd.DataF
     you_get, you_give = side(partner, get), side(me, give)
     mine, theirs = team_view(me), team_view(partner)
     return {"me": me, "partner": partner, "you_get": you_get, "you_give": you_give, "dropped": dropped,
+            "added": added,
             "teams": {me: mine | {"season": season[me]}, partner: theirs | {"season": season[partner]}},
             "verdict": verdict(mine, theirs, season[me], season[partner], you_get, you_give),
             "n_sims": n_sims}
