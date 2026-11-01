@@ -1,0 +1,113 @@
+import { lazy, type ComponentType, type LazyExoticComponent } from "react";
+import {
+  ArrowLeftRight, BarChart3, FlaskConical, Gem, LayoutDashboard, Link2, Swords, Table2, Trophy, UserPlus, UserRound,
+  Wand2, type LucideIcon,
+} from "lucide-react";
+
+/**
+ * PAGE REGISTRY - the single place where pages are declared.
+ *
+ * Navigation (sidebar + mobile drawer) and routes are both generated from this list, filtered by the active
+ * sport's `features` (from GET /api/sports). To add a page: create a component in src/pages/ and add one entry here.
+ *
+ *  scope "sport"  -> route /:sport/<path>, shown only if sport.features includes `feature`
+ *  scope "global" -> route /<path>, shown for every sport
+ *  nav false      -> routable but not listed in the sidebar (e.g. detail pages)
+ *  context        -> which global controls (season/week stepper, scoring picker) the top bar shows on that page
+ */
+export interface PageDef {
+  id: string;
+  path: string;
+  label: string;
+  icon: LucideIcon;
+  section: string;
+  feature: string;
+  scope: "sport" | "global";
+  nav?: boolean;
+  context?: "full" | "none";
+  /** Optional one-liner used by empty states / search. */
+  description?: string;
+  component: LazyExoticComponent<ComponentType>;
+}
+
+export const PAGES: PageDef[] = [
+  {
+    id: "dashboard", path: "dashboard", label: "Dashboard", icon: LayoutDashboard, section: "Overview",
+    feature: "dashboard", scope: "sport", context: "full",
+    description: "Your leagues at a glance", component: lazy(() => import("@/pages/Dashboard")),
+  },
+  {
+    id: "projections", path: "projections", label: "Projections", icon: Table2, section: "Research",
+    feature: "projections", scope: "sport", context: "full",
+    description: "Every player, every position", component: lazy(() => import("@/pages/Projections")),
+  },
+  {
+    id: "player", path: "players/:id", label: "Player", icon: UserRound, section: "Research",
+    feature: "players", scope: "sport", nav: false, context: "full",
+    component: lazy(() => import("@/pages/PlayerDetail")),
+  },
+  {
+    id: "matchups", path: "matchups", label: "Matchups", icon: Swords, section: "Research",
+    feature: "matchups", scope: "sport", context: "full",
+    description: "Win probabilities and distributions", component: lazy(() => import("@/pages/Matchups")),
+  },
+  {
+    id: "optimizer", path: "optimizer", label: "Lineup Optimizer", icon: Wand2, section: "Research",
+    feature: "optimizer", scope: "sport", context: "full",
+    description: "Best lineup for your matchup", component: lazy(() => import("@/pages/Optimizer")),
+  },
+  {
+    id: "waivers", path: "waivers", label: "Waiver Wire", icon: UserPlus, section: "League",
+    feature: "waivers", scope: "sport", context: "full",
+    description: "Free agents valued against your lineup", component: lazy(() => import("@/pages/Waivers")),
+  },
+  {
+    id: "analyzer", path: "analyzer", label: "League Analyzer", icon: Trophy, section: "League",
+    feature: "analyzer", scope: "sport", context: "full",
+    description: "Standings, luck and playoff odds", component: lazy(() => import("@/pages/Analyzer")),
+  },
+  {
+    id: "values", path: "values", label: "Player Values", icon: Gem, section: "League",
+    feature: "values", scope: "sport", context: "full",
+    description: "Our value vs the trade market", component: lazy(() => import("@/pages/Values")),
+  },
+  {
+    id: "trade", path: "trade", label: "Trade Calculator", icon: ArrowLeftRight, section: "League",
+    feature: "trade", scope: "sport", context: "full",
+    description: "What a trade does now and later", component: lazy(() => import("@/pages/Trade")),
+  },
+  {
+    id: "leagues", path: "leagues", label: "Leagues", icon: Link2, section: "Manage",
+    feature: "leagues", scope: "global", context: "none",
+    description: "Connect Sleeper or ESPN", component: lazy(() => import("@/pages/Leagues")),
+  },
+  {
+    id: "model", path: "model", label: "Model & Backtest", icon: FlaskConical, section: "Manage",
+    feature: "model", scope: "sport", context: "none",
+    description: "How accurate is it?", component: lazy(() => import("@/pages/Model")),
+  },
+];
+
+export const BRAND_ICON: LucideIcon = BarChart3;
+export const SPORT_ICONS: Record<string, LucideIcon> = { trophy: Trophy };
+
+export function pagePath(p: PageDef, sportId: string): string {
+  return p.scope === "global" ? `/${p.path}` : `/${sportId}/${p.path}`;
+}
+
+/** Pages visible for a sport (feature-gated; global pages are always visible). */
+export function pagesFor(features: string[]): PageDef[] {
+  return PAGES.filter((p) => p.scope === "global" || features.includes(p.feature));
+}
+
+/** Nav sections in registry order. */
+export function navSections(features: string[]): { name: string; pages: PageDef[] }[] {
+  const out: { name: string; pages: PageDef[] }[] = [];
+  for (const p of pagesFor(features)) {
+    if (p.nav === false) continue;
+    let s = out.find((x) => x.name === p.section);
+    if (!s) out.push((s = { name: p.section, pages: [] }));
+    s.pages.push(p);
+  }
+  return out;
+}

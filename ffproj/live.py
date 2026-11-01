@@ -1,0 +1,186 @@
+"""Weekly projections for an upcoming (or in-progress) week using the validated engine."""
+from __future__ import annotations
+
+import json
+
+import numpy as np
+import pandas as pd
+
+from .config import ARTIFACT_DIR
+from .data import POS_MAP, RELOCATED, load_injuries, load_roster_weekly
+from .model import Engine, Params, actual_dst
+from .scoring import Scoring, fantasy_points
+from .variance import VarianceModel
+
+OUT_STATUSES = {"Out", "Doubtful", "IR", "Inactive"}
+# nflverse weekly roster status -> label shown in the app ("" = active, use the injury report)
+ROSTER_STATUS = {"ACT": "", "RES": "IR", "INA": "Inactive"}
+STAT_COLS = ["pass_att", "pass_cmp", "pass_yds", "pass_td", "pass_int", "sacks", "rush_att", "rush_yds", "rush_td",
+             "targets", "rec", "rec_yds", "rec_td", "fum_lost", "pass_2pt", "rush_2pt", "rec_2pt", "fg_att",
+             "fg_made", "fg_made_0_39", "fg_made_40_49", "fg_made_50p", "pat_att", "pat_made"]
+
+
+def load_params() -> Params:
+    path = ARTIFACT_DIR / "params.json"
+    return Params(**json.loads(path.read_text())) if path.exists() else Params()
+
+
+def load_variance() -> VarianceModel | None:
+    path = ARTIFACT_DIR / "variance.json"
+    return VarianceModel.from_dict(json.loads(path.read_text())) if path.exists() else None
+
+
+def week_slate(teams: pd.DataFrame, season: int, week: int) -> pd.DataFrame:
+    return teams[(teams.season == season) & (teams.week == week)][
+        ["game_id", "team", "opp", "played", "gameday", "implied", "total_line", "margin_line"]]
+
+
+def player_pool(season: int, week: int, players: pd.DataFrame, asof: int | None = None) -> pd.DataFrame:
+    """Every active offensive player and their current team, with injury designations for `week`.
+
+    `asof`: the latest week whose rosters / injury reports are known (default `week`). Projecting a later week
+    keeps roster statuses (IR) as of `asof` but has no injury report, exactly as live projections of future
+    weeks do."""
+    asof = week if asof is None else min(asof, week)
+    ros = load_roster_weekly(season)
+    if len(ros):
+        ros = ros[ros.week <= asof].sort_values("week").groupby("gsis_id").tail(1)
+        ros = ros[ros.status.isin(list(ROSTER_STATUS)) & ros.gsis_id.notna()].copy()
+        ros["team"] = ros.team.replace(RELOCATED)
+        # INA marks a single game's inactives; carried forward from an earlier week it means nothing.
+        ros.loc[(ros.status == "INA") & (ros.week != week), "status"] = "ACT"
+        ros["position"] = ros.position.replace(POS_MAP)
+        ros = ros[ros.position.isin(["QB", "RB", "WR", "TE", "K"])]
+        pool = ros.rename(columns={"gsis_id": "player_id", "full_name": "name"})[
+            ["player_id", "name", "position", "team", "headshot_url", "espn_id", "sleeper_id", "status"]]
+    else:  # offseason / no roster file yet: last known team from stats
+        last = players.sort_values(["season", "week"]).groupby("player_id").tail(1)
+        pool = last[last.season >= season - 1][["player_id", "name", "position", "team", "headshot_url"]]
+        pool["espn_id"] = pool["sleeper_id"] = np.nan
+        pool["status"] = "ACT"
+    inj = load_injuries(season)
+    pool["injury"] = ""
+    if len(inj):
+        kind = inj.season_type if "season_type" in inj else inj.game_type  # older files lack season_type
+        wk = inj[(inj.week == week) & (inj.week <= asof) & (kind == "REG")]
+        status = wk.drop_duplicates("gsis_id", keep="last").set_index("gsis_id").report_status
+        pool["injury"] = pool.player_id.map(status).fillna("")
+    # Roster status (IR, inactive) outranks the weekly report.
+    pool["injury"] = pool.status.map(ROSTER_STATUS).replace("", np.nan).fillna(pool.injury)
+    return pool.drop(columns="status").drop_duplicates("player_id").reset_index(drop=True)
+
+
+APPEAR_GAMES = 4        # recent eligible games used for the appearance rate
+APPEAR_DEFAULT = 0.5    # players with no eligible games yet (e.g. week-1 rookies, call-ups)
+
+
+def appearance_rates(season: int, week: int, players: pd.DataFrame, teams: pd.DataFrame) -> pd.Series:
+    """P(player records a stat line), from his last few games while on an active roster.
+
+    This mirrors the backtest population (players with a stat line in that game). Weeks on IR/reserve and
+    team byes are not counted against a player, so a starter back from injury is not penalised; healthy
+    scratches and deep depth players get low rates.
+    """
+    ros = pd.concat([load_roster_weekly(s) for s in (season - 1, season)], ignore_index=True)
+    if ros.empty:
+        return pd.Series(dtype=float)
+    ros = ros[(ros.status == "ACT") & ros.gsis_id.notna()][["season", "week", "team", "gsis_id"]]
+    ros = ros[(ros.season < season) | (ros.week < week)]
+    ros["team"] = ros.team.replace(RELOCATED)
+    played = teams[teams.played][["season", "week", "team"]]
+    elig = ros.merge(played, on=["season", "week", "team"]).drop_duplicates(["gsis_id", "season", "week"])
+    seen = players[["player_id", "season", "week"]].drop_duplicates().assign(appeared=1.0)
+    elig = elig.merge(seen, left_on=["gsis_id", "season", "week"], right_on=["player_id", "season", "week"],
+                      how="left")
+    elig["appeared"] = elig.appeared.fillna(0.0)
+    recent = elig.sort_values(["season", "week"]).groupby("gsis_id").tail(APPEAR_GAMES)
+    g = recent.groupby("gsis_id").appeared.agg(["sum", "count"])
+    # One eligible game is too little evidence to call a healthy call-up a 0% or 100%: pull it to the default.
+    thin = g["count"] < 2
+    rate = g["sum"] / g["count"]
+    rate[thin] = (g["sum"][thin] + APPEAR_DEFAULT) / (g["count"][thin] + 1)
+    return rate
+
+
+def project_week(players: pd.DataFrame, teams: pd.DataFrame, season: int, week: int, scoring: Scoring,
+                 params: Params | None = None, vm: VarianceModel | None = None,
+                 asof: int | None = None) -> pd.DataFrame:
+    """Projections (and P10/P50/P90 outcomes) for every player in `season`/`week`.
+
+    `proj` is always the pre-game projection (for finished games it is rebuilt from games before this one,
+    exactly as in the backtest). Finished games also carry `actual` and `locked=True`, so league matchups
+    mid-week only simulate what is still uncertain. `asof`: see `player_pool` (rest-of-season backtests).
+    """
+    params = params or load_params()
+    vm = vm or load_variance()
+    slate = week_slate(teams, season, week)
+    pool = player_pool(season, week, players, asof)
+    rows = pool.merge(slate[["game_id", "team", "opp", "played"]], on="team", how="left")
+    bye = rows[rows.game_id.isna()]
+    # A game is "done" only once both the score and the player stat lines are published; the schedule can
+    # flip to final before the stats file updates. A game with stats is never re-projected from target rows
+    # (its stat rows already carry the pre-game projection), which also prevents duplicate rows.
+    has_stats = set(players.game_id[(players.season == season) & (players.week == week)])
+    done_games = slate[slate.played & slate.game_id.isin(has_stats)].game_id
+    pending = rows[rows.game_id.notna() & ~rows.game_id.isin(has_stats)]
+    # Players who will not play are kept out of the engine entirely, so their volume is redistributed
+    # to teammates (as in the backtest) instead of being projected and then thrown away.
+    sitting = pending[pending.injury.isin(OUT_STATUSES)]
+    pending = pending[~pending.injury.isin(OUT_STATUSES)]
+    target = pending[["player_id", "name", "position", "team", "opp", "game_id"]].assign(season=season, week=week)
+    target["p_play"] = target.player_id.map(appearance_rates(season, week, players, teams)).fillna(APPEAR_DEFAULT)
+    for c in STAT_COLS:
+        target[c] = np.nan
+
+    eng = Engine(players, teams, params, target_rows=target)
+    f = eng.fit(train_end=season)
+    # Whole week: target rows for pending games plus the already-played rows of finished games, whose
+    # features only use earlier games, so their projection is the honest pre-game number.
+    in_week = lambda d: (d.season == season) & (d.week == week)  # noqa: E731
+    pred = eng.predict(f, mask_players=in_week, mask_teams=in_week)
+    pred["proj"] = fantasy_points(pred, scoring, expected=True)
+
+    # Finished games this week: actual results alongside the projection.
+    act = players[players.game_id.isin(done_games)].copy()
+    act["actual"] = fantasy_points(act, scoring)
+    act_d = actual_dst(eng.tf[eng.tf.game_id.isin(done_games)])
+    act_d["actual"] = fantasy_points(act_d, scoring)
+    actuals = pd.concat([act[["player_id", "game_id", "actual"]], act_d[["player_id", "game_id", "actual"]]])
+    pred = pred.merge(actuals, on=["player_id", "game_id"], how="left")
+    pred["locked"] = pred.game_id.isin(done_games)
+
+    out = pred
+    out = out.merge(pool[["player_id", "injury", "headshot_url", "espn_id", "sleeper_id"]].rename(
+        columns={"headshot_url": "headshot"}), on="player_id", how="left")
+    out["injury"] = out.injury.fillna("")
+    out_mask = out.injury.isin(OUT_STATUSES) & ~out.locked
+    out.loc[out_mask, "proj"] = 0.0
+    byes = bye[["player_id", "name", "position", "team"]].assign(proj=0.0, locked=True, injury="BYE",
+                                                                 season=season, week=week)
+    sits = sitting[["player_id", "name", "position", "team", "opp", "game_id", "injury"]].assign(
+        proj=0.0, locked=True, season=season, week=week)
+    # Pool players whose game is final but who did not play (IR, inactive, DNP) scored zero, and D/ST on a
+    # bye: keep them so rosters join to a locked 0 instead of "not found".
+    gone = rows[rows.game_id.isin(done_games) & ~rows.player_id.isin(act.player_id)]
+    gone = gone[["player_id", "name", "position", "team", "opp", "game_id", "injury"]].assign(
+        injury=gone.injury.replace("", "DNP"), proj=0.0, actual=0.0, locked=True, season=season, week=week)
+    bye_d = pd.DataFrame({"team": pd.Series(sorted(set(teams[teams.season == season].team) - set(slate.team)),
+                                            dtype=object)})  # typed so weeks with no byes don't break
+    bye_d = bye_d.assign(player_id="DST_" + bye_d.team, name=bye_d.team + " D/ST", position="DST", proj=0.0,
+                         locked=True, injury="BYE", season=season, week=week)
+    out = pd.concat([out, byes, sits, gone, bye_d], ignore_index=True)
+    out = out.merge(slate[["team", "implied", "total_line"]].rename(
+        columns={"implied": "team_implied", "total_line": "game_total"}), on="team", how="left")
+
+    if vm is not None:
+        pos = out.position.to_numpy()
+        for q, name in [(0.1, "p10"), (0.5, "p50"), (0.9, "p90")]:
+            out[name] = vm.quantile(out.proj, pos, q)
+        # Finished games keep their pre-game range (useful to see a boom/bust); only certain zeros collapse.
+        zero = out.proj.to_numpy() <= 0
+        for name in ("p10", "p50", "p90"):
+            out.loc[zero, name] = 0.0
+    out["proj"] = out.proj.round(2)
+    out["actual"] = out.actual.round(2)
+    out["low_data"] = out.n_prior.fillna(0) < 3
+    return out.sort_values("proj", ascending=False).reset_index(drop=True)

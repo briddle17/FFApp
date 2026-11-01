@@ -1,0 +1,91 @@
+# Fantasy projections
+
+Automatic weekly fantasy football projections, outcome ranges and matchup win odds, built top-down the way
+ESPN's projections appear to work, and validated with a walk-forward backtest.
+
+## Quick start
+
+```powershell
+python -m venv .venv
+.venv\Scripts\pip install -r requirements.txt
+.venv\Scripts\python scripts\run_backtest.py     # ~3 min: tunes, validates, writes artifacts/
+.venv\Scripts\streamlit run app.py
+```
+
+All data is free and public (nflverse). It's cached in `data_cache/`, and the current season's files refresh every 6 hours.
+
+## How a projection is made
+
+1. **Game environment.** The closing Vegas spread and total give each team's implied points.
+2. **Team volume.** Dropbacks and carries come from regressions on the team's recent volume (shrunk toward
+   league average), implied points and spread. Favorites run more and underdogs throw more.
+3. **Player role.** Target, carry and dropback shares use two-level shrinkage. Recent share is pulled toward the
+   player's own long-run share, and that long-run share is pulled toward a newcomer prior. Shares are made
+   consistent per team: double counting is scaled down and vacated volume is redistributed. The schedule's
+   listed starting QB gets a starter's share.
+4. **Efficiency.** Catch rate, yards per target, yards per carry, yards per attempt, TD and INT rates use long
+   memory and heavy regression to positional means. TD and yardage rates scale with the implied total.
+5. **Stat line, then points.** Points are applied for any scoring system, including synced league settings.
+6. **K and D/ST.** Field goals and PATs come from implied points. D/ST events come from the defense's rates, the
+   opponent's giveaway rates and the opponent's implied total. Points allowed is the opponent's implied total.
+
+Every feature uses only games **before** the one being projected, so the backtest and the live projections
+run the same code.
+
+## Variance and matchups
+
+- Each player's spread is `sd = a + b × projection` by position, fitted on backtest residuals.
+- The shape comes from the empirical residual quantiles, so the skew (busts near 0, a long right tail) is real.
+- Same-game correlations (QB with own WR, QB with opposing QB, D/ST with opposing QB, …) are measured from
+  residuals and applied with a Gaussian copula in a Monte Carlo of 20,000 simulations.
+- Games already final are locked at their actual score.
+
+## Backtest design (anti-overfitting)
+
+- Tune on 2019–2022 and judge once on 2023–2026. Fitted pieces (regressions, priors, variance model) only
+  see seasons before the window they're evaluated on.
+- A small search space (about 10 knobs, coordinate search), and a change is only kept if it cuts RMSE by at
+  least 0.2%.
+- The objective is RMSE, not MAE: MAE rewards projecting the median, which runs systematically low for skewed
+  fantasy scores, and matchup math needs unbiased means.
+- Reported: accuracy vs a recent-average baseline, bias, floor/ceiling band coverage, and win probability
+  calibration on synthetic held-out matchups, compared against the ESPN-style formula from the thread.
+
+## League sync
+
+- **Sleeper:** username or league ID. Public API, no login.
+- **ESPN:** league ID. Private leagues also need the `espn_s2` and `SWID` cookies from a logged-in browser.
+- **Yahoo:** not yet (needs an OAuth app).
+
+Scoring rules are translated automatically. Rules the model can't project (first downs, IDP, distance bonuses)
+are listed in the app.
+
+## Known limitations (v1)
+
+- No in-game live updating. A game is either not started (projected) or final (locked).
+- Injury handling is binary. Out or Doubtful players are zeroed. Questionable players are flagged but projected
+  normally.
+- Opponent-vs-position adjustments are available (`def_weight`), but the tuner decides whether they help.
+- The backtest knows which players actually suited up. Live projections rely on the injury report, so
+  real-world accuracy will be slightly worse than the backtest when late scratches happen.
+- Rookies and players with no NFL history get conservative newcomer priors.
+
+## Web app (React + FastAPI)
+
+The UI lives in `web/` (Vite, React, TypeScript, Tailwind v4). The API in `api/` serves it in production.
+
+**Development** (hot reload; API on :8000, UI on http://localhost:5173 with `/api` proxied):
+
+```powershell
+cd web; npm install; cd ..
+powershell -File scripts\dev.ps1
+```
+
+**Production** (one process):
+
+```powershell
+cd web; npm install; npm run build; cd ..
+.venv\Scripts\python -m api        # http://127.0.0.1:8000
+```
+
+Extending the UI (new pages or sports): see `web/README.md`. Screenshots of every route: `cd web; npm run screenshots`.

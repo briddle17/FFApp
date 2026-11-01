@@ -1,0 +1,72 @@
+import { Navigate, Outlet, Route, Routes, useParams } from "react-router-dom";
+import { AppProvider, useApp } from "./context";
+import { PAGES } from "./pages";
+import { Shell } from "./Shell";
+import { EmptyState } from "@/components/ui/States";
+import { Button } from "@/components/ui/Button";
+import { Link } from "react-router-dom";
+import { Compass } from "lucide-react";
+
+/** Guards /:sport/* - unknown sport -> 404; unsupported feature -> friendly message. */
+function SportRoute({ feature }: { feature?: string }) {
+  const { sport } = useApp();
+  const { sport: param } = useParams();
+  if (param !== sport.id) return <NotFound />;
+  if (feature && !sport.features.includes(feature)) {
+    return (
+      <EmptyState title={`Not available for ${sport.name}`}>This page isn't supported for the selected sport yet.</EmptyState>
+    );
+  }
+  return <Outlet />;
+}
+
+function NotFound() {
+  const { sport, href } = useApp();
+  return (
+    <EmptyState
+      icon={<Compass className="size-5" aria-hidden />}
+      title="Page not found"
+      action={<Link to={href(`/${sport.id}/dashboard`)}><Button variant="primary">Back to dashboard</Button></Link>}
+    >
+      We couldn't find that page.
+    </EmptyState>
+  );
+}
+
+function Home() {
+  const { sport, href } = useApp();
+  return <Navigate to={href(`/${sport.id}/dashboard`)} replace />;
+}
+
+function Routed() {
+  return (
+    <Routes>
+      <Route element={<Shell />}>
+        <Route index element={<Home />} />
+        {/* Global pages: /<path> */}
+        {PAGES.filter((p) => p.scope === "global").map((p) => (
+          <Route key={p.id} path={p.path} element={<p.component />} />
+        ))}
+        {/* Sport-scoped pages: /:sport/<path>, generated from the registry */}
+        <Route path=":sport">
+          <Route index element={<Home />} />
+          {PAGES.filter((p) => p.scope === "sport").map((p) => (
+            <Route key={p.id} element={<SportRoute feature={p.feature} />}>
+              <Route path={p.path} element={<p.component />} />
+            </Route>
+          ))}
+          <Route path="*" element={<NotFound />} />
+        </Route>
+        <Route path="*" element={<NotFound />} />
+      </Route>
+    </Routes>
+  );
+}
+
+export function App() {
+  return (
+    <AppProvider>
+      <Routed />
+    </AppProvider>
+  );
+}

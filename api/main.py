@@ -1,0 +1,28 @@
+"""FastAPI app: JSON API under /api, and the built React app (web/dist) for everything else."""
+from __future__ import annotations
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+
+from ffproj import __version__
+from ffproj.config import ROOT
+
+from .routers import meta, nfl
+
+app = FastAPI(title="FFApp", version=__version__)
+app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+                   allow_methods=["*"], allow_headers=["*"])
+app.include_router(meta.router)
+app.include_router(nfl.router)  # new sports: add their router here and an entry in ffproj/sports.py
+
+DIST = ROOT / "web" / "dist"
+if DIST.exists():
+    app.mount("/assets", StaticFiles(directory=DIST / "assets"), name="assets")
+
+    @app.get("/{path:path}", include_in_schema=False)
+    def spa(path: str):
+        """Client-side routes (e.g. /nfl/projections) all serve index.html."""
+        f = DIST / path
+        return FileResponse(f if path and f.is_file() else DIST / "index.html")

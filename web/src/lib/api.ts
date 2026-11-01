@@ -1,0 +1,115 @@
+import type {
+  AnalysisResponse, CustomMatchupResponse, DashboardResponse, LeagueDetail, LeagueIn, LeagueLookupItem, ModelReport,
+  OptimizerResponse, PlayerDetail, ProjectionsResponse, RostersResponse, Settings, Sport, TradeFindIn, TradeFindResponse, TradeIn, TradeResponse,
+  ValuesResponse, WaiversResponse,
+} from "./types";
+
+export class ApiError extends Error {
+  status: number;
+  constructor(status: number, message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(path, {
+      ...init,
+      headers: { ...(init?.body ? { "Content-Type": "application/json" } : {}), ...init?.headers },
+    });
+  } catch {
+    throw new ApiError(0, "Could not reach the API. Is the server running on port 8000?");
+  }
+  if (!res.ok) {
+    let detail = `${res.status} ${res.statusText}`;
+    try {
+      const body = await res.json();
+      if (typeof body?.detail === "string") detail = body.detail;
+      else if (Array.isArray(body?.detail)) detail = body.detail.map((d: { msg?: string }) => d.msg).join("; ");
+    } catch {
+      /* non-JSON error body */
+    }
+    throw new ApiError(res.status, detail);
+  }
+  return res.json() as Promise<T>;
+}
+
+function qs(params: Record<string, string | number | null | undefined>): string {
+  const u = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) if (v !== null && v !== undefined && v !== "") u.set(k, String(v));
+  const s = u.toString();
+  return s ? `?${s}` : "";
+}
+
+/** Scoring selection sent to the API: a preset name or a saved league key (league wins server-side). */
+export interface Ctx {
+  season: number;
+  week: number;
+  scoring?: string | null;
+  league?: string | null;
+}
+const ctxParams = (c: Ctx) => ({
+  season: c.season,
+  week: c.week,
+  scoring: c.league ? null : c.scoring,
+  league: c.league,
+});
+
+export const api = {
+  sports: () => request<Sport[]>("/api/sports"),
+  settings: () => request<Settings>("/api/settings"),
+  patchSettings: (body: { sleeper_username?: string; default?: string }) =>
+    request<Settings>("/api/settings", { method: "PATCH", body: JSON.stringify(body) }),
+  addLeague: (body: LeagueIn) => request<Settings>("/api/leagues", { method: "POST", body: JSON.stringify(body) }),
+  deleteLeague: (key: string) => request<Settings>(`/api/leagues/${encodeURIComponent(key)}`, { method: "DELETE" }),
+  refresh: () => request<{ ok: boolean }>("/api/refresh", { method: "POST" }),
+
+  projections: (sport: string, c: Ctx) => request<ProjectionsResponse>(`/api/${sport}/projections${qs(ctxParams(c))}`),
+  player: (sport: string, id: string, c: Ctx) =>
+    request<PlayerDetail>(`/api/${sport}/players/${encodeURIComponent(id)}${qs(ctxParams(c))}`),
+  lookup: (sport: string, username: string, season?: number) =>
+    request<LeagueLookupItem[]>(`/api/${sport}/leagues/lookup${qs({ username, season })}`),
+  league: (sport: string, key: string, c: Pick<Ctx, "season" | "week">) =>
+    request<LeagueDetail>(`/api/${sport}/leagues/${encodeURIComponent(key)}${qs(c)}`),
+  optimizer: (sport: string, key: string, teamId: string | null, c: Pick<Ctx, "season" | "week">) =>
+    request<OptimizerResponse>(
+      `/api/${sport}/leagues/${encodeURIComponent(key)}/optimizer${qs({ team_id: teamId, ...c })}`,
+    ),
+  waivers: (sport: string, key: string, teamId: string | null, drop: string, c: Pick<Ctx, "season" | "week">) =>
+    request<WaiversResponse>(
+      `/api/${sport}/leagues/${encodeURIComponent(key)}/waivers${qs({ team_id: teamId, drop, ...c })}`,
+    ),
+  customMatchup: (sport: string, body: { a: string[]; b: string[] } & Ctx) =>
+    request<CustomMatchupResponse>(`/api/${sport}/matchup`, {
+      method: "POST",
+      body: JSON.stringify({
+        a: body.a,
+        b: body.b,
+        season: body.season,
+        week: body.week,
+        scoring: body.league ? null : body.scoring,
+        league: body.league ?? null,
+      }),
+    }),
+  analysis: (sport: string, key: string, c: Pick<Ctx, "season" | "week">) =>
+    request<AnalysisResponse>(`/api/${sport}/leagues/${encodeURIComponent(key)}/analysis${qs(c)}`),
+  values: (sport: string, key: string, c: Pick<Ctx, "season" | "week">) =>
+    request<ValuesResponse>(`/api/${sport}/leagues/${encodeURIComponent(key)}/values${qs(c)}`),
+  rosters: (sport: string, key: string, c: Pick<Ctx, "season" | "week">) =>
+    request<RostersResponse>(`/api/${sport}/leagues/${encodeURIComponent(key)}/rosters${qs(c)}`),
+  trade: (sport: string, key: string, body: TradeIn & Pick<Ctx, "season" | "week">) =>
+    request<TradeResponse>(`/api/${sport}/leagues/${encodeURIComponent(key)}/trade`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  tradeFind: (sport: string, key: string, body: TradeFindIn & Pick<Ctx, "season" | "week">) =>
+    request<TradeFindResponse>(`/api/${sport}/leagues/${encodeURIComponent(key)}/trade/find`, {
+      method: "POST",
+      body: JSON.stringify(body),
+    }),
+  dashboard: (sport: string, c: Pick<Ctx, "season" | "week">) =>
+    request<DashboardResponse>(`/api/${sport}/dashboard${qs(c)}`),
+  model: (sport: string) => request<ModelReport>(`/api/${sport}/model`),
+};

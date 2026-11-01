@@ -1,0 +1,25 @@
+# Secrets: league ids, Sleeper username, ESPN cookies (espn_s2 / SWID). Never commit.
+user_settings.json
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Downloaded / regenerable data (re-fetched on demand)
+data_cache/
+
+# Artifacts: keep the small JSON the app reads at runtime (params, variance model, backtest summaries);
+# skip bulky regenerable outputs.
+artifacts/*.parquet
+artifacts/ml_cache/
+artifacts/*.txt
+artifacts/*_prev.json
+artifacts/*_ridge*.json
+
+# Editors / OS
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store

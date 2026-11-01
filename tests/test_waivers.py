@@ -1,0 +1,51 @@
+import pandas as pd
+
+from ffproj import waivers as W
+
+from test_optimizer import _league, _proj, _team
+
+NO_HISTORY = pd.DataFrame(columns=["player_id", "season", "week", "position"])
+
+
+def _setup(roster_size):
+    # Lineup: RB, WR, DST. My DST slot is empty; my bench has a weak RB and a decent WR.
+    me = _team("me", [("rb1", "RB", "RB"), ("wr1", "WR", "WR"), ("rb2", "RB", "BENCH"), ("wr2", "WR", "BENCH")])
+    lg = _league(["RB", "WR", "DST"], me)
+    lg.roster_size = roster_size
+    proj = _proj([
+        {"player_id": "rb1", "name": "rb1", "position": "RB", "proj": 15.0},
+        {"player_id": "wr1", "name": "wr1", "position": "WR", "proj": 14.0},
+        {"player_id": "rb2", "name": "rb2", "position": "RB", "proj": 2.0},
+        {"player_id": "wr2", "name": "wr2", "position": "WR", "proj": 9.0},
+        {"player_id": "fa_dst", "name": "fa_dst", "position": "DST", "proj": 7.0},
+        {"player_id": "fa_wr", "name": "fa_wr", "position": "WR", "proj": 16.0},
+        {"player_id": "fa_rb", "name": "fa_rb", "position": "RB", "proj": 5.0},
+    ])
+    return lg, me, proj
+
+
+def test_gain_fills_empty_slot_and_upgrades_starters():
+    lg, me, proj = _setup(roster_size=4)
+    res = W.evaluate(lg, me, {1: proj}, NO_HISTORY, 2026)
+    by = {p["player_id"]: p for p in res["players"]}
+    assert res["players"][0]["player_id"] == "fa_dst"
+    assert by["fa_dst"]["weeks"][1] == {**by["fa_dst"]["weeks"][1], "gain": 7.0, "slot": "DST", "bumps": "empty slot"}
+    assert by["fa_wr"]["weeks"][1]["gain"] == 2.0 and by["fa_wr"]["weeks"][1]["bumps"] == "wr1"
+    assert by["fa_rb"]["gain"] == 0.0  # better than my bench RB, but would never start
+    assert "rb1" not in by  # rostered players are never listed
+
+
+def test_full_roster_drops_the_cheapest_bench_player_only():
+    lg, me, proj = _setup(roster_size=4)
+    res = W.evaluate(lg, me, {1: proj}, NO_HISTORY, 2026)
+    assert res["open_spots"] == 0 and res["drop"] == "rb2"  # bench, lowest value; never a starter
+    assert res["drop_cost"] == {1: 0.0}
+
+
+def test_open_spot_means_no_drop_and_drop_can_be_overridden():
+    lg, me, proj = _setup(roster_size=5)
+    assert W.evaluate(lg, me, {1: proj}, NO_HISTORY, 2026)["drop"] is None
+    lg.roster_size = 4
+    res = W.evaluate(lg, me, {1: proj}, NO_HISTORY, 2026, drop="wr1")  # cutting a starter costs lineup points
+    assert res["drop"] == "wr1" and res["drop_cost"][1] == -5.0
+    assert {p["player_id"]: p["gain"] for p in res["players"]}["fa_wr"] == 2.0  # replaces wr1 directly

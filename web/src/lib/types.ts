@@ -1,0 +1,796 @@
+// Types mirror the real JSON returned by the FastAPI backend (api/routers/*.py). Nullable fields are
+// null in the payload (NaN/inf are converted server-side).
+
+export interface Sport {
+  id: string;
+  name: string;
+  icon: string;
+  positions: string[];
+  lineup_positions: string[];
+  scoring_presets: string[];
+  features: string[];
+  first_season: number;
+  position_colors: Record<string, string>;
+  season: number;
+  week: number;
+  max_week: number;
+}
+
+export interface LeagueSetting {
+  key: string;
+  platform: "sleeper" | "espn" | string;
+  league_id: string;
+  name: string;
+  sport: string;
+  has_credentials: boolean;
+}
+
+export interface Settings {
+  leagues: LeagueSetting[];
+  default: string | null;
+  sleeper_username: string | null;
+}
+
+export interface LeagueIn {
+  platform: "sleeper" | "espn";
+  league_id: string;
+  name?: string;
+  sport?: string;
+  espn_s2?: string;
+  swid?: string;
+}
+
+export interface LeagueLookupItem {
+  league_id: string;
+  name: string;
+  platform: string;
+  saved: boolean;
+}
+
+// ----------------------------------------------------------------------------- players
+
+export interface PlayerRow {
+  player_id: string;
+  name: string;
+  position: string;
+  team: string | null;
+  opp: string | null;
+  game_id: string | null;
+  headshot: string | null;
+  /** The projection used everywhere: our model blended 50/50 with this week's FantasyPros consensus when
+   *  available (D/ST stays on our model). */
+  proj: number;
+  /** Our model's own projection (what the stat line adds up to). */
+  model_proj?: number | null;
+  /** FantasyPros consensus position rank this week (null = not ranked / week not blended). */
+  expert_rank?: number | null;
+  actual: number | null;
+  p10: number;
+  p50: number;
+  p90: number;
+  locked: boolean;
+  injury: string;
+  p_play: number | null;
+  team_implied: number | null;
+  game_total: number | null;
+  low_data: boolean;
+  pass_att: number | null;
+  pass_cmp: number | null;
+  pass_yds: number | null;
+  pass_td: number | null;
+  pass_int: number | null;
+  rush_att: number | null;
+  rush_yds: number | null;
+  rush_td: number | null;
+  targets: number | null;
+  rec: number | null;
+  rec_yds: number | null;
+  rec_td: number | null;
+  fg_made: number | null;
+  pat_made: number | null;
+  dst_sacks: number | null;
+  dst_int: number | null;
+  dst_fum_rec: number | null;
+  points_allowed: number | null;
+  tshare: number | null;
+  cshare: number | null;
+  qshare: number | null;
+}
+
+export interface ProjectionsResponse {
+  season: number;
+  week: number;
+  scoring: string;
+  players: PlayerRow[];
+}
+
+export interface Breakdown {
+  team: { implied: number | null; game_total: number | null };
+  role: { target_share: number | null; carry_share: number | null; pass_share: number | null; p_play: number | null };
+  volume: { targets: number | null; rush_att: number | null; pass_att: number | null };
+  efficiency: {
+    catch_rate: number | null;
+    yards_per_target: number | null;
+    yards_per_carry: number | null;
+    yards_per_attempt: number | null;
+    rec_td_per_target: number | null;
+    rush_td_per_carry: number | null;
+    pass_td_rate: number | null;
+  };
+}
+
+export interface GameLogRow {
+  season: number;
+  week: number;
+  team: string | null;
+  opp: string | null;
+  points: number | null;
+  model_proj?: number | null;
+  pass_att: number | null;
+  pass_yds: number | null;
+  pass_td: number | null;
+  pass_int: number | null;
+  rush_att: number | null;
+  rush_yds: number | null;
+  rush_td: number | null;
+  targets: number | null;
+  rec: number | null;
+  rec_yds: number | null;
+  rec_td: number | null;
+}
+
+export interface PlayerDetail {
+  season: number;
+  week: number;
+  scoring: string;
+  player: PlayerRow;
+  breakdown: Breakdown;
+  game_log: GameLogRow[];
+}
+
+// ----------------------------------------------------------------------------- leagues
+
+export interface LineupRow {
+  slot: string;
+  player_id: string | null;
+  name: string;
+  position: string | null;
+  team: string | null;
+  opp: string | null;
+  proj: number | null;
+  actual: number | null;
+  p10: number | null;
+  p90: number | null;
+  injury: string | null;
+  locked: boolean;
+  matched: boolean;
+  starter?: boolean;
+}
+
+export interface MatchupSide {
+  team_id: string;
+  name: string;
+  owner: string | null;
+  proj: number;
+  p10: number;
+  p90: number;
+  win: number | null;
+  lineup: LineupRow[];
+}
+
+export interface Histogram {
+  edges: number[];
+  a: number[];
+  b: number[];
+}
+
+export interface LeagueMatchup {
+  a: MatchupSide;
+  b: MatchupSide;
+  margin_sd: number;
+  hist: Histogram;
+  is_mine: boolean;
+}
+
+export interface TeamRef {
+  team_id: string;
+  name: string;
+  owner: string | null;
+}
+
+export interface LeagueDetail {
+  key: string;
+  name: string;
+  platform: string;
+  season: number;
+  week: number;
+  scoring: string;
+  unmapped: string[];
+  lineup_slots: string[];
+  my_team_id: string | null;
+  teams: TeamRef[];
+  matchups: LeagueMatchup[];
+}
+
+export interface OptPlayer {
+  player_id: string;
+  name: string;
+  position: string;
+  team: string | null;
+  opp: string | null;
+  proj: number;
+  actual: number | null;
+  p10: number;
+  p90: number;
+  injury: string;
+}
+
+export interface OptLineupRow {
+  slot: string;
+  name: string;
+  pos: string | null;
+  team: string | null;
+  opp: string | null;
+  proj: number | null;
+  actual: number | null;
+  p10: number | null;
+  p90: number | null;
+  injury: string | null;
+  change: string | null;
+}
+
+export interface OptRosterRow {
+  player_id: string;
+  name: string;
+  position: string;
+  slot: string;
+  team: string | null;
+  opp: string | null;
+  proj: number;
+  actual: number | null;
+  p10: number;
+  p90: number;
+  injury: string;
+  immovable: boolean;
+}
+
+export interface OptSummary {
+  proj: number;
+  win: number | null;
+}
+
+export interface OptimizerResponse {
+  key: string;
+  season: number;
+  week: number;
+  team_id: string;
+  team: string;
+  opponent: string | null;
+  opponent_proj: number | null;
+  objective: "max_win" | "max_points";
+  current: OptSummary;
+  optimized: OptSummary;
+  max_points: OptSummary;
+  variance_trade: boolean;
+  moves: { in: OptPlayer | null; out: OptPlayer | null }[];
+  lineup: OptLineupRow[];
+  roster: OptRosterRow[];
+}
+
+export interface CustomMatchupResponse {
+  win_a: number;
+  mean_a: number;
+  mean_b: number;
+  pct_a: Record<string, number>;
+  pct_b: Record<string, number>;
+  margin_sd: number;
+  hist: Histogram;
+  a: PlayerRow[];
+  b: PlayerRow[];
+}
+
+export interface DashboardAlert {
+  slot: string;
+  name: string;
+  position: string;
+  team: string | null;
+  injury: string;
+}
+
+export interface DashboardCard {
+  key: string;
+  name: string;
+  platform: string;
+  error?: string;
+  my_team?: {
+    team_id: string;
+    name: string;
+    opponent: string | null;
+    opponent_proj: number | null;
+    proj: number;
+    win: number | null;
+    optimized_proj: number;
+    optimized_win: number | null;
+    n_moves: number;
+    alerts: DashboardAlert[];
+  } | null;
+}
+
+export interface DashboardResponse {
+  season: number;
+  week: number;
+  leagues: DashboardCard[];
+}
+
+// ----------------------------------------------------------------------------- model
+
+export interface MetricRow {
+  position: string;
+  n: number;
+  mae: number;
+  rmse: number;
+  bias: number;
+  r: number;
+  baseline_mae: number;
+  baseline_r: number;
+  "mae_improvement_%": number;
+}
+
+export interface CoverageRow {
+  position: string;
+  n: number;
+  "in_80%_band": number;
+  "in_50%_band": number;
+  below_p10: number;
+  above_p90: number;
+}
+
+export interface ReliabilityBin {
+  bin: string;
+  pred: number;
+  actual: number;
+  n: number;
+}
+
+export interface CalibrationSeries {
+  brier: number;
+  log_loss: number;
+  reliability: ReliabilityBin[];
+}
+
+export interface ModelReport {
+  params: Record<string, number | boolean>;
+  tune_metrics: MetricRow[];
+  holdout_metrics: MetricRow[];
+  holdout_by_season: { season: number; mae: number; baseline_mae: number }[];
+  holdout_coverage: CoverageRow[];
+  win_calibration: Record<string, CalibrationSeries>;
+  n_synthetic_matchups: number;
+  correlations: Record<string, { r: number; n: number }>;
+  tune_seasons: number[];
+  holdout_seasons: number[];
+  methodology_md: string;
+}
+
+export interface WaiverWeek {
+  proj: number;
+  p10?: number | null;
+  p90?: number | null;
+  opp: string | null;
+  locked?: boolean;
+  /** Projected points your best lineup gains that week (after the drop, if any). */
+  gain: number;
+  /** Lineup slot he would start in, or null if he would sit on your bench. */
+  slot: string | null;
+  /** Who he pushes out of that lineup ("empty slot" when it was unfilled). */
+  bumps: string | null;
+}
+
+export interface WaiverPlayer {
+  player_id: string;
+  name: string;
+  position: string;
+  team: string | null;
+  headshot: string | null;
+  injury: string;
+  trending: number;
+  status: "free agent" | "waivers";
+  waivers_until: number | null;
+  gain: number;
+  weeks: Record<string, WaiverWeek>;
+  form: number | null;
+  season_ppg: number | null;
+  games: number;
+}
+
+export interface WaiverRosterRow {
+  platform_id: string;
+  player_id: string | null;
+  name: string;
+  position: string;
+  slot: string;
+  keep_score: number;
+  droppable: boolean;
+  lineup_cost: number | null;
+  season_ppg: number | null;
+  weeks: Record<string, number>;
+  starts: number[];
+}
+
+export interface WaiversResponse {
+  key: string;
+  name: string;
+  platform: string;
+  season: number;
+  week: number;
+  team_id: string;
+  team: string;
+  teams: { team_id: string; name: string; owner: string }[];
+  waiver_type: string | null;
+  faab_budget: number | null;
+  faab_left: number | null;
+  waiver_priority: number | null;
+  roster_size: number | null;
+  weeks: number[];
+  open_spots: number | null;
+  /** platform id of the player dropped in every evaluation (null = no drop). */
+  drop: string | null;
+  drop_cost: Record<string, number>;
+  players: WaiverPlayer[];
+  roster: WaiverRosterRow[];
+}
+
+// ---------------------------------------------------------------------------- league analyzer
+
+export interface AnalysisTeam {
+  team_id: string;
+  name: string;
+  owner: string;
+  is_mine: boolean;
+  // Completed weeks
+  wins: number;
+  losses: number;
+  ties: number;
+  pf: number;
+  pa: number;
+  /** Best lineup each week's roster could have started (null when the platform gives no per-player points). */
+  max_pf: number | null;
+  /** pf / max_pf */
+  efficiency: number | null;
+  /** All-play: record had the team played every other team every week. */
+  ap_wins: number;
+  ap_losses: number;
+  ap_ties: number;
+  /** All-play expected wins. luck = actual wins - exp_wins. */
+  exp_wins: number;
+  luck: number | null;
+  avg_pf: number | null;
+  avg_pa: number | null;
+  /** Average score over the last 3 completed weeks. */
+  form: number | null;
+  high: number | null;
+  low: number | null;
+  // Simulated rest of season
+  proj_wins: number;
+  wins_p10: number;
+  wins_p90: number;
+  proj_pf: number;
+  playoff_pct: number;
+  /** null when the bracket has no byes. */
+  bye_pct: number | null;
+  final_pct: number;
+  champ_pct: number;
+  last_pct: number;
+  /** P(final seed = k+1), length = n_teams. */
+  seed_dist: number[];
+  /** Mean projected best-lineup points per remaining week. */
+  strength: number | null;
+  /** Mean projected points of remaining regular-season opponents. */
+  sos: number | null;
+  weekly_proj: Record<string, number>;
+}
+
+export interface AnalysisResponse {
+  key: string;
+  name: string;
+  platform: string;
+  season: number;
+  week: number;
+  my_team_id: string | null;
+  n_teams: number;
+  reg_season_end: number;
+  playoff_teams: number;
+  playoff_weeks: number[];
+  byes: number;
+  median_game: boolean;
+  has_divisions: boolean;
+  seeding: "record" | "points";
+  has_max_pf: boolean;
+  n_sims: number;
+  weeks_played: number;
+  teams: AnalysisTeam[];
+  /** Completed weeks: team_id -> points. */
+  weekly: { week: number; scores: Record<string, number> }[];
+  /** Remaining regular-season pairings by week. */
+  schedule: Record<string, [string, string][]>;
+}
+
+// ---------------------------------------------------------------------------- player values
+
+export interface PlayerValue {
+  player_id: string;
+  name: string;
+  position: string;
+  team: string | null;
+  injury: string;
+  headshot: string | null;
+  /** team_id of the fantasy team that rosters him, null = free agent. */
+  owner: string | null;
+  /** Expert-blended projected points for the rest of the season (this league's scoring). */
+  ros_pts: number | null;
+  ros_ppg: number | null;
+  games: number | null;
+  this_week: number | null;
+  /** OUR VALUE: ROS points above the starter line at his position (where league-wide starting jobs run out). */
+  value: number | null;
+  /** Same, fantasy playoff weeks only. */
+  playoff_value: number | null;
+  /** Starter line (points per game) at his position in this league. */
+  replacement: number | null;
+  value_rank: number | null;
+  pos_value_rank: number | null;
+  /** FantasyCalc trade value (redraft, this league's shape). */
+  fc_value: number | null;
+  fc_rank: number | null;
+  fc_trend: number | null;
+  /** FantasyPros ROS expert consensus. */
+  ecr_pos_rank: number | null;
+  ecr_ovr_rank: number | null;
+  ecr_sd: number | null;
+  /** Expert rank put on FantasyCalc's scale (the experts' k-th RB = FantasyCalc's k-th RB value). */
+  ecr_value: number | null;
+  /** MARKET VALUE: FantasyCalc, or the expert value when FantasyCalc does not list him. */
+  market: number | null;
+  market_src: "fantasycalc" | "experts" | null;
+  /** Market value expressed on our points scale (by rank). */
+  market_pts: number | null;
+  market_rank: number | null;
+  /** value - market_pts: + = market underrates him (buy), - = overrates (sell). */
+  gap: number | null;
+}
+
+export interface ValueCompare {
+  overall: Record<string, number | null>;
+  by_position: Record<string, Record<string, number | null>>;
+}
+
+export interface BacktestSummary {
+  seasons: number[];
+  asof_weeks: number[];
+  by_position: Record<string, number | string>[];
+  overall: Record<string, number>;
+  blend: {
+    by_position: { position: string; w_ecr: number; rho: number; mae: number }[];
+    skill: { w_ecr: number; rho: number; mae: number }[];
+    half_beats_ours: number;
+    half_beats_experts: number;
+    splits: number;
+  } | null;
+}
+
+export interface ValuesResponse {
+  key: string;
+  name: string;
+  season: number;
+  week: number;
+  my_team_id: string | null;
+  weeks: number[];
+  playoff_weeks: number[];
+  teams: { team_id: string; name: string; owner: string }[];
+  replacement: Record<string, number> | null;
+  scoring: string;
+  superflex: boolean;
+  market: {
+    fantasycalc: { numQbs: number; numTeams: number; ppr: number } | null;
+    fantasycalc_players: number;
+    ecr_date: string | null;
+    ecr_players: number;
+  };
+  compare: ValueCompare;
+  backtest: BacktestSummary | null;
+  players: PlayerValue[];
+}
+
+// ---------------------------------------------------------------------------- trade calculator
+
+export interface RosterValueRow {
+  platform_id: string;
+  player_id: string | null;
+  name: string;
+  position: string;
+  slot: string;
+  value: number | null;
+  market: number | null;
+  market_pts: number | null;
+  ros_pts: number | null;
+  this_week: number | null;
+  injury: string | null;
+  team: string | null;
+  ecr_pos_rank: number | null;
+  fc_value: number | null;
+  gap: number | null;
+}
+
+export interface RostersResponse {
+  key: string;
+  name: string;
+  season: number;
+  week: number;
+  my_team_id: string | null;
+  roster_size: number | null;
+  teams: { team_id: string; name: string; owner: string; players: RosterValueRow[] }[];
+}
+
+export interface TradeIn {
+  team_id?: string | null;
+  partner_id: string;
+  give: string[];
+  get: string[];
+  sims?: number;
+}
+
+export interface TradeWeekView {
+  week: number;
+  opponent: string | null;
+  proj_before: number;
+  proj_after: number;
+  win_before: number | null;
+  win_after: number | null;
+}
+
+export interface TradeTeamView {
+  this_week?: TradeWeekView;
+  next_week?: TradeWeekView;
+  ros: {
+    proj_before: number;
+    proj_after: number;
+    reg_before: number;
+    reg_after: number;
+    playoffs_before: number;
+    playoffs_after: number;
+    weekly: { week: number; before: number; after: number }[];
+  };
+  season: {
+    proj_wins_before: number;
+    proj_wins_after: number;
+    playoff_pct_before: number;
+    playoff_pct_after: number;
+    champ_pct_before: number;
+    champ_pct_after: number;
+    bye_pct_before: number | null;
+    bye_pct_after: number | null;
+  };
+}
+
+export interface TradeSidePlayer {
+  platform_id: string;
+  player_id: string | null;
+  name: string;
+  position: string;
+  locked_this_week: boolean;
+  value: number | null;
+  market: number | null;
+  market_pts: number | null;
+  ros_pts: number | null;
+}
+
+export interface TradeSide {
+  players: TradeSidePlayer[];
+  value: number;
+  market: number;
+  market_pts: number;
+}
+
+export type TradeFlag = "win_now_costs_later" | "costs_now_helps_later" | "win_win" | "bad_for_you";
+
+export interface TradeResponse {
+  me: string;
+  partner: string;
+  you_get: TradeSide;
+  you_give: TradeSide;
+  /** team_id -> names of bench players that team must drop to stay under the roster limit. */
+  dropped: Record<string, string[]>;
+  teams: Record<string, TradeTeamView>;
+  team_names: Record<string, string>;
+  verdict: {
+    this_week_win_delta: number | null;
+    ros_points_delta: number;
+    playoff_delta: number;
+    title_delta: number;
+    partner_ros_points_delta: number;
+    partner_title_delta: number;
+    /** (market you get - market you give) / larger side: + = you win the trade on market value. */
+    market_edge: number;
+    value_edge: number;
+    flags: TradeFlag[];
+    partner_likely: "yes" | "maybe" | "no";
+  };
+  n_sims: number;
+}
+
+// ---------------------------------------------------------------------------- trade finder
+
+export type FindMode = "only" | "package";
+export type FindFairness = "realistic" | "win_win" | "market";
+export type FindDepth = "quick" | "standard" | "deep";
+export type Objective = "this_week" | "playoff_odds" | "champ_odds" | "ros" | "playoff_pts" | "floor" | "ceiling";
+export type ObjectiveLevel = "off" | "protect" | "want" | "priority";
+
+export interface TradeFindIn {
+  team_id?: string | null;
+  marked: string[];
+  mode: FindMode;
+  must_all: boolean;
+  objectives: Partial<Record<Objective, ObjectiveLevel>>;
+  depth: FindDepth;
+  fairness: FindFairness;
+  max_give: number;
+  max_get: number;
+  partners?: string[] | null;
+  want?: string[] | null;
+}
+
+export interface MetricDelta {
+  before: number | null;
+  after: number | null;
+  delta: number | null;
+}
+
+export type FoundMetrics = Record<Objective | "this_week_pts" | "bye_odds" | "proj_wins", MetricDelta>;
+
+export interface FoundPlayer {
+  platform_id: string;
+  player_id?: string | null;
+  name: string;
+  position: string;
+  value?: number | null;
+  market?: number | null;
+  locked_this_week?: boolean;
+}
+
+export interface FoundTrade {
+  partner: string;
+  give: FoundPlayer[];
+  get: FoundPlayer[];
+  score: number;
+  me: FoundMetrics;
+  them: FoundMetrics;
+  market_give: number;
+  market_get: number;
+  market_edge: number;
+  value_edge: number;
+  dropped: Record<string, string[]>;
+  win_win: boolean;
+  variants: { out: string; in: string; score: number }[];
+}
+
+export interface FoundScenario {
+  score: number;
+  me: FoundMetrics;
+  trades: { partner: string; give: FoundPlayer[]; get: FoundPlayer[]; them: FoundMetrics; market_edge: number }[];
+  dropped: Record<string, string[]>;
+}
+
+export interface TradeFindResponse {
+  me: string;
+  week: number;
+  has_matchup: boolean;
+  trades: FoundTrade[];
+  scenarios: FoundScenario[];
+  searched: number;
+  simulated: number;
+  n_sims: number;
+  packages: number;
+  levels: Partial<Record<Objective, ObjectiveLevel>>;
+  team_names: Record<string, string>;
+}

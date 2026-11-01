@@ -1,0 +1,179 @@
+@import "tailwindcss";
+
+/* ---------------------------------------------------------------------------------------------
+   Design tokens. Dark is the default; [data-theme="light"] overrides. Tailwind utilities such as
+   bg-surface / text-muted / border-line are generated from the @theme block below.
+   --------------------------------------------------------------------------------------------- */
+:root {
+  color-scheme: dark;
+  --bg: #0b0e14;
+  --surface: #121722;
+  --surface-2: #181e2b;
+  --surface-3: #202738;
+  --line: #242c3d;
+  --line-strong: #323c52;
+  --fg: #e8ecf4;
+  --muted: #9aa5ba;
+  --subtle: #6b7690;
+  --accent: #818cf8;
+  --accent-strong: #6366f1;
+  --accent-fg: #0b0e14;
+  --accent-soft: rgba(129, 140, 248, 0.14);
+  --good: #34d399;
+  --good-soft: rgba(52, 211, 153, 0.14);
+  --bad: #fb7185;
+  --bad-soft: rgba(251, 113, 133, 0.14);
+  --warn: #fbbf24;
+  --warn-soft: rgba(251, 191, 36, 0.14);
+  --side-a: #818cf8;
+  --side-b: #fb923c;
+  --chart-grid: #242c3d;
+  --chart-axis: #7d889f;
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.35), 0 8px 24px -12px rgba(0, 0, 0, 0.5);
+}
+
+[data-theme="light"] {
+  color-scheme: light;
+  --bg: #f4f6fa;
+  --surface: #ffffff;
+  --surface-2: #f6f8fc;
+  --surface-3: #e9edf5;
+  --line: #e1e6ef;
+  --line-strong: #c9d1e0;
+  --fg: #141a28;
+  --muted: #536078;
+  --subtle: #77839b;
+  --accent: #4f46e5;
+  --accent-strong: #4338ca;
+  --accent-fg: #ffffff;
+  --accent-soft: rgba(79, 70, 229, 0.1);
+  --good: #059669;
+  --good-soft: rgba(5, 150, 105, 0.12);
+  --bad: #e11d48;
+  --bad-soft: rgba(225, 29, 72, 0.1);
+  --warn: #b45309;
+  --warn-soft: rgba(217, 119, 6, 0.14);
+  --side-a: #4f46e5;
+  --side-b: #ea580c;
+  --chart-grid: #e1e6ef;
+  --chart-axis: #66728a;
+  --shadow: 0 1px 2px rgba(20, 26, 40, 0.06), 0 8px 24px -14px rgba(20, 26, 40, 0.18);
+}
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-surface-3: var(--surface-3);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-fg: var(--fg);
+  --color-muted: var(--muted);
+  --color-subtle: var(--subtle);
+  --color-accent: var(--accent);
+  --color-accent-strong: var(--accent-strong);
+  --color-accent-fg: var(--accent-fg);
+  --color-accent-soft: var(--accent-soft);
+  --color-good: var(--good);
+  --color-good-soft: var(--good-soft);
+  --color-bad: var(--bad);
+  --color-bad-soft: var(--bad-soft);
+  --color-warn: var(--warn);
+  --color-warn-soft: var(--warn-soft);
+  --color-side-a: var(--side-a);
+  --color-side-b: var(--side-b);
+  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --shadow-card: var(--shadow);
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+  overflow-x: hidden;
+}
+
+* {
+  border-color: var(--line);
+}
+
+.num,
+table {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Keyboard focus */
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+
+::selection {
+  background: var(--accent-soft);
+}
+
+/* Thin, unobtrusive scrollbars */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--line-strong) transparent;
+}
+
+@keyframes shimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+.skeleton {
+  background: linear-gradient(90deg, var(--surface-2) 25%, var(--surface-3) 37%, var(--surface-2) 63%);
+  background-size: 400% 100%;
+  animation: shimmer 1.6s ease infinite;
+  border-radius: 8px;
+}
+
+@keyframes fade-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: none; }
+}
+.fade-in {
+  animation: fade-in 0.25s ease both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skeleton, .fade-in { animation: none; }
+}
+
+/* Markdown (methodology page) */
+.prose-ff { color: var(--fg); line-height: 1.65; max-width: 78ch; }
+.prose-ff h1 { font-size: 1.5rem; font-weight: 700; margin: 0 0 0.75rem; letter-spacing: -0.01em; }
+.prose-ff h2 { font-size: 1.15rem; font-weight: 650; margin: 2rem 0 0.6rem; padding-top: 1rem; border-top: 1px solid var(--line); }
+.prose-ff h3 { font-size: 1rem; font-weight: 650; margin: 1.4rem 0 0.4rem; }
+.prose-ff p { margin: 0.6rem 0; color: var(--muted); }
+.prose-ff strong { color: var(--fg); }
+.prose-ff ul, .prose-ff ol { margin: 0.6rem 0; padding-left: 1.3rem; color: var(--muted); }
+.prose-ff ul { list-style: disc; }
+.prose-ff ol { list-style: decimal; }
+.prose-ff li { margin: 0.25rem 0; }
+.prose-ff code { background: var(--surface-3); padding: 0.1rem 0.35rem; border-radius: 5px; font-size: 0.86em; }
+.prose-ff pre { background: var(--surface-2); border: 1px solid var(--line); padding: 0.8rem 1rem; border-radius: 10px; overflow-x: auto; }
+.prose-ff pre code { background: none; padding: 0; }
+.prose-ff a { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
+.prose-ff blockquote { border-left: 3px solid var(--accent); margin: 0.8rem 0; padding: 0.1rem 1rem; color: var(--muted); }
+.prose-ff .table-wrap { overflow-x: auto; margin: 0.8rem 0; border: 1px solid var(--line); border-radius: 10px; }
+.prose-ff table { width: 100%; border-collapse: collapse; font-size: 0.9em; }
+.prose-ff th, .prose-ff td { padding: 0.45rem 0.7rem; text-align: left; border-bottom: 1px solid var(--line); }
+.prose-ff th { color: var(--muted); font-weight: 600; background: var(--surface-2); }
+.prose-ff tr:last-child td { border-bottom: 0; }
+
+/* Recharts tooltip tuning */
+.recharts-tooltip-wrapper { outline: none; }
+.recharts-cartesian-axis-tick-value { fill: var(--chart-axis); font-size: 11px; }

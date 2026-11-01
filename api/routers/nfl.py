@@ -1,0 +1,585 @@
+"""Football endpoints, mounted at /api/nfl."""
+from __future__ import annotations
+
+import json
+
+import numpy as np
+import pandas as pd
+from fastapi import APIRouter, HTTPException, Query
+from pydantic import BaseModel
+
+from ffproj import market, optimizer, ros, season as season_mod, settings, trade_finder, trades, values as values_mod
+from ffproj.config import ARTIFACT_DIR, ROOT
+from ffproj.data import load_games
+from ffproj.leagues import espn, sleeper
+from ffproj.leagues.base import id_map
+from ffproj.matchups import league_matchups, lineup_frame
+from ffproj.scoring import fantasy_points
+from ffproj.sports import SPORTS
+from ffproj.variance import matchup
+from ffproj.waivers import evaluate
+
+from .. import state
+
+router = APIRouter(prefix="/api/nfl")
+SPORT = SPORTS["nfl"]
+
+PLAYER_COLS = ["player_id", "name", "position", "team", "opp", "game_id", "headshot", "proj", "model_proj", "expert_rank", "actual", "p10",
+               "p50", "p90", "locked", "injury", "p_play", "team_implied", "game_total", "low_data", "pass_att",
+               "pass_cmp", "pass_yds", "pass_td", "pass_int", "rush_att", "rush_yds", "rush_td", "targets", "rec",
+               "rec_yds", "rec_td", "fg_made", "pat_made", "dst_sacks", "dst_int", "dst_fum_rec", "points_allowed",
+               "tshare", "cshare", "qshare"]
+LINEUP_COLS = ["slot", "player_id", "name", "position", "team", "opp", "proj", "actual", "p10", "p90", "injury",
+               "locked", "matched"]
+
+
+def _when(season: int | None, week: int | None) -> tuple[int, int]:
+    cur = SPORT.current()
+    return int(season or cur["season"]), int(week or cur["week"])
+
+
+def _entry(key: str) -> dict:
+    for x in settings.load()["leagues"]:
+        if settings.league_key(x) == key:
+            return x
+    raise HTTPException(404, f"league {key} is not saved")
+
+
+def _league(key: str, season: int, week: int):
+    e = _entry(key)
+
+    def load():
+        pool = state.pool(season, week)
+        if e["platform"] == "sleeper":
+            return sleeper.load_league(e["league_id"], week, pool)
+        return espn.load_league(e["league_id"], season, week, e.get("espn_s2"), e.get("swid"), pool)
+    try:
+        return state.cached(("league", key, season, week), 600, load)
+    except PermissionError as err:
+        raise HTTPException(403, str(err))
+    except Exception as err:  # platform API failure: surface it, don't 500 with a trace
+        raise HTTPException(502, f"could not sync {e.get('name', key)}: {err}")
+
+
+def _proj(season: int, week: int, scoring: str | None, league: str | None) -> tuple[pd.DataFrame, str]:
+    lg = _league(league, season, week) if league else None
+    sc = state.scoring_from(scoring, lg)
+    return state.projections(season, week, sc), (lg.name if lg else sc.name)
+
+
+def _hist(a: np.ndarray, b: np.ndarray, bins: int = 40) -> dict:
+    lo, hi = np.percentile(np.concatenate([a, b]), [0.5, 99.5])
+    edges = np.linspace(lo, hi, bins + 1)
+    return {"edges": edges.round(2).tolist(), "a": np.histogram(a, edges)[0].tolist(),
+            "b": np.histogram(b, edges)[0].tolist()}
+
+
+def _side(team, lineup: pd.DataFrame, mean: float, pct: dict, win: float | None) -> dict:
+    return {"team_id": team.team_id, "name": team.name, "owner": team.owner, "proj": round(mean, 1),
+            "p10": pct[10], "p90": pct[90], "win": None if win is None else round(win, 4),
+            "lineup": state.records(lineup, LINEUP_COLS)}
+
+
+# ---------------------------------------------------------------------------- projections & players
+
+@router.get("/projections")
+def projections(season: int | None = None, week: int | None = None, scoring: str | None = None,
+                league: str | None = None):
+    season, week = _when(season, week)
+    p, scoring_name = _proj(season, week, scoring, league)
+    return {"season": season, "week": week, "scoring": scoring_name, "players": state.records(p, PLAYER_COLS)}
+
+
+@router.get("/players/{player_id}")
+def player(player_id: str, season: int | None = None, week: int | None = None, scoring: str | None = None,
+           league: str | None = None):
+    season, week = _when(season, week)
+    p, scoring_name = _proj(season, week, scoring, league)
+    row = p[p.player_id == player_id]
+    if row.empty:
+        raise HTTPException(404, "player not in this week's projections")
+    r = row.iloc[0]
+    sc = state.scoring_from(scoring, _league(league, season, week) if league else None)
+
+    def rate(num, den):
+        return float(r[num] / r[den]) if r.get(den) and r[den] > 0 else None
+    breakdown = {
+        "team": {"implied": r.get("team_implied"), "game_total": r.get("game_total")},
+        "role": {"target_share": r.get("tshare"), "carry_share": r.get("cshare"), "pass_share": r.get("qshare"),
+                 "p_play": r.get("p_play")},
+        "volume": {"targets": r.get("targets"), "rush_att": r.get("rush_att"), "pass_att": r.get("pass_att")},
+        "efficiency": {"catch_rate": rate("rec", "targets"), "yards_per_target": rate("rec_yds", "targets"),
+                       "yards_per_carry": rate("rush_yds", "rush_att"), "yards_per_attempt": rate("pass_yds", "pass_att"),
+                       "rec_td_per_target": rate("rec_td", "targets"), "rush_td_per_carry": rate("rush_td", "rush_att"),
+                       "pass_td_rate": rate("pass_td", "pass_att")},
+    }
+    players, teams, _ = state.history()
+    log = pd.DataFrame()
+    if r.position == "DST":
+        pass
+    else:
+        log = players[players.player_id == player_id].sort_values(["season", "week"]).tail(17).copy()
+        if len(log):
+            log["points"] = fantasy_points(log, sc)
+            # Pre-game projections for past games (half PPR backtest) where available.
+            hp = ARTIFACT_DIR / "holdout_predictions.parquet"
+            if hp.exists() and sc.name == "Half PPR":
+                bt = pd.read_parquet(hp, columns=["player_id", "game_id", "proj"])
+                log = log.merge(bt[bt.player_id == player_id].rename(columns={"proj": "model_proj"}),
+                                on=["player_id", "game_id"], how="left")
+    log_cols = ["season", "week", "team", "opp", "points", "model_proj", "pass_att", "pass_yds", "pass_td",
+                "pass_int", "rush_att", "rush_yds", "rush_td", "targets", "rec", "rec_yds", "rec_td"]
+    return {"season": season, "week": week, "scoring": scoring_name,
+            "player": state.records(row, PLAYER_COLS)[0], "breakdown": state.clean(breakdown),
+            "game_log": state.records(log, log_cols) if len(log) else []}
+
+
+# ---------------------------------------------------------------------------- leagues
+
+@router.get("/leagues/lookup")
+def lookup(username: str, season: int | None = None):
+    season, _ = _when(season, None)
+    try:
+        found = sleeper.user_leagues(username, season)
+    except ValueError as err:
+        raise HTTPException(404, str(err))
+    saved = {settings.league_key(x) for x in settings.load()["leagues"]}
+    return [{**f, "platform": "sleeper", "saved": f"sleeper:{f['league_id']}" in saved} for f in found]
+
+
+@router.get("/leagues/{key}")
+def league(key: str, season: int | None = None, week: int | None = None, sims: int = Query(20000, le=50000)):
+    season, week = _when(season, week)
+    lg = _league(key, season, week)
+    vm = state.variance()
+    if vm is None:
+        raise HTTPException(503, "no variance model: run scripts/run_backtest.py")
+    proj = state.projections(season, week, lg.scoring)
+    mine = optimizer.find_my_team(lg, settings.load().get("sleeper_username"))
+    out = []
+    for m in league_matchups(lg, proj, vm, n_sims=sims):
+        out.append({"a": _side(m["a"], m["lineup_a"], m["mean_a"], m["pct_a"], m["win_a"]),
+                    "b": _side(m["b"], m["lineup_b"], m["mean_b"], m["pct_b"], 1 - m["win_a"]),
+                    "margin_sd": round(m["margin_sd"], 1), "hist": _hist(m["sims_a"], m["sims_b"]),
+                    "is_mine": mine in (m["a"].team_id, m["b"].team_id)})
+    out.sort(key=lambda x: not x["is_mine"])
+    teams = [{"team_id": t.team_id, "name": t.name, "owner": t.owner} for t in lg.teams.values()]
+    return {"key": key, "name": lg.name, "platform": lg.platform, "season": season, "week": week,
+            "scoring": lg.scoring.name, "unmapped": lg.scoring.unmapped, "lineup_slots": lg.lineup_slots,
+            "my_team_id": mine, "teams": teams, "matchups": out}
+
+
+@router.get("/leagues/{key}/roster/{team_id}")
+def roster(key: str, team_id: str, season: int | None = None, week: int | None = None):
+    season, week = _when(season, week)
+    lg = _league(key, season, week)
+    if team_id not in lg.teams:
+        raise HTTPException(404, "unknown team")
+    proj = state.projections(season, week, lg.scoring)
+    return {"team_id": team_id, "name": lg.teams[team_id].name,
+            "players": state.records(lineup_frame(lg.teams[team_id], proj, starters_only=False),
+                                     LINEUP_COLS + ["starter"])}
+
+
+def _opt_view(res: dict, which: str) -> dict:
+    pool = res["pool"]
+    cols = ["player_id", "name", "position", "team", "opp", "proj", "actual", "p10", "p90", "injury"]
+
+    def player(i):
+        return None if i is None else state.records(pool.loc[[i]], cols)[0]
+    return {"moves": [{"in": player(a), "out": player(b)} for a, b in optimizer.move_pairs(res, which)],
+            "lineup": state.records(optimizer.lineup_table(res, which))}
+
+
+@router.get("/leagues/{key}/optimizer")
+def optimize(key: str, team_id: str | None = None, season: int | None = None, week: int | None = None):
+    season, week = _when(season, week)
+    lg = _league(key, season, week)
+    vm = state.variance()
+    if vm is None:
+        raise HTTPException(503, "no variance model: run scripts/run_backtest.py")
+    team_id = team_id or optimizer.find_my_team(lg, settings.load().get("sleeper_username")) or next(iter(lg.teams))
+    if team_id not in lg.teams:
+        raise HTTPException(404, "unknown team")
+    proj = state.projections(season, week, lg.scoring)
+    opp_id = optimizer.opponent_of(lg, team_id)
+    res = optimizer.optimize(lg, lg.teams[team_id], proj, vm, lg.teams[opp_id] if opp_id else None)
+    objective = "max_win" if opp_id else "max_points"
+    best = res[objective]
+
+    def summary(lu):
+        return {"proj": round(lu.proj, 1), "win": None if lu.win is None else round(lu.win, 4)}
+    pool_cols = ["player_id", "name", "position", "slot", "team", "opp", "proj", "actual", "p10", "p90", "injury",
+                 "immovable"]
+    return {"key": key, "season": season, "week": week, "team_id": team_id, "team": lg.teams[team_id].name,
+            "opponent": lg.teams[opp_id].name if opp_id else None,
+            "opponent_proj": None if res["opponent_proj"] is None else round(res["opponent_proj"], 1),
+            "objective": objective,
+            "current": summary(res["current"]), "optimized": summary(best), "max_points": summary(res["max_points"]),
+            "variance_trade": objective == "max_win" and res["max_win"].assign != res["max_points"].assign,
+            **_opt_view(res, objective), "roster": state.records(res["pool"], pool_cols)}
+
+
+# ---------------------------------------------------------------------------- waiver wire
+
+def _lined_weeks(season: int, week: int) -> list[int]:
+    """This week, plus next week once its Vegas lines are out (projections need them)."""
+    g = load_games()
+    nxt = g[(g.season == season) & (g.week == week + 1)]
+    return [week] + ([week + 1] if len(nxt) and nxt.total_line.notna().any() else [])
+
+
+@router.get("/leagues/{key}/waivers")
+def waivers(key: str, team_id: str | None = None, season: int | None = None, week: int | None = None,
+            drop: str = "auto"):
+    season, week = _when(season, week)
+    lg = _league(key, season, week)
+    team_id = team_id or optimizer.find_my_team(lg, settings.load().get("sleeper_username")) or next(iter(lg.teams))
+    if team_id not in lg.teams:
+        raise HTTPException(404, "unknown team")
+
+    def build():
+        weeks = _lined_weeks(season, week)
+        projs = {w: state.projections(season, w, lg.scoring) for w in weeks}
+        ids = id_map("sleeper_id", state.pool(season, week))
+        trending = state.cached(("trending",), 3600, lambda: _safe(lambda: sleeper.trending_adds(ids), {}))
+        wi = None
+        if lg.platform == "sleeper":
+            wi = _safe(lambda: sleeper.waiver_info(lg.league_id, week, ids), None)
+        players, _, _ = state.history()
+        res = evaluate(lg, lg.teams[team_id], projs, players, season, drop=drop, trending=trending,
+                       on_waivers=(wi or {}).get("on_waivers"))
+        mine = (wi or {}).get("teams", {}).get(team_id, {})
+        return {"key": key, "name": lg.name, "platform": lg.platform, "season": season, "week": week,
+                "team_id": team_id, "team": lg.teams[team_id].name,
+                "teams": [{"team_id": t.team_id, "name": t.name, "owner": t.owner} for t in lg.teams.values()],
+                "waiver_type": (wi or {}).get("type"), "faab_budget": (wi or {}).get("budget"),
+                "faab_left": mine.get("faab_left"), "waiver_priority": mine.get("priority"),
+                "roster_size": lg.roster_size, **res}
+    return state.clean(state.cached(("waivers", key, team_id, season, week, drop), 600, build))
+
+
+def _safe(fn, default):
+    """Optional extras (trending, waiver status) must never take the page down."""
+    try:
+        return fn()
+    except Exception:
+        return default
+
+
+# ---------------------------------------------------------------------------- season context (analyzer, values, trades)
+
+def _season_info(key: str, season: int, week: int):
+    e = _entry(key)
+
+    def load():
+        if e["platform"] == "sleeper":
+            return sleeper.season_info(e["league_id"], week)
+        return espn.season_info(e["league_id"], season, week, e.get("espn_s2"), e.get("swid"))
+    try:
+        return state.cached(("season_info", key, season, week), 600, load)
+    except PermissionError as err:
+        raise HTTPException(403, str(err))
+    except Exception as err:
+        raise HTTPException(502, f"could not load the schedule for {e.get('name', key)}: {err}")
+
+
+def _market_inputs(lg, season: int, week: int):
+    """(ECR, FantasyCalc) for this league's shape. Either may be None if its source is unreachable."""
+    ecr = state.cached(("ecr",), 3600, lambda: _safe(market.ecr, None))
+    ids = id_map("sleeper_id", state.pool(season, week))
+    sf = any(s in ("SUPERFLEX", "OP") for s in lg.lineup_slots)
+    fc = state.cached(("fc", len(lg.teams), sf, lg.scoring.rec), 3600,
+                      lambda: _safe(lambda: market.fantasycalc(len(lg.teams), sf, lg.scoring.rec, ids), None))
+    return ecr, fc
+
+
+def _season_ctx(key: str, season: int, week: int) -> dict:
+    """League, schedule, standings, expert-blended ROS projections and player values, cached together."""
+    lg = _league(key, season, week)
+    info = _season_info(key, season, week)
+
+    def build():
+        last = min(max([w for r in info.playoff_rounds for w in r] + [info.reg_season_end, week]), 18)
+        raw = {w: state.projections(season, w, lg.scoring) for w in range(week, last + 1)}
+        ecr, fc = _market_inputs(lg, season, week)
+        projs, factors = ros.expert_blend(raw, ecr)
+        po = [w for r in info.playoff_rounds for w in r]
+        vals = values_mod.market_values(values_mod.our_values(lg, projs, po), ecr, fc)
+        return {"lg": lg, "info": info, "base": season_mod.standings(lg, info), "projs": projs, "ecr": ecr,
+                "fc": fc, "values": vals, "factors": factors}
+    return state.cached(("season_ctx", key, season, week), 600, build)
+
+
+def _vm():
+    vm = state.variance()
+    if vm is None:
+        raise HTTPException(503, "no variance model: run scripts/run_backtest.py")
+    return vm
+
+
+def _team_list(lg) -> list[dict]:
+    return [{"team_id": t.team_id, "name": t.name, "owner": t.owner} for t in lg.teams.values()]
+
+
+STANDING_COLS = ["wins", "losses", "ties", "pf", "pa", "max_pf", "efficiency", "ap_wins", "ap_losses", "ap_ties",
+                 "exp_wins", "luck", "avg_pf", "avg_pa", "form", "high", "low"]
+
+
+@router.get("/leagues/{key}/analysis")
+def analysis(key: str, season: int | None = None, week: int | None = None, sims: int = Query(10000, le=50000)):
+    season, week = _when(season, week)
+
+    def build():
+        c = _season_ctx(key, season, week)
+        lg, info, base = c["lg"], c["info"], c["base"]
+        sim = season_mod.simulate(lg, info, c["projs"], _vm(), base, n_sims=sims)
+        mine = optimizer.find_my_team(lg, settings.load().get("sleeper_username"))
+        by_id = {t["team_id"]: t for t in sim["teams"]}
+        teams = []
+        for tid, t in lg.teams.items():
+            row = {"team_id": tid, "name": t.name, "owner": t.owner, "is_mine": tid == mine}
+            row.update({k: base.loc[tid, k] for k in STANDING_COLS})
+            sm = dict(by_id[tid])
+            sm["seed_dist"] = [round(float(x), 4) for x in sm["seed_dist"]]
+            row.update(sm)
+            teams.append(row)
+        res = pd.DataFrame(info.results, columns=["week", "team_id", "opp_id", "points"])
+        weekly = [{"week": int(w), "scores": {str(r.team_id): r.points for r in g.itertuples()}}
+                  for w, g in res.groupby("week")]
+        return {"key": key, "name": lg.name, "platform": lg.platform, "season": season, "week": week,
+                "my_team_id": mine, "n_teams": len(lg.teams), "reg_season_end": info.reg_season_end,
+                "playoff_teams": sim["playoff_teams"], "playoff_weeks": sim["playoff_weeks"], "byes": sim["byes"],
+                "median_game": info.median_game, "has_divisions": bool(info.divisions), "seeding": info.seeding,
+                "has_max_pf": bool(info.week_points), "n_sims": sims, "weeks_played": int(res.week.nunique()),
+                "teams": teams, "weekly": weekly,
+                "schedule": {str(w): v for w, v in info.schedule.items()}}
+    return state.clean(state.cached(("analysis", key, season, week, sims), 600, build))
+
+
+VALUE_COLS = ["player_id", "name", "position", "team", "injury", "headshot", "owner", "ros_pts", "ros_ppg", "games",
+              "this_week", "value", "playoff_value", "replacement", "value_rank", "pos_value_rank", "fc_value",
+              "fc_rank", "fc_trend", "ecr_pos_rank", "ecr_ovr_rank", "ecr_sd", "ecr_value", "market",
+              "market_src", "market_pts", "market_rank", "gap"]
+
+
+def _backtest_summary() -> dict | None:
+    path = ARTIFACT_DIR / "ros_backtest.json"
+    if not path.exists():
+        return None
+    d = json.loads(path.read_text())
+    return {"seasons": d["seasons"], "asof_weeks": d["asof_weeks"], "by_position": d["by_position"],
+            "overall": d["overall"], "blend": d.get("blend")}
+
+
+@router.get("/leagues/{key}/values")
+def player_values(key: str, season: int | None = None, week: int | None = None, min_value: float = 0.0):
+    season, week = _when(season, week)
+
+    def build():
+        c = _season_ctx(key, season, week)
+        lg, allv = c["lg"], c["values"]
+        v = allv[(allv.value.fillna(0) > min_value) | allv.owner.notna() | allv.market.notna()]
+        v = v.sort_values("value", ascending=False)
+        mine = optimizer.find_my_team(lg, settings.load().get("sleeper_username"))
+        fc_params = c["fc"].attrs.get("params") if c["fc"] is not None else None
+        return {"key": key, "name": lg.name, "season": season, "week": week, "my_team_id": mine,
+                "weeks": sorted(c["projs"]), "playoff_weeks": [w for r in c["info"].playoff_rounds for w in r],
+                "teams": _team_list(lg), "replacement": allv.attrs.get("replacement"),
+                "scoring": lg.scoring.name, "superflex": any(s in ("SUPERFLEX", "OP") for s in lg.lineup_slots),
+                "market": {"fantasycalc": fc_params, "fantasycalc_players": 0 if c["fc"] is None else len(c["fc"]),
+                           "ecr_date": None if c["ecr"] is None else c["ecr"].attrs.get("scrape_date"),
+                           "ecr_players": 0 if c["ecr"] is None else len(c["ecr"])},
+                "compare": values_mod.compare(allv), "backtest": _backtest_summary(),
+                "players": state.records(v, VALUE_COLS)}
+    return state.clean(state.cached(("values", key, season, week, min_value), 600, build))
+
+
+class TradeIn(BaseModel):
+    team_id: str | None = None
+    partner_id: str
+    give: list[str]          # platform ids from my roster
+    get: list[str]           # platform ids from the partner's roster
+    season: int | None = None
+    week: int | None = None
+    sims: int = 5000
+
+
+@router.post("/leagues/{key}/trade")
+def trade(key: str, body: TradeIn):
+    season, week = _when(body.season, body.week)
+    c = _season_ctx(key, season, week)
+    lg = c["lg"]
+    me = body.team_id or optimizer.find_my_team(lg, settings.load().get("sleeper_username"))
+    if me not in lg.teams or body.partner_id not in lg.teams or me == body.partner_id:
+        raise HTTPException(400, "pick two different teams in this league")
+    mine = {s.platform_id for s in lg.teams[me].roster}
+    theirs = {s.platform_id for s in lg.teams[body.partner_id].roster}
+    if not set(body.give) <= mine or not set(body.get) <= theirs:
+        raise HTTPException(400, "every player must be on the roster of the team trading him")
+    res = trades.evaluate(lg, c["info"], c["base"], c["projs"], _vm(), me, body.partner_id, body.give, body.get,
+                          c["values"], n_sims=min(max(body.sims, 1000), 20000))
+    res["team_names"] = {t.team_id: t.name for t in lg.teams.values()}
+    return state.clean(res)
+
+
+class FindIn(BaseModel):
+    team_id: str | None = None
+    marked: list[str]                 # platform ids from my roster
+    mode: str = "only"                # "only" = just the marked players; "package" = marked + anyone else of mine
+    must_all: bool = True             # "only": every marked player must go
+    preset: str | None = "balanced"   # trade_finder.PRESETS key, used when `objectives` is empty
+    objectives: dict[str, str] | None = None  # objective -> "off" | "protect" | "want" | "priority"
+    depth: str = "standard"           # "quick" | "standard" | "deep": deals simulated
+    fairness: str = "realistic"       # "realistic" | "win_win" | "market"
+    max_give: int = 3
+    max_get: int = 3
+    partners: list[str] | None = None
+    want: list[str] | None = None     # positions the incoming side must include
+    season: int | None = None
+    week: int | None = None
+
+
+# (partner must receive >= this x the market value he sends, most ROS lineup points he may lose). 15 points is
+# where the calculator's verdict stops calling a deal "maybe" for the partner.
+FAIRNESS = {"realistic": (0.9, 15.0), "win_win": (0.9, 0.0), "market": (0.9, None)}
+
+
+@router.get("/trade/objectives")
+def trade_objectives():
+    """Objective units, protect tolerances and presets, so the page explains exactly what it ranks by."""
+    return {"units": {k: {"unit": u, "tolerance": t} for k, (u, t) in trade_finder.UNITS.items()},
+            "weights": trade_finder.WEIGHTS, "presets": trade_finder.PRESETS,
+            "depth": {k: {"deals": d, "sims": n} for k, (d, n) in trade_finder.DEPTH.items()}}
+
+
+@router.post("/leagues/{key}/trade/find")
+def trade_find(key: str, body: FindIn):
+    season, week = _when(body.season, body.week)
+    c = _season_ctx(key, season, week)
+    lg = c["lg"]
+    me = body.team_id or optimizer.find_my_team(lg, settings.load().get("sleeper_username"))
+    if me not in lg.teams:
+        raise HTTPException(400, "pick your team in this league")
+    mine = {s.platform_id for s in lg.teams[me].roster}
+    if not body.marked or not set(body.marked) <= mine:
+        raise HTTPException(400, "mark at least one player from your roster")
+    if len(body.marked) > 5:
+        raise HTTPException(400, "mark at most 5 players")
+    fair, guard = FAIRNESS.get(body.fairness, FAIRNESS["realistic"])
+    vm = _vm()
+
+    def build():
+        res = trade_finder.find(lg, c["info"], c["projs"], c["values"], me, body.marked, mode=body.mode,
+                                must_all=body.must_all, objectives=body.objectives, preset=body.preset,
+                                fair=fair, partner_guard=guard, max_give=min(max(body.max_give, 1), 4),
+                                max_get=min(max(body.max_get, 1), 3), partners=body.partners, want=body.want,
+                                depth=body.depth, base=c["base"], vm=vm)
+        res["team_names"] = {t.team_id: t.name for t in lg.teams.values()}
+        res["week"] = week
+        res["has_matchup"] = week <= c["info"].reg_season_end
+        return res
+    return state.clean(state.cached(("trade_find", key, season, week, body.model_dump_json()), 600, build))
+
+
+@router.get("/leagues/{key}/rosters")
+def rosters(key: str, season: int | None = None, week: int | None = None):
+    """Every team's roster with our and market values (the trade builder's player lists)."""
+    season, week = _when(season, week)
+    c = _season_ctx(key, season, week)
+    lg = c["lg"]
+    v = c["values"].drop_duplicates("player_id").set_index("player_id")
+    cols = ["value", "market", "market_pts", "ros_pts", "this_week", "injury", "team", "ecr_pos_rank", "fc_value",
+            "gap"]
+    out = []
+    for t in lg.teams.values():
+        players = []
+        for s in t.roster:
+            r = v.loc[s.player_id] if s.player_id in v.index else None
+            players.append({"platform_id": s.platform_id, "player_id": s.player_id, "name": s.name,
+                            "position": s.position, "slot": s.slot,
+                            **{k: (None if r is None else r.get(k)) for k in cols}})
+        players.sort(key=lambda p: -(p["value"] or 0))
+        out.append({"team_id": t.team_id, "name": t.name, "owner": t.owner, "players": players})
+    mine = optimizer.find_my_team(lg, settings.load().get("sleeper_username"))
+    return state.clean({"key": key, "name": lg.name, "season": season, "week": week, "my_team_id": mine,
+                        "roster_size": lg.roster_size, "teams": out})
+
+
+# ---------------------------------------------------------------------------- custom matchup
+
+class MatchupIn(BaseModel):
+    a: list[str]
+    b: list[str]
+    season: int | None = None
+    week: int | None = None
+    scoring: str | None = None
+    league: str | None = None
+
+
+@router.post("/matchup")
+def custom_matchup(body: MatchupIn):
+    season, week = _when(body.season, body.week)
+    p, _ = _proj(season, week, body.scoring, body.league)
+    vm = state.variance()
+    if vm is None:
+        raise HTTPException(503, "no variance model")
+    la, lb = p[p.player_id.isin(body.a)], p[p.player_id.isin(body.b)]
+    if la.empty or lb.empty:
+        raise HTTPException(400, "both sides need at least one projected player")
+    res = matchup(vm, la, lb)
+    return {"win_a": round(res["win_a"], 4), "mean_a": round(res["mean_a"], 1), "mean_b": round(res["mean_b"], 1),
+            "pct_a": res["pct_a"], "pct_b": res["pct_b"], "margin_sd": round(res["margin_sd"], 1),
+            "hist": _hist(res["sims_a"], res["sims_b"]),
+            "a": state.records(la, PLAYER_COLS), "b": state.records(lb, PLAYER_COLS)}
+
+
+# ---------------------------------------------------------------------------- dashboard & model
+
+ALERT_STATUSES = {"Out", "Doubtful", "IR", "Inactive", "BYE", "Questionable", "not on NFL roster", "unknown id"}
+
+
+@router.get("/dashboard")
+def dashboard(season: int | None = None, week: int | None = None):
+    """One card per saved league: my matchup, win odds, and anything that needs attention."""
+    season, week = _when(season, week)
+    s = settings.load()
+    cards = []
+    for e in [x for x in s["leagues"] if x.get("sport", "nfl") == "nfl"]:
+        key = settings.league_key(e)
+        try:
+            lg = _league(key, season, week)
+            vm = state.variance()
+            proj = state.projections(season, week, lg.scoring)
+            mine = optimizer.find_my_team(lg, s.get("sleeper_username"))
+            card = {"key": key, "name": lg.name, "platform": lg.platform, "my_team": None}
+            if mine and vm is not None:
+                opp_id = optimizer.opponent_of(lg, mine)
+                res = optimizer.optimize(lg, lg.teams[mine], proj, vm, lg.teams[opp_id] if opp_id else None)
+                best = res["max_win" if opp_id else "max_points"]
+                starters = lineup_frame(lg.teams[mine], proj)
+                alerts = starters[starters.injury.isin(ALERT_STATUSES)]
+                card["my_team"] = {
+                    "team_id": mine, "name": lg.teams[mine].name,
+                    "opponent": lg.teams[opp_id].name if opp_id else None,
+                    "opponent_proj": None if res["opponent_proj"] is None else round(res["opponent_proj"], 1),
+                    "proj": round(res["current"].proj, 1), "win": res["current"].win,
+                    "optimized_proj": round(best.proj, 1), "optimized_win": best.win,
+                    "n_moves": len(optimizer.move_pairs(res, "max_win" if opp_id else "max_points")),
+                    "alerts": state.records(alerts, ["slot", "name", "position", "team", "injury"]),
+                }
+            cards.append(state.clean(card))
+        except Exception as err:  # one broken league must not break the dashboard
+            cards.append({"key": key, "name": e.get("name", key), "platform": e["platform"], "error": str(getattr(err, "detail", err))})
+    return {"season": season, "week": week, "leagues": cards}
+
+
+@router.get("/model")
+def model_report():
+    path = ARTIFACT_DIR / "backtest_report.json"
+    if not path.exists():
+        raise HTTPException(404, "no backtest report: run scripts/run_backtest.py")
+    rep = json.loads(path.read_text())
+    doc = ROOT / "docs" / "METHODOLOGY.md"
+    rep["methodology_md"] = doc.read_text(encoding="utf-8") if doc.exists() else ""
+    return state.clean(rep)

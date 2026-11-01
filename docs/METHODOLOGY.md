@@ -1,0 +1,336 @@
+# Methodology review
+
+This document covers the statistical and mathematical choices behind FFApp: what each part assumes, how
+sound that assumption is, what was tested, and what's still open. Numbers come from the walk-forward
+backtest. Tuning uses 2019–2022, and the holdout is 2023–2026, which is never used for any choice.
+
+## 1. Architecture: why a structural model
+
+The projection is built top-down: **Vegas implied points → team volume → player share → efficiency →
+stat line → points**.
+
+- **Why structure instead of a single regression on fantasy points:** fantasy points are a product of
+  volume and efficiency, each with very different signal-to-noise ratios. Volume (targets, carries) is
+  stable week to week. Efficiency (yards per target, TD rate) is mostly noise. Modelling them separately
+  lets each be shrunk by the right amount. A single fantasy-point model mixes them.
+- **Why Vegas as the anchor:** betting markets fold in injuries, QB changes, weather and matchup quality,
+  and they're hard to beat. Every opponent and context effect enters through the implied total and spread.
+  The tests below show that adding our own matchup or QB-context adjustments on top of the market doesn't
+  help.
+- **Scoring independence:** the model projects stat lines, so any league's scoring applies after the fact,
+  including synced Sleeper and ESPN rules.
+
+## 2. Recency: exponentially weighted history
+
+Every history feature is an exponentially weighted sum over prior games:
+`S = Σ x_j · 2^(−Δt/h)`, where Δt is measured in "football weeks" and an offseason counts as
+`offseason_gap` extra weeks.
+
+- **Why exponential:** it's the simplest estimator that discounts old information smoothly. It's equivalent
+  to a local-level (random-walk-plus-noise) model, whose optimal Kalman filter is an exponential smoother.
+  The half-life is that model's signal-to-noise ratio expressed in weeks.
+- **Separate memories:** role (shares), efficiency and team volume each get their own half-life, because
+  they change at different speeds.
+- **The tested balance (goal 1).** Every candidate is scored on the *same* fixed set of fantasy-relevant
+  player-games (projection or baseline of 5 or more under a reference model):
+
+  | role half-life (weeks) | tuning RMSE | holdout RMSE | holdout bias (actual − proj) |
+  |---|---|---|---|
+  | 2.5 | 6.605 | 6.504 | +0.28 |
+  | **4 (chosen)** | **6.605** | **6.502** | +0.25 |
+  | 9 | 6.607 | 6.509 | +0.23 |
+  | 20 | 6.636 | 6.546 | +0.28 |
+
+  - **Anything from 2.5 to 9 weeks performs the same.** 20 weeks is clearly worse. Efficiency memory is best
+    around 16–32 weeks; shorter chases noise.
+  - **Correction:** an earlier grid in this session suggested 13–20 weeks. That came from scoring each
+    candidate on rows selected by its own projections. A longer memory changes *which* players clear the
+    5-point bar, not just how well they're projected. On a fixed row set the effect disappears.
+  - **Why the balance matters less than intuition suggests:** two-level shrinkage (section 3) already blends
+    recent role with long-run role. The half-life only decides how much of the long-run role to borrow.
+
+## 3. Shrinkage: empirical-Bayes style
+
+Rates use `(Σ num + k·prior) / (Σ den + k)`, which is the posterior mean of a Beta-Binomial (or
+Gamma-Poisson) model. `k` is the prior's weight in pseudo-observations.
+
+- **Efficiency** shrinks toward positional league means with large `k`, so a receiver needs hundreds of
+  targets before his own TD rate dominates. This matches the known "stabilisation points" of these stats.
+- **Shares** use two levels: recent share → the player's own long-run share → a newcomer prior. Shrinking
+  straight to a positional prior was the first version, and it under-projected established starters by
+  about 1.7 points.
+- **QB efficiency** (YPA, TD rate) shrinkage was strengthened from k = 250/400 to 600/1000 attempts. On
+  starting QBs this cut tuning RMSE from 7.563 to 7.541, and it ties the strongest setting on the holdout.
+  - Much of the QB over-dispersion the stacking experiment found actually came from a bug: every listed
+    starter was forced to 100% of team attempts (section 11).
+  - The rest is a backtest selection effect: relievers appear in the data only *because* they played.
+- **Limitation:** each `k` is fixed per stat, not learned per player. Hierarchical estimation (`k` from the
+  observed between-player variance) would be more principled, but would add complexity for an expected
+  gain of about 0.1%.
+
+## 4. Team volume and consistency
+
+- **Volume:** dropbacks and carries come from OLS on [own recent volume, implied points, spread]. Four
+  coefficients each on about 1,500 team-games, so overfitting risk is negligible.
+- **Consistency:** player shares are made to add up per team. Over 100% (double counting) is scaled down;
+  under the norm (vacated volume) is redistributed. Redistribution was the largest single bias fix, from
+  −0.59 to −0.15 bias.
+- **Participation weighting (live only):** each player's share counts in proportion to how often he
+  recently recorded a stat. The live-mode backtest showed that without it, depth charts diluted real roles
+  (−0.54 bias; −0.9 for top target-share players).
+- **Known asymmetry:** scaling down is proportional, so a team whose shares total 120% takes the same
+  proportional cut from its WR1 and its WR5. Removing the excess from the most shrinkage-inflated shares
+  (low-history players) would be more accurate. This is open.
+
+## 5. Context: opponents and QB changes (goal 1)
+
+- **Opponent vs position** (`def_weight`): opponent fantasy points allowed by position, shrunk and applied
+  on top of Vegas. The tuner never adopted it. The market already prices the matchup.
+- **Starting-QB context** (`qb_context_weight`, `qb_context_weight_team`): history from games with a
+  different starting QB than this week's counts with weight λ. Tested at λ ∈ {1, 0.75, 0.5, 0.25, 0}:
+
+  | λ (player level) | all rows | QB-change rows | returning-starter rows |
+  |---|---|---|---|
+  | 1.0 (blind) | 6.625 | 6.114 | 6.099 |
+  | 0.5 | 6.631 | 6.134 | 6.113 |
+  | 0.0 | 6.689 | 6.424 | 6.282 |
+
+  Team level only: flat (6.6250 vs 6.6243).
+
+  - **Why it doesn't help:** a player's share hardly moves with the QB. Henry had 65–77% of Ravens carries
+    with both Lamar and Huntley. What moves is team scoring and efficiency, and Vegas already prices the
+    starter: Baltimore's implied total goes from about 21 back to 25.75 with Lamar. Throwing away games only
+    adds noise.
+  - **Henry specifically:** the Lamar return enters through the implied total. His TD expectation scales
+    with implied points, and his yardage efficiency partly does too. In Week 8 he projects 15.3 half-PPR;
+    discarding every Huntley game gives 15.9. Only 0.6 points remain once the market is in the model.
+
+## 6. Distributions (floors, ceilings)
+
+- **Scale:** `sd = a + b·proj` per position. Residual spread grows with projection, though more slowly
+  than a Poisson count would.
+- **Shape:** empirical quantiles of standardised residuals, by projection bucket. Fantasy outcomes are
+  right-skewed with a dud mass near 0, and low-projection players are more dud-prone. Bucketing fixed P10
+  coverage, which had been at 13.5% instead of 10%.
+- **Holdout calibration:** 80% bands cover 79%; P10 and P90 tails are about 10% and 10.5%.
+- **Open issues:**
+  - QB and K land above P90 too often (12–13%). Their projections drifted low in later seasons.
+  - The tails are bounded by the most extreme residual in the data the shape was fitted on.
+
+## 7. Correlation and matchups
+
+- **Method:** a Gaussian copula over the residual quantiles. Pair correlations (QB with own WR, QB with
+  opposing QB, D/ST with opposing QB, and so on) are measured from residuals and shrunk toward 0 by
+  sample size.
+- **Learned values:** QB with own WR +0.28, QB with own TE +0.25, opposing QBs +0.18, D/ST with opposing
+  QB −0.42.
+- **Limitations:**
+  - A Gaussian copula has no tail dependence, so it understates "everything booms together" shootouts.
+  - Pair correlations are averages over all WR ranks; a WR1-QB pair is more correlated than a WR4-QB pair.
+- **Validation:** synthetic held-out matchups score Brier 0.220, against 0.228 for the thread's ESPN-style
+  formula. For randomly drawn lineups, correlations barely matter (independent players score the same
+  0.220). They matter for stacked lineups.
+
+## 8. Would an ML model help? (goal 2)
+
+The experiment is in `scripts/ml_experiment.py`. Training uses only tuning-season walk-forward predictions;
+evaluation is a single pass over the holdout, with a block bootstrap by week.
+
+| Method | Holdout RMSE (skill) | Δ vs structural | 95% CI |
+|---|---|---|---|
+| Structural model | 6.511 | — | — |
+| Per-position linear recalibration (12 params) | 6.485 | −0.026 | [−0.038, −0.016] |
+| Gradient-boosted residual correction | 6.466 | −0.045 | [−0.061, −0.029] |
+| Gradient-boosted direct model | 6.464 | −0.047 | [−0.066, −0.029] |
+
+- **The gain is real but small** (0.7%), it holds in all 4 holdout seasons, and almost all of it is QB
+  (−2.7% RMSE at QB; RB and WR about 0; TE slightly worse).
+- **It points at a fixable structural flaw.** The correction mostly undoes QB over-dispersion (slope 0.84).
+  The right response is to fix QB shrinkage in the structural model, which is interpretable and survives
+  model changes, not to bolt on a black box.
+- **The direct ML model matching the structured one** shows the features carry the signal. The structural
+  model is what makes those features exist (shares, implied, projected volume), and it keeps the output
+  explainable ("5.8 targets × 0.62 catch rate").
+- **Re-run on the final, bug-fixed model:**
+
+  | Method | Holdout RMSE (skill) | Δ | 95% CI | Seasons better |
+  |---|---|---|---|---|
+  | Structural model | 6.563 | — | — | — |
+  | Linear recalibration | 6.537 | −0.026 | [−0.038, −0.017] | 4/4 |
+  | Gradient-boosted residual correction | 6.537 | −0.026 | [−0.042, −0.010] | 3/4 |
+  | Gradient-boosted direct model | 6.532 | −0.031 | [−0.049, −0.014] | 3/4 |
+
+- **Verdict: no ML layer for now.**
+  - The remaining gain is 0.4%. A 12-parameter linear recalibration matches the tree model, so there's no
+    non-linear signal to justify a black box.
+  - Part of the gain comes from conditioning on "this player recorded a stat line", which a live projection
+    can't know.
+  - The cheap option (the per-position linear recalibration) can be revisited after a few live weeks are
+    scored by the live-mode backtest.
+
+## 9. Validation design
+
+- **Walk-forward features:** every feature uses only games strictly before the row.
+- **Two-way split:** tune on 2019–2022 and judge on 2023–2026. Every fitted piece (regressions, priors,
+  variance model) only sees seasons before the window it's scored on.
+- **Guarded coordinate search:** a change must cut RMSE by at least 0.2% to be adopted.
+- **RMSE objective, not MAE:** MAE rewards projecting medians, which under-projects skewed fantasy scores.
+- **Live-mode backtest** (`scripts/live_mode_backtest.py`): re-runs the actual live pipeline (roster pool,
+  injury report, participation) as of each past week. This catches differences between backtest and live
+  that the main backtest can't see.
+- **Remaining risk:** many configurations are compared on the same tuning seasons, so tuning RMSE is
+  slightly optimistic (the winner's curse). The holdout guards against this, and the gains are small enough
+  that any optimism is about 0.1%.
+
+## 10. Current verdict and next steps
+
+The final tune kept every parameter, since no single change cut RMSE by 0.2% on the fixed row set.
+
+**Holdout (2023–2026), fantasy-relevant skill rows:**
+- MAE 5.06 vs 5.48 for the recent-average baseline (7.8% better on the same rows).
+- Correlation 0.55 vs 0.47.
+- Floor/ceiling bands: 79.5% in the 80% band, 50.1% in the 50% band.
+- Win-probability Brier 0.220, against 0.228 for the ESPN-style formula.
+
+**Live-mode 2025 (Weeks 3–17, the real live pipeline):** overall bias −0.04, essentially unbiased.
+
+**Open items, in priority order:**
+1. QB/K above-P90 rate is 13–14%. Projections for the best weeks run low; try a recency-weighted level term.
+2. Proportional share capping takes the same fraction from a WR1 as from a WR5 (section 4).
+3. The live-mode bias by target-share decile: the top decile is +0.5 over-projected in 2025.
+4. Questionable designation is binary. An empirical probability of playing would be better than treating
+   it as 100%.
+5. A Gaussian copula has no tail dependence (shootouts).
+
+## 11. Bugs found in the 2026-10-31 audit (all fixed)
+
+Three parallel reviewers covered data/model, statistics/optimizer and live/leagues/app. Every finding was
+re-verified on real data before being fixed.
+
+| Severity | Bug | Effect |
+|---|---|---|
+| High | Schedule used OAK/SD while stats used LV/LAC | 81 team-games and about 990 player-games silently dropped (2016–19); 2019 Raiders projected 0 targets in the tuning window |
+| High | Starting-QB share prior used the median (1.000) | Every starter forced to 100% of attempts, about 3.5% too much passing |
+| High | Seasons before 2025 crashed the app | Older injury files have a different schema |
+| High | A game marked final before stats were published locked all its players at 0 | Wrong matchup odds in the gap between score and stats updates |
+| High | Live player pool counted every active player fully | −0.54 bias; −0.9 for top-target players (fixed with participation weighting) |
+| Medium | Single-game "inactive" carried into later weeks | Players like Mike Evans would have projected 0 the next week |
+| Medium | Old team codes in rosters before 2020 | Duplicate rows and ghost byes in historical weeks |
+| Medium | Sleeper 50+ yard FG averaged with 60+ | Kickers scored 0.5–1 pt too high vs Sleeper |
+| Medium | Sleeper D/ST forced fumbles and blocked kicks ignored, and hidden from the warnings | D/ST about 1 pt low |
+| Medium | QB passing share redistributed up to 100% | Erased the real risk of an in-game injury or benching |
+| Medium | Optimizer's "start X over Y" paired players by points | Advice could read "start a QB over a WR" |
+| Medium | Tuning row set depended on the candidate (two separate ways) | Spurious recency conclusions, now a fixed reference set |
+| Low-med | Baseline fallback used holdout actuals | Headline improvement overstated by about 0.9 points |
+| Low | Starter rushing prior used the median; D/ST fumble prior mismatched; translators inherited half-PPR defaults; taxi players startable; weeks without byes crashed; stale caches after refresh; a corrupt settings file could be overwritten | Small biases and robustness issues |
+
+**Verified after the fixes:** every Week 7 score for 287 rostered players in both Sleeper test leagues
+matches Sleeper's own points exactly, including kickers and D/STs.
+
+## 12. Rest of season, player values and trades
+
+**ROS backtest** (`scripts/ros_backtest.py`, 2021–25, as of weeks 4/6/8/10/12, 150 season/week/position
+splits). History was truncated before the week. Each source was judged on actual PPR points over the rest of
+the season, using Spearman within position:
+
+| Skill positions | rank corr | MAE (pts) |
+|---|---|---|
+| Our ROS projections | 0.427 | 34.1 |
+| FantasyPros ROS consensus | 0.444 | 33.9 |
+| **50/50 blend (used)** | **0.458** | **32.8** |
+| Season-to-date points per game | 0.368 | – |
+
+The blend beat ours in 65% of splits and the experts in 63%. In the blend, the experts contribute only
+their order within a position: their k-th RB gets our k-th RB point total, so the scale stays in each
+league's scoring.
+
+**Is 50/50 the right weight?** (`scripts/blend_analysis.py`)
+
+Rank correlation peaks across a wide range of expert weights:
+
+| Expert weight | 0 | 0.3 | 0.4 | 0.5 | 0.6 | 0.7 | 1 |
+|---|---|---|---|---|---|---|---|
+| ROS | .427 | .449 | .455 | **.458** | .458 | .457 | .444 |
+| Weekly (2021–25) | .368 | .384 | .386 | .388 | **.389** | .388 | .383 |
+
+- *Choosing the weight from the other seasons* (leave one season out) did no better than fixed 0.5. For ROS it was 0.452 vs 0.458; for weekly, 0.3883 vs 0.3881.
+- *Bootstrap 90% range of the best weight:* ROS 0.4–0.8, weekly 0.5–0.7.
+- *Per-position weights* overfit, scoring 0.445 vs 0.458 out of sample. The one exception is weekly D/ST: our model alone beat the blend in 4 of 5 seasons, and the experts were worst in all 5. Weekly D/ST therefore uses our model only.
+- *Close calls* (two players within 6 expert ranks): every source orders them correctly only 55–57% of the time.
+- *Weekly caveat:* weekly rows are players who recorded a stat line, so the experts get no credit for knowing about inactives.
+
+**Projection used in the app** = this blend: the weekly blend for the current week, the ROS blend for later weeks. Our model's own number is kept as `model_proj`. Past weeks have no archived expert ranks in the live feed, so they show our model.
+
+Estimating future Vegas lines from team ratings did not help (0.420, and QBs were clearly worse), so weeks
+without lines keep the league-average total.
+
+On IR: only about 19% of players on IR at a given week are back on the active roster 5–9 weeks later, so IR
+counts as out for the rest of the season.
+
+**Player value** = ROS points above the *starter line* (`ffproj/values.py`). The starter line is where
+league-wide starting jobs run out once every lineup, flex and superflex included, is filled. Measuring above
+the waiver level instead made every backup QB a top "buy" in superflex. Depth is still valued, but in trades,
+where lineups are re-optimized team by team.
+
+**Market** = FantasyCalc redraft trade values for the league's shape. They are kept separate from the
+experts, because FantasyCalc has no public history and so cannot be backtested. It answers "what will people
+pay", not "who will score". The 0.90 agreement between our values and the market in a 12-team superflex
+league is in line with the experts' agreement with the market (0.96).
+
+**Season sim and trades** (`ffproj/season.py`, `ffproj/trades.py`): every remaining week, each team starts
+its best projected lineup, and all starters are drawn jointly from the variance model. The standings
+tiebreaks and the bracket follow the league's settings. Trade before/after sims share random numbers, and a
+null trade gives exactly zero change.
+
+Projections run about 4% low on absolute points, the same for every team. That shifts projected scores but
+not odds.
+
+### Trade finder (`ffproj/trade_finder.py`)
+
+You mark up to 5 players. **Just marked players** searches deals that send only those players: all of them, or any combination if "every marked player must go" is off. **Marked + anyone else** searches deals that send every marked player plus up to `max_give` total from the rest of your roster. The other side of each deal is 1–3 of the partner's top 12 players. K and D/ST are left out.
+
+**Goals.** There are seven:
+* Win this week
+* Playoff odds
+* Title odds
+* Rest-of-season (ROS) points
+* Playoff-week points
+* Floor: your 10th-percentile weekly score, averaged over the remaining weeks
+* Boom: your 90th-percentile weekly score, averaged over the remaining weeks
+
+Each goal is set to Off, **Protect**, **Want** (weight 1) or **Priority** (weight 2.5).
+* **Fit** = Σ weight × change / unit. One unit is any of:
+  * 3% this-week win
+  * 2% playoff odds
+  * 1% title odds
+  * 10 ROS points
+  * 5 playoff-week points
+  * 0.5 points per week of floor or boom
+* **Protect** drops any deal that makes that goal worse by more than its tolerance (1% / 1% / 0.5% / 3 / 2 / 0.2 / 0.2, in the same order).
+* **Presets** set the levels: Balanced, Win this week, Title push, Make the playoffs, Raise my floor, Boom potential.
+
+**Stage 1: screen every deal** (a few milliseconds each).
+1. **Market screen.** A package is valued as `(Σ v^1.4)^(1/1.4)` of FantasyCalc values, so two mid players are worth less than their sum (a stud costs a premium). The partner must receive at least 0.9× what they send, and you never send more than 1.6×.
+2. **Partner realism**, set by the fairness setting:
+   * **Realistic**: the partner's ROS lineup loses at most 15 points. This is the calculator's "maybe" line.
+   * **Win-win**: the partner's lineup must improve.
+   * **Market only**: no lineup filter.
+3. **Lineups.** Both rosters are re-set every remaining week with a fast lineup fill: dedicated slots first, then flex slots from narrowest eligibility to widest. For the nested slot structures leagues use, this matches the exact (Hungarian) optimizer, which a test checks. This week respects platform locks: a starter whose game is over keeps his slot, and a player traded in after his game can't score for you this week.
+4. **Proxies.** Each goal gets a quick stand-in:
+   * Win this week: a normal approximation of the matchup.
+   * Floor / boom: lineup mean ∓ 1.28 sd.
+   * Playoff odds: regular-season points.
+   * Title odds: playoff-week points + 0.3 × regular-season points.
+
+   The weighted proxies, with loose Protect checks, pick the shortlist. Quick shortlists 30 deals, Standard 60 and Deep 150, with at most a few per partner.
+
+**Stage 2: simulate the shortlist together.** Every shortlisted deal and split scenario becomes its own version of the league inside one correlated Monte Carlo. Each player is drawn once per week, and every version uses that same draw (common random numbers). Standings, seeds and the bracket come from `season.outcomes`, the same code the analyzer uses. The whole batch costs about one season simulation; KTown, Standard depth: 6,815 deals screened and 67 simulated in about 6s.
+
+Checks against the existing code:
+* The current league simulated this way matches `season.simulate`: ROS points exactly, playoff and title odds within noise.
+* On the same deal, the finder matches `trades.evaluate` on ROS and playoff odds, and is within about 1 point on title and this-week odds.
+
+**Results.**
+* Deals that differ only by one swapped incoming player are folded into "Also works: X instead of Y".
+* Split scenarios (marked players sent to different teams) are simulated in the same batch.
+* "Open in calculator" loads a deal into the calculator for the week-by-week breakdown.
