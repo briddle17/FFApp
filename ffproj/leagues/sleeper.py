@@ -9,7 +9,7 @@ import requests
 
 from ..config import CACHE_DIR
 from ..scoring import Scoring
-from .base import League, LeagueTeam, RosterSpot, SeasonInfo, id_map, nfl_team
+from .base import League, LeagueTeam, NameMatcher, RosterSpot, SeasonInfo, id_map, nfl_team
 
 BASE = "https://api.sleeper.app/v1"
 
@@ -99,7 +99,8 @@ def load_league(league_id: str, week: int, pool=None) -> League:
     users = {u["user_id"]: u for u in _get(f"/league/{league_id}/users")}
     matchups = _get(f"/league/{league_id}/matchups/{week}") or []
     ids = id_map("sleeper_id", pool)
-    slots = [SLOT_NAMES.get(x, x) for x in lg.get("roster_positions", []) if x not in ("BN", "IR", "TAXI")]
+    by_name = NameMatcher(pool)
+    slots =[SLOT_NAMES.get(x, x) for x in lg.get("roster_positions", []) if x not in ("BN", "IR", "TAXI")]
 
     teams = {}
     week_starters = {m["roster_id"]: m.get("starters") or [] for m in matchups}
@@ -127,7 +128,8 @@ def load_league(league_id: str, week: int, pool=None) -> League:
             pname = info.get("full_name") or " ".join(
                 x for x in (info.get("first_name"), info.get("last_name")) if x) or f"Sleeper #{pid}"
             pos = POS_MAP.get(info.get("position"), info.get("position") or "?")
-            roster.append(RosterSpot(pid, pname, pos, slot, starter, ids.get(pid) or info.get("gsis_id")))
+            gsis = ids.get(pid) or info.get("gsis_id") or by_name(pname, nfl_team(info.get("team")), pos)
+            roster.append(RosterSpot(pid, pname, pos, slot, starter, gsis))
         teams[str(rid)] = LeagueTeam(str(rid), name, owner.get("display_name", ""), roster)
 
     pairs = {}

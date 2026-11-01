@@ -5,7 +5,7 @@ from __future__ import annotations
 import requests
 
 from ..scoring import Scoring
-from .base import League, LeagueTeam, RosterSpot, SeasonInfo, id_map, nfl_team
+from .base import League, LeagueTeam, NameMatcher, RosterSpot, SeasonInfo, id_map, nfl_team
 
 URL = "https://lm-api-reads.fantasy.espn.com/apis/v3/games/ffl/seasons/{season}/segments/0/leagues/{league_id}"
 
@@ -77,6 +77,7 @@ def load_league(league_id: str, season: int, week: int, espn_s2: str | None = No
     d = _fetch(league_id, season, ("mTeam", "mRoster", "mMatchup", "mSettings"), _cookies(espn_s2, swid),
                scoringPeriodId=week)
     ids = id_map("espn_id", pool)
+    by_name = NameMatcher(pool)
     settings = d.get("settings", {})
     slot_counts = settings.get("rosterSettings", {}).get("lineupSlotCounts", {})
     lineup = [SLOTS.get(int(k), str(k)) for k, n in slot_counts.items() for _ in range(int(n))
@@ -98,7 +99,9 @@ def load_league(league_id: str, season: int, week: int, espn_s2: str | None = No
                 code = nfl_team(PRO_TEAM.get(pl.get("proTeamId")))
                 roster.append(RosterSpot(pid, f"{code} D/ST", "DST", slot, starter, f"DST_{code}"))
             else:
-                roster.append(RosterSpot(pid, pl.get("fullName", pid), pos, slot, starter, ids.get(pid)))
+                name = pl.get("fullName", pid)
+                gsis = ids.get(pid) or by_name(name, nfl_team(PRO_TEAM.get(pl.get("proTeamId"))), pos)
+                roster.append(RosterSpot(pid, name, pos, slot, starter, gsis))
         teams[str(t["id"])] = LeagueTeam(str(t["id"]), name, owner.get("displayName", ""), roster)
     games = []
     for m in d.get("schedule", []):

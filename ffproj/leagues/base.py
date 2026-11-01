@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 
 import pandas as pd
@@ -84,3 +85,31 @@ def id_map(column: str, pool: pd.DataFrame | None = None) -> dict[str, str]:
         p = pool[[column, "player_id"]].dropna()
         out.update(dict(zip(p[column].astype(str).str.replace(r"\.0$", "", regex=True), p.player_id)))
     return out
+
+
+SUFFIX_RE = re.compile(r"\b(jr|sr|ii|iii|iv|v)\b")
+
+
+def _name_key(name) -> str:
+    s = re.sub(r"[^a-z ]", "", str(name or "").lower().replace("-", " "))
+    return " ".join(SUFFIX_RE.sub("", s).split())
+
+
+class NameMatcher:
+    """Last-resort platform player -> gsis id by name, for players neither id crosswalk links yet (newly signed
+    kickers, call-ups): name + team + position, else name + position. Only a unique match counts."""
+
+    def __init__(self, pool: pd.DataFrame | None):
+        self.by_team, self.by_pos = {}, {}
+        if pool is None or not len(pool):
+            return
+        for pid, nm, team, pos in zip(pool.player_id, pool.name, pool.team, pool.position):
+            k = _name_key(nm)
+            for d, key in ((self.by_team, (k, team, pos)), (self.by_pos, (k, pos))):
+                d[key] = pid if key not in d else None   # None marks an ambiguous name
+
+    def __call__(self, name, team, position) -> str | None:
+        k = _name_key(name)
+        if not k:
+            return None
+        return self.by_team.get((k, team, position)) or self.by_pos.get((k, position))

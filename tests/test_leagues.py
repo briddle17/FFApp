@@ -106,6 +106,20 @@ def test_id_map_strips_float_ids(monkeypatch):
     assert m == {"96": "g96", "7": "g7", "12": "g12"}
 
 
+def test_name_matcher_links_unmapped_players_only_when_unique():
+    # A newly signed kicker neither crosswalk knows yet; two Mike Williamses at WR.
+    pool = pd.DataFrame({"player_id": ["k1", "w1", "w2", "r1"],
+                         "name": ["Drew Stevens", "Mike Williams", "Mike Williams", "Brian Robinson Jr."],
+                         "team": ["WAS", "PIT", "NYJ", "SF"], "position": ["K", "WR", "WR", "RB"]})
+    m = base.NameMatcher(pool)
+    assert m("Drew Stevens", "WAS", "K") == "k1"
+    assert m("Drew Stevens", None, "K") == "k1"          # no team: name + position, still unique
+    assert m("Drew Stevens", "WAS", "WR") is None        # wrong position
+    assert m("Mike Williams", "NYJ", "WR") == "w2"       # team breaks the tie
+    assert m("Mike Williams", "DAL", "WR") is None       # ambiguous without a team match
+    assert m("Brian Robinson", "SF", "RB") == "r1"       # suffixes and punctuation ignored
+
+
 def test_lineup_frame_unmatched_reasons():
     team = base.LeagueTeam("1", "T", roster=[
         base.RosterSpot("1", "Hit", "QB", "QB", True, "a"), base.RosterSpot("2", "Gone", "RB", "BENCH", False, "zz"),

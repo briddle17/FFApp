@@ -10,6 +10,12 @@ the single source (read by `ffproj.__version__`, the API, and the web build).
 Within 0.x, bump the minor version for a new feature area and the patch version for fixes.
 To release: edit `VERSION` (and `web/package.json`), add a section here, commit, then `git tag v<version>`.
 
+## 0.3.1-alpha.2 (2026-11-01)
+
+* **Players neither id crosswalk knows yet** (newly signed kickers, call-ups) are matched to the projection
+  pool by name + team + position, else name + position, when exactly one player fits. Drew Stevens (WAS K)
+  showed as "unknown id" with no projection.
+
 ## 0.3.1-alpha.1 (2026-11-01)
 
 * **Game-day injury rulings.** This week's projections and lineups take Out / Doubtful / Inactive / IR from the
