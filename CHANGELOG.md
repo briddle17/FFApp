@@ -10,6 +10,17 @@ the single source (read by `ffproj.__version__`, the API, and the web build).
 Within 0.x, bump the minor version for a new feature area and the patch version for fixes.
 To release: edit `VERSION` (and `web/package.json`), add a section here, commit, then `git tag v<version>`.
 
+## 0.2.0-alpha.2 (2026-10-31)
+
+* **Starting QB fix.** Projections now pick the QB who will actually start: the listed starter if active, else the
+  incumbent (unless he was benched), else the QB taking the recent snaps. Before, an injured starter's backup got
+  mop-up volume (McKee: 0.5 points, now about 12), and future weeks had no starter at all, which cut every starting
+  QB's ROS projection by about 20% and handed backups real volume. Past starters come from box scores, not the
+  schedule listing.
+* **Injury fix.** Healthy or questionable players with an ESPN news note ("rest of the season") or a placeholder
+  return date were timed as out for the year (9 players, incl. Mike Evans, Stefon Diggs, Zach Charbonnet). Only a
+  player who is ruled out or on a reserve list gets a timetable now.
+
 ## 0.2.0-alpha.1 (2026-10-31)
 
 * **Injury timetables.** Every injured player gets a week-by-week return outlook. Sources, in order: the reported

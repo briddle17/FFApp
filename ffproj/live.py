@@ -110,6 +110,88 @@ def appearance_rates(season: int, week: int, players: pd.DataFrame, teams: pd.Da
     return rate
 
 
+QB_RECENT_GAMES = 6   # team games looked back on to find who has been taking the snaps
+INJURED = {"Out", "Doubtful", "IR"}
+
+
+def _injured_weeks(season: int) -> set[tuple[str, int]]:
+    """(player_id, week) pairs this season where the player was on the injury report as Out/Doubtful or on
+    injured reserve: games he missed because he was hurt, not because he was benched."""
+    out = set()
+    inj = load_injuries(season)
+    if len(inj):
+        x = inj[inj.report_status.isin(INJURED)]
+        out |= set(zip(x.gsis_id, x.week.astype(int)))
+    ros = load_roster_weekly(season)
+    if len(ros):
+        x = ros[ros.status.isin(["RES", "INA"])]
+        out |= set(zip(x.gsis_id, x.week.astype(int)))
+    return out
+
+
+def assign_starting_qbs(teams: pd.DataFrame, players: pd.DataFrame, target: pd.DataFrame, season: int,
+                        week: int, injured: set[tuple[str, int]] | None = None) -> pd.DataFrame:
+    """Who starts at QB in each game being projected.
+
+    The engine gives the listed starter (the schedule's qb_id) a starter's passing share and every other QB a
+    mop-up share, so the listing must name someone who will actually play. nflverse keeps listing an injured
+    starter until kickoff and leaves future games blank. For each pending game, among the team's active QBs
+    (in `target`: not ruled out, not on IR):
+      1. the listed starter, if active;
+      2. the incumbent: the active QB with the most starts for the team this season. If someone else started
+         the team's last game, the incumbent gets the job back only if every game he missed since his last
+         start was an injury (Out/Doubtful/IR); if he was healthy and not starting, he was benched and the
+         last game's starter keeps it;
+      3. no starts this season: the active QB with the most pass attempts for the team over its last
+         QB_RECENT_GAMES games (then this season, then career).
+    Teams with no active QB are left as they are."""
+    games = set(target.game_id)
+    m = (teams.season == season) & (teams.week == week) & teams.game_id.isin(games)
+    if not m.any():
+        return teams
+    injured = _injured_weeks(season) if injured is None else injured
+    active = target[target.position == "QB"].groupby("team").player_id.apply(set).to_dict()
+    qbs = players[(players.position == "QB") & players.pass_att.notna()]
+    # Who actually started each played game: the QB with the most pass attempts in the box score. The
+    # schedule's qb_id is the pre-game listing and can be wrong for weeks (it named the backup for five games
+    # one starter played in full); it is only the fallback for games whose stats are not in yet.
+    played = teams[teams.played].sort_values(["season", "week"])
+    box = qbs[qbs.game_id.isin(played.game_id)].sort_values("pass_att", ascending=False).drop_duplicates(
+        ["game_id", "team"]).set_index(["game_id", "team"]).player_id
+    played = played.assign(qb_id=[box.get((g, t), q) for g, t, q in zip(played.game_id, played.team, played.qb_id)])
+    played = played[played.qb_id.notna()]
+    this = played[played.season == season]
+    out = teams.copy()
+    for i in np.where(m.to_numpy())[0]:
+        row = out.iloc[i]
+        team, listed = row.team, row.qb_id
+        cands = active.get(team, set())
+        if not cands or (isinstance(listed, str) and listed in cands):
+            continue
+        tg = this[this.team == team]
+        starts = tg[tg.qb_id.isin(cands)].qb_id.value_counts()
+        last = tg.qb_id.iloc[-1] if len(tg) else None
+        pick = None
+        if len(starts):
+            top = starts.index[0]
+            pick = top
+            if last in cands and last != top:
+                last_start = tg[tg.qb_id == top].week.max()
+                missed = tg[tg.week > last_start].week
+                hurt = all((top, int(w)) in injured for w in missed)
+                pick = top if hurt else last
+        if pick is None:
+            recent = played[played.team == team].game_id.tail(QB_RECENT_GAMES)
+            mine = qbs[qbs.player_id.isin(cands)]
+            score = pd.DataFrame({
+                "recent": mine[mine.game_id.isin(recent) & (mine.team == team)].groupby("player_id").pass_att.sum(),
+                "season": mine[(mine.season == season) & (mine.team == team)].groupby("player_id").pass_att.sum(),
+                "career": mine.groupby("player_id").pass_att.sum()}).reindex(sorted(cands)).fillna(0.0)
+            pick = score.sort_values(["recent", "season", "career"], ascending=False).index[0]
+        out.iloc[i, out.columns.get_loc("qb_id")] = pick
+    return out
+
+
 def project_week(players: pd.DataFrame, teams: pd.DataFrame, season: int, week: int, scoring: Scoring,
                  params: Params | None = None, vm: VarianceModel | None = None,
                  asof: int | None = None, out_through: dict[str, int] | None = None) -> pd.DataFrame:
@@ -140,6 +222,7 @@ def project_week(players: pd.DataFrame, teams: pd.DataFrame, season: int, week: 
     for c in STAT_COLS:
         target[c] = np.nan
 
+    teams = assign_starting_qbs(teams, players, target, season, week)
     eng = Engine(players, teams, params, target_rows=target)
     f = eng.fit(train_end=season)
     # Whole week: target rows for pending games plus the already-played rows of finished games, whose

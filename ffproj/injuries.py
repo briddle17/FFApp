@@ -148,6 +148,11 @@ def out_probs(row: dict, games_missed: int, n_games: int, model: dict, season_en
     source used ("season", "reported", "designated", "ir_min", "history")."""
     now = now or datetime.now(timezone.utc)
     designation = (row.get("designation") or "").upper()
+    # Only a player who is ruled out or on a reserve list has an absence to time. ESPN also lists healthy and
+    # questionable players with news notes ("will start for the rest of the season") and placeholder return
+    # dates; reading those as timetables marked healthy starters out for the year.
+    if designation not in OUT_NOW and designation not in DESIGNATED:
+        return np.zeros(n_games), "healthy"
     rd = pd.to_datetime(row.get("return_date"), utc=True, errors="coerce")
     torn = bool(TEAR_RE.search(f"{row.get('body') or ''} {row.get('detail') or ''}"))
     if bool(row.get("season_out")) or torn or (season_end is not None and pd.notna(rd) and rd > season_end):

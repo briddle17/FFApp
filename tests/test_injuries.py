@@ -120,3 +120,46 @@ def test_null_trade_still_zero_with_injuries():
     (s0, s1), (p0, p1) = S.week_scores([lg, lg], projs, sorted(projs), _vm(), 2000, 5, avail=av)
     for w in projs:
         assert np.array_equal(s0[w], s1[w]) and p0[w] == p1[w]
+
+
+def test_healthy_or_questionable_players_with_news_are_not_timed_out():
+    # ESPN lists healthy players with notes; a phrase like "rest of the season" or a placeholder return date
+    # must not mark them out for the year.
+    season_end = pd.Timestamp("2027-01-10", tz="UTC")
+    for d in ("", "QUESTIONABLE"):
+        row = {"designation": d, "season_out": True, "return_date": "2027-02-15", "body": "Knee - ACL"}
+        p, src = I.out_probs(row, 0, 5, MODEL, season_end, NOW)
+        assert src == "healthy" and (p == 0).all()
+
+
+# ---------------------------------------------------------------------------- starting QB
+
+def _qb_world():
+    from ffproj.live import assign_starting_qbs
+    # Team T: weeks 1-3 played. "star" started weeks 1-2, got hurt (Out week 3), "backup" started week 3.
+    teams = pd.DataFrame([{"season": 2026, "week": w, "game_id": f"g{w}", "team": "T", "played": w <= 3,
+                           "qb_id": {1: "star", 2: "star", 3: "star", 4: "star", 5: None}[w]} for w in range(1, 6)])
+    # The schedule lists "star" for week 3, but the box score says the backup threw.
+    players = pd.DataFrame([{"player_id": q, "position": "QB", "season": 2026, "week": w, "game_id": f"g{w}",
+                             "team": "T", "pass_att": a}
+                            for w, q, a in [(1, "star", 35), (1, "backup", 0), (2, "star", 33), (3, "backup", 30)]])
+    return assign_starting_qbs, teams, players
+
+
+def test_starter_out_promotes_the_qb_who_has_been_playing():
+    assign, teams, players = _qb_world()
+    target = pd.DataFrame([{"player_id": "backup", "position": "QB", "team": "T", "game_id": "g4"},
+                           {"player_id": "third", "position": "QB", "team": "T", "game_id": "g4"}])
+    out = assign(teams, players, target, 2026, 4, injured={("star", 3), ("star", 4)})
+    assert out.set_index("week").qb_id[4] == "backup"     # listed star is out
+    assert out.set_index("week").qb_id[1] == "star"       # other weeks untouched
+
+
+def test_blank_future_listing_returns_the_job_to_an_injured_starter_but_not_a_benched_one():
+    assign, teams, players = _qb_world()
+    target = pd.DataFrame([{"player_id": "star", "position": "QB", "team": "T", "game_id": "g5"},
+                           {"player_id": "backup", "position": "QB", "team": "T", "game_id": "g5"}])
+    # star missed week 3 hurt -> he is back as the starter when healthy
+    assert assign(teams, players, target, 2026, 5, injured={("star", 3)}).set_index("week").qb_id[5] == "star"
+    # star missed week 3 healthy -> benched: the backup keeps the job
+    assert assign(teams, players, target, 2026, 5, injured=set()).set_index("week").qb_id[5] == "backup"

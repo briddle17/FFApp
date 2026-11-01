@@ -430,3 +430,26 @@ before each game). It also refreshes the ESPN injury feed.
 * optional browser notifications while an app tab is open.
 
 `FFAPP_NO_ALERTS=1` turns the job off.
+
+### Starting QB (`live.assign_starting_qbs`)
+The engine gives the listed starter a starter's passing share (at least 90%) and every other QB a mop-up share
+(at most 2%), so the listing has to name someone who will actually play. The schedule's `qb_id` failed in two ways:
+* **Injured starters stay listed until kickoff.** Hurts on IR kept McKee at 0.3 pass attempts (0.5 points).
+* **Future games list no one.** Every team's QBs then split volume by history: starters averaged 26.5 attempts and
+  13.4 points in future weeks (should be about 33 and 16), and backups like Winston and Huntley got 8–11 points.
+  That understated every starter's ROS value by about 20%.
+
+For every game being projected, the starter is chosen from the team's active QBs (not ruled out, not inside an
+injury timetable):
+1. the listed starter, if active;
+2. otherwise the **incumbent**, the QB with the most starts this season. If someone else started the last game, the
+   incumbent gets the job back only if every game he missed was an injury (Out/Doubtful/IR). If he was healthy and
+   not starting, he was benched, and the new starter keeps it;
+3. otherwise the QB with the most recent pass attempts for the team.
+
+Who started a past game comes from the box score (most pass attempts), not the schedule listing. The listing named
+Seattle's backup for five games Darnold played in full.
+
+**Limitation:** within the season simulation, a backup QB only gets starter volume where the most-likely timetable
+has the starter out. In a simulated season where the starter misses extra weeks, his backup still carries a backup
+projection for those weeks.
