@@ -5,12 +5,19 @@ ESPN's projections appear to work, and validated with a walk-forward backtest.
 
 ## Quick start
 
+Needs **Python 3.12 or newer** (the pinned numpy requires it) and **Node.js** for the web UI.
+
 ```powershell
-python -m venv .venv
-.venv\Scripts\pip install -r requirements.txt
+pymanager install 3.13                           # skip if you already have Python 3.12+
+pymanager exec -V:3.13 -m venv .venv
+.venv\Scripts\python -m pip install -r requirements.txt
 .venv\Scripts\python scripts\run_backtest.py     # ~3 min: tunes, validates, writes artifacts/
-.venv\Scripts\streamlit run app.py
+cd web; npm install; npm run build; cd ..
+.venv\Scripts\python -m api                      # http://127.0.0.1:8000
 ```
+
+If you activate the venv (`.venv\Scripts\Activate.ps1`), `python` and `pip` point at it; `deactivate` turns it off.
+Installing with a bare `pip` outside the venv puts packages in your global Python, where the app can't see them.
 
 All data is free and public (nflverse). It's cached in `data_cache/`, and the current season's files refresh every 6 hours.
 
@@ -77,15 +84,10 @@ The UI lives in `web/` (Vite, React, TypeScript, Tailwind v4). The API in `api/`
 **Development** (hot reload; API on :8000, UI on http://localhost:5173 with `/api` proxied):
 
 ```powershell
-cd web; npm install; cd ..
-powershell -File scripts\dev.ps1
+powershell -File scripts\dev.ps1   # installs web dependencies on first run
 ```
 
-**Production** (one process):
-
-```powershell
-cd web; npm install; npm run build; cd ..
-.venv\Scripts\python -m api        # http://127.0.0.1:8000
-```
+**Production** (one process): build once with `cd web; npm install; npm run build; cd ..`, then run
+`.venv\Scripts\python -m api` and open http://127.0.0.1:8000. Rebuild after UI changes.
 
 Extending the UI (new pages or sports): see `web/README.md`. Screenshots of every route: `cd web; npm run screenshots`.
