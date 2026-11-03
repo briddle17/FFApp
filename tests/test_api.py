@@ -52,3 +52,21 @@ def test_custom_matchup(client):
 def test_clean_handles_numpy_and_nan():
     import numpy as np
     assert clean({"a": np.float64("nan"), "b": [np.int64(3), np.bool_(True)]}) == {"a": None, "b": [3, True]}
+
+
+def test_what_changed_contract_and_snapshot(client):
+    client.get("/api/nfl/projections")                     # this week's projections are snapshotted
+    r = client.get("/api/nfl/changes").json()
+    assert r["n_snapshots"] >= 1 and r["tracking_since"] and isinstance(r["changes"], list)
+    pid = client.get("/api/nfl/projections").json()["players"][0]["player_id"]
+    assert len(client.get(f"/api/nfl/players/{pid}/history").json()["points"]) >= 1
+
+
+def test_decisions_and_duel_contracts(client):
+    assert isinstance(client.get("/api/nfl/decisions").json()["events"], list)
+    assert client.get("/api/nfl/leagues/sleeper:0/duel?ids=a,b").status_code == 404
+
+
+def test_playoffs_and_streaming_need_a_saved_league(client):
+    assert client.get("/api/nfl/leagues/sleeper:0/playoffs").status_code == 404
+    assert client.get("/api/nfl/leagues/sleeper:0/streaming").status_code == 404

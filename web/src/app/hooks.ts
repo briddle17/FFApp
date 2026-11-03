@@ -1,6 +1,6 @@
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
-import type { TradeFindIn, TradeIn } from "@/lib/types";
+import type { StreamCost, TradeFindIn, TradeIn } from "@/lib/types";
 import { useApp } from "./context";
 
 /** Data hooks. Every key carries the sport + season/week/scoring so changing context refetches automatically. */
@@ -52,6 +52,73 @@ export function useOptimizer(key: string | null | undefined, teamId: string | nu
     queryKey: ["optimizer", sport.id, key, teamId, season, week],
     queryFn: () => api.optimizer(sport.id, key!, teamId, { season, week }),
     enabled: !!key,
+    staleTime: 5 * 60_000,
+    retry: false,
+  });
+}
+
+/** Start/sit duel for 2-4 players in one slot. Runs once at least two are picked. */
+export function useDuel(key: string | null | undefined, ids: string[], teamId: string | null, slot: number | null) {
+  const { sport, season, week } = useApp();
+  return useQuery({
+    queryKey: ["duel", sport.id, key, ids, teamId, slot, season, week],
+    queryFn: () => api.duel(sport.id, key!, ids, teamId, slot, { season, week }),
+    enabled: !!key && ids.length >= 2,
+    placeholderData: keepPreviousData,
+    staleTime: 2 * 60_000,
+    retry: false,
+  });
+}
+
+export type ChangeWindow = "6h" | "24h" | "week";
+const WINDOW_HOURS: Record<ChangeWindow, number> = { "6h": 6, "24h": 24, week: 24 * 30 };
+
+/** Projection changes since a window ago, explained. `league` (a saved league key) uses its scoring and narrows to
+ * players that matter there; null = every player under the current scoring preset. */
+export function useChanges(league: string | null, window: ChangeWindow) {
+  const { sport, ctx, ctxKey } = useApp();
+  return useQuery({
+    queryKey: ["changes", ctxKey, league, window],
+    queryFn: () => api.changes(sport.id, { ...ctx, league },
+      new Date(Date.now() - WINDOW_HOURS[window] * 3600_000).toISOString()),
+    placeholderData: keepPreviousData,
+    staleTime: 60_000,
+    refetchInterval: 5 * 60_000,
+  });
+}
+
+export function usePlayerHistory(id: string | undefined) {
+  const { sport, ctx, ctxKey } = useApp();
+  return useQuery({
+    queryKey: ["playerHistory", id, ctxKey],
+    queryFn: () => api.playerHistory(sport.id, id!, ctx),
+    enabled: !!id,
+    staleTime: 60_000,
+    retry: false,
+  });
+}
+
+/** Playoff lens: shares the server's season context with the analyzer (first load ~15s). */
+export function usePlayoffs(key: string | null | undefined, teamId: string | null) {
+  const { sport, season, week } = useApp();
+  return useQuery({
+    queryKey: ["playoffs", sport.id, key, teamId, season, week],
+    queryFn: () => api.playoffs(sport.id, key!, teamId, { season, week }),
+    enabled: !!key,
+    placeholderData: keepPreviousData,
+    staleTime: 5 * 60_000,
+    retry: false,
+  });
+}
+
+/** Streaming plan for one position (null = the league's first streamable position). */
+export function useStreaming(key: string | null | undefined, teamId: string | null, position: string | null, cost: StreamCost) {
+  const { sport, season, week } = useApp();
+  return useQuery({
+    queryKey: ["streaming", sport.id, key, teamId, position, cost, season, week],
+    queryFn: () => api.streaming(sport.id, key!, teamId, position, cost, { season, week }),
+    enabled: !!key,
+    placeholderData: keepPreviousData,
     staleTime: 5 * 60_000,
     retry: false,
   });

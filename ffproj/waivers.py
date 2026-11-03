@@ -69,9 +69,11 @@ def drop_scores(states: dict[int, dict], form: pd.DataFrame) -> pd.Series:
 
 def evaluate(league: League, team: LeagueTeam, projs: dict[int, pd.DataFrame], players: pd.DataFrame,
              season: int, drop: str | None = "auto", trending: dict[str, int] | None = None,
-             on_waivers: dict[str, float] | None = None) -> dict:
+             on_waivers: dict[str, float] | None = None, advice: list[dict] | None = None) -> dict:
     """Value every free agent for `team`. `projs` = {week: projections}, first week = the current one.
-    `drop`: "auto" (suggest one when the roster is full), "none", or a platform id from the team's roster."""
+    `drop`: "auto" (suggest one when the roster is full), "none", or a platform id from the team's roster.
+    `advice`: ffproj.drops.advise output; "auto" then drops its pick (rest of season, playoffs, trade value)
+    instead of the two-week lineup-cost rule, and roster rows carry its numbers."""
     slots = [s for s in league.lineup_slots if s not in ("BENCH", "IR")]
     trending, on_waivers = trending or {}, on_waivers or {}
     weeks = list(projs)
@@ -92,9 +94,13 @@ def evaluate(league: League, team: LeagueTeam, projs: dict[int, pd.DataFrame], p
                       for i in pool0.index[droppable]}, dtype=float)
     if drop == "auto":
         need = open_spots is None or open_spots <= 0
-        # Cheapest to lose from the lineup first; among those, the least valuable player to keep long-term.
-        order = sorted(cost.index, key=lambda i: (round(cost[i], 1), keep[i]))
-        drop_idx = int(order[0]) if need and order else None
+        pick = next((a["platform_id"] for a in advice or [] if a["droppable"]), None)
+        hit = pool0.index[pool0.platform_id == pick] if pick else []
+        if len(hit):
+            drop_idx = int(hit[0]) if need else None
+        else:  # no advice: cheapest to lose from the lineup now; then the least valuable to keep long-term
+            order = sorted(cost.index, key=lambda i: (round(cost[i], 1), keep[i]))
+            drop_idx = int(order[0]) if need and order else None
     elif drop and drop != "none":
         hit = pool0.index[pool0.platform_id == drop]
         drop_idx = int(hit[0]) if len(hit) else None
@@ -144,14 +150,19 @@ def evaluate(league: League, team: LeagueTeam, projs: dict[int, pd.DataFrame], p
         rows.append(out)
     rows.sort(key=lambda x: (-x["gain"], -max(v["proj"] for v in x["weeks"].values())))
 
+    adv = {a["platform_id"]: a for a in advice or []}
     roster = []
     for i, r in pool0.iterrows():
+        a = adv.get(r.platform_id, {})
         roster.append({"platform_id": r.platform_id, "player_id": r.player_id, "name": r["name"],
                        "position": r.position, "slot": r.slot, "keep_score": round(float(keep[i]), 2),
                        "droppable": bool(droppable[i]), "lineup_cost": round(float(cost.get(i, np.nan)), 2), "season_ppg": form.season_ppg.get(r.player_id),
                        "weeks": {w: round(float(states[w]["pool"].value[i]), 2) for w in weeks},
-                       "starts": [w for w in weeks if i in states[w]["assign"]]})
-    return {"weeks": weeks, "open_spots": open_spots,
+                       "starts": [w for w in weeks if i in states[w]["assign"]],
+                       "keep": a.get("keep"), "lineup_ros": a.get("lineup_ros"),
+                       "lineup_playoffs": a.get("lineup_playoffs"), "trade_value": a.get("trade_value"),
+                       "replacement": a.get("replacement"), "why": a.get("why")})
+    return {"weeks": weeks, "open_spots": open_spots, "drop_basis": "season" if adv else "two_weeks",
             "drop": None if drop_idx is None else pool0.platform_id[drop_idx],
             "drop_cost": {w: round(base_after_drop[w] - states[w]["total"], 2) for w in weeks},
             "players": rows, "roster": roster}

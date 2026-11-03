@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { AlertTriangle, Lock, MoveRight } from "lucide-react";
 import { useApp } from "@/app/context";
 import type { LineupRow, OptLineupRow } from "@/lib/types";
@@ -127,10 +128,11 @@ export function LineupTable({ rows, compact, scaleMax, className }: {
   );
 }
 
-/** "IN <-> OUT" recommended move card. */
-export function MoveCard({ incoming, outgoing }: {
+/** "IN <-> OUT" recommended move card. `action` renders under it (e.g. a link to compare the two). */
+export function MoveCard({ incoming, outgoing, action }: {
   incoming: { id: string; name: string; position: string; team: string | null; opp: string | null; proj: number; injury: string; headshot?: string | null } | null;
   outgoing: { id: string; name: string; position: string; team: string | null; opp: string | null; proj: number; injury: string } | null;
+  action?: ReactNode;
 }) {
   const delta = incoming && outgoing ? incoming.proj - outgoing.proj : null;
   return (
@@ -158,6 +160,7 @@ export function MoveCard({ incoming, outgoing }: {
           ) : <div className="text-sm text-muted">Empty slot</div>}
         </div>
       </div>
+      {action && <div className="mt-2.5 flex justify-end">{action}</div>}
     </div>
   );
 }

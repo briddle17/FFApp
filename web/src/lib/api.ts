@@ -1,8 +1,8 @@
 import type {
-  AlertsResponse, AnalysisResponse, CustomMatchupResponse, DashboardResponse, LeagueDetail, LeagueIn, LeagueLookupItem, ModelReport,
+  AlertsResponse, AnalysisResponse, ChangesResponse, CustomMatchupResponse, DuelResponse, DashboardResponse, LeagueDetail, LeagueIn, LeagueLookupItem, ModelReport,
   NeedsResponse,
-  OptimizerResponse, PlayerDetail, ProjectionsResponse, RostersResponse, Settings, Sport, TradeFindIn, TradeFindResponse, TradeIn, TradeResponse,
-  ValuesResponse, WaiversResponse,
+  OptimizerResponse, PlayerDetail, PlayerHistoryResponse, PlayoffLensResponse, ProjectionsResponse, RostersResponse, Settings, Sport, TradeFindIn, TradeFindResponse, TradeIn, TradeResponse,
+  StreamCost, StreamingResponse, ValuesResponse, WaiversResponse,
 } from "./types";
 
 export class ApiError extends Error {
@@ -77,6 +77,21 @@ export const api = {
   optimizer: (sport: string, key: string, teamId: string | null, c: Pick<Ctx, "season" | "week">) =>
     request<OptimizerResponse>(
       `/api/${sport}/leagues/${encodeURIComponent(key)}/optimizer${qs({ team_id: teamId, ...c })}`,
+    ),
+  duel: (sport: string, key: string, ids: string[], teamId: string | null, slot: number | null, c: Pick<Ctx, "season" | "week">) =>
+    request<DuelResponse>(
+      `/api/${sport}/leagues/${encodeURIComponent(key)}/duel${qs({ ids: ids.join(","), team_id: teamId, slot, ...c })}`,
+    ),
+  /** `since`: ISO time to compare against (server default: 24 hours ago). `league` narrows to players that matter there. */
+  changes: (sport: string, c: Ctx, since: string | null) =>
+    request<ChangesResponse>(`/api/${sport}/changes${qs({ ...ctxParams(c), since })}`),
+  playerHistory: (sport: string, id: string, c: Ctx) =>
+    request<PlayerHistoryResponse>(`/api/${sport}/players/${encodeURIComponent(id)}/history${qs(ctxParams(c))}`),
+  playoffs: (sport: string, key: string, teamId: string | null, c: Pick<Ctx, "season" | "week">) =>
+    request<PlayoffLensResponse>(`/api/${sport}/leagues/${encodeURIComponent(key)}/playoffs${qs({ team_id: teamId, ...c })}`),
+  streaming: (sport: string, key: string, teamId: string | null, position: string | null, cost: StreamCost, c: Pick<Ctx, "season" | "week">) =>
+    request<StreamingResponse>(
+      `/api/${sport}/leagues/${encodeURIComponent(key)}/streaming${qs({ team_id: teamId, position, cost, ...c })}`,
     ),
   waivers: (sport: string, key: string, teamId: string | null, drop: string, c: Pick<Ctx, "season" | "week">) =>
     request<WaiversResponse>(

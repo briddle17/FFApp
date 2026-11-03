@@ -1,7 +1,7 @@
 import { lazy, type ComponentType, type LazyExoticComponent } from "react";
 import {
-  ArrowLeftRight, BarChart3, FlaskConical, Gem, LayoutDashboard, Link2, Swords, Table2, Trophy, UserPlus, UserRound,
-  Wand2, type LucideIcon,
+  ArrowLeftRight, BarChart3, CalendarRange, FlaskConical, Gem, History, LayoutDashboard, Link2, Scale, Swords, Table2, Trophy, UserPlus,
+  UserRound, Wand2, type LucideIcon,
 } from "lucide-react";
 
 /**
@@ -42,6 +42,11 @@ export const PAGES: PageDef[] = [
     description: "Every player, every position", component: lazy(() => import("@/pages/Projections")),
   },
   {
+    id: "changes", path: "changes", label: "What Changed", icon: History, section: "Research",
+    feature: "changes", scope: "sport", context: "full",
+    description: "Why projections moved", component: lazy(() => import("@/pages/Changes")),
+  },
+  {
     id: "player", path: "players/:id", label: "Player", icon: UserRound, section: "Research",
     feature: "players", scope: "sport", nav: false, context: "full",
     component: lazy(() => import("@/pages/PlayerDetail")),
@@ -57,6 +62,11 @@ export const PAGES: PageDef[] = [
     description: "Best lineup for your matchup", component: lazy(() => import("@/pages/Optimizer")),
   },
   {
+    id: "duel", path: "start-sit", label: "Start/Sit", icon: Scale, section: "Research",
+    feature: "duel", scope: "sport", context: "full",
+    description: "Who to start, judged by your matchup", component: lazy(() => import("@/pages/Duel")),
+  },
+  {
     id: "waivers", path: "waivers", label: "Waiver Wire", icon: UserPlus, section: "League",
     feature: "waivers", scope: "sport", context: "full",
     description: "Free agents valued against your lineup", component: lazy(() => import("@/pages/Waivers")),
@@ -65,6 +75,11 @@ export const PAGES: PageDef[] = [
     id: "analyzer", path: "analyzer", label: "League Analyzer", icon: Trophy, section: "League",
     feature: "analyzer", scope: "sport", context: "full",
     description: "Standings, luck and playoff odds", component: lazy(() => import("@/pages/Analyzer")),
+  },
+  {
+    id: "playoffs", path: "playoffs", label: "Playoff Lens", icon: CalendarRange, section: "League",
+    feature: "playoffs", scope: "sport", context: "full",
+    description: "Your roster through the playoff weeks", component: lazy(() => import("@/pages/Playoffs")),
   },
   {
     id: "values", path: "values", label: "Player Values", icon: Gem, section: "League",

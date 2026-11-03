@@ -20,6 +20,10 @@ const star = proj.players.slice().sort((a, b) => b.proj - a.proj)[0];
 const qb = proj.players.filter((p) => p.position === "QB").sort((a, b) => b.proj - a.proj)[0];
 const dst = proj.players.find((p) => p.position === "DST");
 const locked = proj.players.find((p) => p.locked && p.position === "WR");
+// Two of my receivers for the start/sit duel, from the league the page opens on (the default).
+const duelLeague = leagues.find((l) => l.key === settings.default) ?? leagues[0];
+const opt = duelLeague ? await (await fetch(`${BASE}/api/${sport}/leagues/${encodeURIComponent(duelLeague.key)}/optimizer`)).json() : null;
+const pair = opt?.roster?.filter((r) => r.position === "WR" && !r.immovable).slice(0, 2).map((r) => r.player_id) ?? [];
 
 const VIEWPORTS = [
   { name: "desktop", width: 1440, height: 900 },
@@ -41,6 +45,15 @@ const ROUTES = [
   { name: "matchups-custom", path: `/${sport}/matchups?tab=custom`, after: async (p) => { await p.getByRole("button", { name: "Try an example" }).click(); await p.getByText("Simulation result").waitFor(); } },
   { name: "optimizer", path: `/${sport}/optimizer` },
   ...(leagues[0] ? [{ name: "optimizer-league1", path: `/${sport}/optimizer?lg=${encodeURIComponent(leagues[0].key)}` }] : []),
+  { name: "start-sit", path: `/${sport}/start-sit` },
+  ...(pair.length === 2 ? [{ name: "start-sit-duel", path: `/${sport}/start-sit?ids=${pair.join(",")}`, after: async (p) => { await p.getByText("Head to head").waitFor({ timeout: 60000 }); } }] : []),
+  { name: "changes", path: `/${sport}/changes` },
+  { name: "changes-all", path: `/${sport}/changes?lg=all&since=week` },
+  { name: "playoffs", path: `/${sport}/playoffs`, after: async (p) => { await p.getByText("Your roster, week by week").waitFor({ timeout: 90000 }); } },
+  { name: "waivers", path: `/${sport}/waivers`, after: async (p) => { await p.getByRole("heading", { name: "Your roster" }).waitFor({ timeout: 90000 }); } },
+  { name: "streamers-dst", path: `/${sport}/waivers?view=streamers`, after: async (p) => { await p.getByText("Week by week").waitFor({ timeout: 90000 }); } },
+  { name: "streamers-k", path: `/${sport}/waivers?view=streamers&pos=K&cost=precious`, after: async (p) => { await p.getByText("Week by week").waitFor({ timeout: 90000 }); } },
+  { name: "streamers-te", path: `/${sport}/waivers?view=streamers&pos=TE`, after: async (p) => { await p.getByText("Week by week").waitFor({ timeout: 90000 }); } },
   { name: "leagues", path: `/leagues` },
   { name: "model", path: `/${sport}/model`, maxHeight: 2300 },
   { name: "not-found", path: `/${sport}/nope` },

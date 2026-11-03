@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
+import { StreamPlanner } from "@/components/StreamPlanner";
 import { AlertTriangle, Clock, Flame, Link2, UserMinus, UserPlus } from "lucide-react";
 import { useApp } from "@/app/context";
 import { useLeagueChoice, useWaivers } from "@/app/hooks";
@@ -10,7 +11,7 @@ import { cn } from "@/lib/cn";
 import { Badge, Card, SectionTitle } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
 import { DataTable, type Column } from "@/components/ui/DataTable";
-import { SearchInput, Select, Switch, ToggleChip } from "@/components/ui/Form";
+import { SearchInput, Segmented, Select, Switch, ToggleChip } from "@/components/ui/Form";
 import { CardSkeleton, EmptyState, ErrorState } from "@/components/ui/States";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { SlotBadge } from "@/components/LineupTable";
@@ -53,6 +54,7 @@ export default function Waivers() {
   const league = useLeagueChoice(params.get("lg"));
   const teamParam = params.get("team");
   const drop = params.get("drop") ?? "auto";
+  const view: "players" | "streamers" = params.get("view") === "streamers" ? "streamers" : "players";
   const q = useWaivers(league?.key, teamParam, drop);
   const d = q.data;
   const set = (k: string, v: string | null) =>
@@ -166,15 +168,21 @@ export default function Waivers() {
           {!d && <option value="">Loading teams...</option>}
           {d?.teams.map((t) => <option key={t.team_id} value={t.team_id}>{t.name}</option>)}
         </Select>
-        <DropSelect d={d} value={drop} onChange={(v) => set("drop", v === "auto" ? null : v)} />
+        {view === "players" && <DropSelect d={d} value={drop} onChange={(v) => set("drop", v === "auto" ? null : v)} />}
       </div>
+      <Segmented
+        className="mb-4" label="Waiver view" value={view} onChange={(v) => set("view", v === "players" ? null : v)}
+        options={[{ value: "players", label: "Available players" }, { value: "streamers", label: "Streamers" }]}
+      />
+      {view === "streamers" && league && <StreamPlanner leagueKey={league.key} teamId={d?.team_id ?? teamParam} />}
 
-      {q.isLoading && <div className="space-y-4"><div className="grid gap-3 sm:grid-cols-3"><CardSkeleton rows={2} /><CardSkeleton rows={2} /><CardSkeleton rows={2} /></div><CardSkeleton rows={10} /></div>}
-      {q.isError && <ErrorState error={q.error} onRetry={() => q.refetch()} title="Could not load the waiver wire" />}
+      {view === "players" && q.isLoading && <div className="space-y-4"><div className="grid gap-3 sm:grid-cols-3"><CardSkeleton rows={2} /><CardSkeleton rows={2} /><CardSkeleton rows={2} /></div><CardSkeleton rows={10} /></div>}
+      {view === "players" && q.isError && <ErrorState error={q.error} onRetry={() => q.refetch()} title="Could not load the waiver wire" />}
 
-      {d && (
+      {view === "players" && d && (
         <div className={cn("space-y-5 transition-opacity", q.isFetching && "opacity-60")}>
           <Summary d={d} />
+          <DropAdvice d={d} auto={drop === "auto"} />
           <EmptySlotAlert d={d} />
 
           <section aria-labelledby="fa-h">
@@ -216,6 +224,25 @@ function DropSelect({ d, value, onChange }: { d: WaiversResponse | undefined; va
         <option key={r.platform_id} value={r.platform_id}>Drop {r.name} ({r.position})</option>
       ))}
     </Select>
+  );
+}
+
+/** Why the suggested drop: the drop advisor's reason (rest of season, playoff weeks, trade value). */
+function DropAdvice({ d, auto }: { d: WaiversResponse; auto: boolean }) {
+  const r = d.roster.find((x) => x.platform_id === d.drop);
+  if (!r || !auto) return null;
+  return (
+    <div className="flex items-start gap-2.5 rounded-xl border border-warn/40 bg-warn-soft p-3.5 text-[13px]" role="note">
+      <UserMinus className="mt-0.5 size-4 shrink-0 text-warn" aria-hidden />
+      <span>
+        <strong>Suggested drop: {r.name}</strong> ({r.position}). {r.why ?? "He costs your lineup the least over the next two weeks."}
+        <span className="block text-muted">
+          {d.drop_basis === "season"
+            ? "Judged on the rest of the season (playoff weeks count 1.5x), injuries and returns, and what he would fetch in a trade."
+            : "Judged on the next two weeks only: the season view couldn't load just now."}
+        </span>
+      </span>
+    </div>
   );
 }
 
@@ -268,7 +295,12 @@ function RosterSection({ d, onDrop }: { d: WaiversResponse; onDrop: (platformId:
       cell: (r) => <span className={cn("num", r.starts.includes(w) ? "font-semibold" : "text-muted")}>{pts(r.weeks[String(w)])}</span>,
     })),
     { id: "ppg", header: "Season", width: 72, align: "right", descFirst: true, sort: (r) => r.season_ppg, cell: (r) => <span className="num text-muted">{pts(r.season_ppg)}</span> },
-    { id: "cost", header: "Lineup cost", title: "Projected lineup points lost if he were cut with nobody added", width: 96, align: "right", sort: (r) => r.lineup_cost, cell: (r) => r.lineup_cost === null ? <span className="text-subtle">{DASH}</span> : <GainCell value={-r.lineup_cost} /> },
+    { id: "cost", header: "Lineup cost", title: "Projected lineup points lost over these weeks if he were cut with nobody added", width: 96, align: "right", sort: (r) => r.lineup_cost, cell: (r) => r.lineup_cost === null ? <span className="text-subtle">{DASH}</span> : <GainCell value={-r.lineup_cost} /> },
+    ...(d.drop_basis === "season" ? [
+      { id: "ros", header: "Rest of season", title: "Lineup points lost the rest of the way (playoff weeks count 1.5x)", width: 104, align: "right" as const, sort: (r: WaiverRosterRow) => r.lineup_ros, cell: (r: WaiverRosterRow) => <span className="num">{pts(r.lineup_ros)}</span> },
+      { id: "trade", header: "Trade value", title: "What the trade market would give for him, in the same points scale", width: 92, align: "right" as const, sort: (r: WaiverRosterRow) => r.trade_value, cell: (r: WaiverRosterRow) => <span className="num text-muted">{pts(r.trade_value)}</span> },
+      { id: "keep", header: "Keep value", title: "The larger of rest-of-season lineup value and half his trade value. Lowest = best cut.", width: 92, align: "right" as const, sort: (r: WaiverRosterRow) => r.keep, cell: (r: WaiverRosterRow) => <span className="num font-semibold" title={r.why ?? undefined}>{pts(r.keep)}</span> },
+    ] : []),
     {
       id: "act", header: "", width: 96, align: "right",
       cell: (r) => r.platform_id === d.drop
@@ -277,13 +309,13 @@ function RosterSection({ d, onDrop }: { d: WaiversResponse; onDrop: (platformId:
     },
   ], [d, onDrop]);
   // Pre-sorted by keep score, so among equal lineup costs the weakest players come first (the sort is stable).
-  const byKeep = useMemo(() => [...d.roster].sort((a, b) => a.keep_score - b.keep_score), [d]);
+  const byKeep = useMemo(() => [...d.roster].sort((a, b) => (a.keep ?? a.keep_score) - (b.keep ?? b.keep_score)), [d]);
   return (
     <section aria-labelledby="roster-h">
-      <SectionTitle title={<span id="roster-h">Your roster</span>} hint="Who you could cut. Lineup cost is what your starters lose without him; the suggestion is the cheapest cut that isn't a valuable player on a bye or injury." />
+      <SectionTitle title={<span id="roster-h">Your roster</span>} hint={d.drop_basis === "season" ? "Who you could cut, cheapest first. Keep value weighs the rest of the season, your playoff weeks and trade value; hover it for the reason." : "Who you could cut. Lineup cost is what your starters lose without him over these weeks."} />
       <Card padded={false} className="overflow-hidden">
         <DataTable rows={byKeep} columns={cols} rowKey={(r) => r.platform_id} rowHeight={46} dense caption="Your roster"
-          defaultSort={{ id: "cost", dir: "asc" }} rowClassName={(r) => (r.platform_id === d.drop ? "bg-warn-soft/50" : undefined)} />
+          defaultSort={{ id: d.drop_basis === "season" ? "keep" : "cost", dir: "asc" }} rowClassName={(r) => (r.platform_id === d.drop ? "bg-warn-soft/50" : undefined)} />
       </Card>
     </section>
   );

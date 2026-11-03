@@ -1,0 +1,127 @@
+# Decision log
+
+Product and engineering decisions, newest first. Every decision should improve the user experience (UX),
+the developer experience (DX) and the agent experience (AX) together, without breaking anything. Each entry
+records what was decided, why, and what was traded away, so a person or an agent can pick up the reasoning
+without redoing it.
+
+Your own lineup and start/sit decisions are a different log: `journal/decisions.jsonl` (see `ffproj/journal.py`).
+
+Entry format: date, title, then **Decision**, **Why**, **Trade-offs**, **Where**.
+
+---
+
+## 2026-11-03 · One drop advisor for waivers and streaming
+
+**Decision:** Keep value = max(rest-of-season lineup cost, 0.5 x trade value). Lineup cost is the points your
+best lineup loses each remaining week without him and with nobody added, on injury-priced projections, with
+playoff weeks weighted 1.5x. Trade value is `values.market_pts` (market rank on our points scale). The lowest
+keep value is the suggested cut, ties going to fewer raw points. Waivers' "auto" drop and the streaming plan
+both use it. The background check pre-builds the season context it needs.
+**Why:** The old rule (lineup cost over the next two weeks) could suggest cutting a star who is out now but
+back for the playoffs, or a bench player the trade market values. The new inputs already existed (season
+context, injury model, market values, playoff weeks). One advisor means one answer and one reason string
+everywhere (UX). It's a pure function with tests and an endpoint (DX/AX).
+**Trade-offs:** "Nobody added" overstates what a K, D/ST or TE costs when the waiver wire has a similar
+player. That keeps your only kicker from being cut, and the reason line names the free agent who'd replace
+him. The 1.5x and 0.5 weights are judgment calls, not fitted. If the season context fails, waivers fall back
+to the two-week rule (`drop_basis: "two_weeks"`) and the page says so.
+**Where:** `ffproj/drops.py`, `api/routers/nfl.py` (`_drop_advice`, `_stream_drop`), `Waivers.tsx`,
+`StreamPlanner.tsx`.
+
+## 2026-11-03 · TE streaming, and "keep" vs "swap" streaming
+
+**Decision:** TE is streamable where the league starts exactly one TE (two-TE leagues hold theirs). TE and QB
+use a "keep" model: your starter stays, and the plan's state is which streamer (if any) sits next to him.
+Each week counts the better of the two, and each new streamer is one move (a bench drop). D/ST and K keep
+the "swap" model: one spot changes hands.
+**Why:** The user asked for TE streamers. On their league the swap model said to drop Colston Loveland for
+his bye week and re-add him later, which no manager would do. Keeping the starter matches how people stream
+TEs (bye weeks, bad matchups) and gives a plain answer: "Keep Loveland and add Okonkwo for week 10".
+**Trade-offs:** It doesn't pick which bench player to drop (the Waivers tab's drop suggestion covers that).
+An elite TE almost never gets a stream suggestion, which is correct.
+**Where:** `ffproj/streaming.py` (`KEEPERS`, `_best_path`), response fields `mode` and `starts`.
+
+## 2026-11-03 · Playoff Lens ranks targets by lineup points added, not raw points
+
+**Decision:** For each remaining playoff week, build your best lineup exactly, then re-run it with each of the
+80 best outside players added. A target's worth is the summed gain (at least 1 point), shown beside its
+trade-market value ("points per 1k"). Cells are tiered against the position's league starter level that week
+(flex not counted). Core starters (who start in at least half the weeks) who sit a round are flagged with
+their fill-in.
+**Why:** Raw playoff points over-rank players at positions you're already strong at. Lineup gain is what
+actually changes your playoff score. The trade and waiver links make it actionable (UX), and the engine is a
+pure function over existing projections (DX/AX).
+**Trade-offs:** It's a dedicated page, not the toggle on Values the spec proposed: Values is already dense,
+and a separate page keeps it independent and loads from the cached season context. Weeks without lines are
+nearly flat. That's shown honestly rather than over-shaded. A study of how much late-season matchups
+actually predict is still to do.
+**Where:** `ffproj/playoffs.py`, `GET /api/nfl/leagues/{key}/playoffs`, `/nfl/playoffs`.
+
+## 2026-11-03 · Streaming is a small dynamic program with a user-set move cost
+
+**Decision:** Over the next 4 weeks, the state is who you hold. Value is projected points (0 on a bye, and 0
+for a pickup whose game is already final). Each switch costs "free" 0, "cheap" 1.5 or "precious" 4 points.
+The candidates are your current player plus the 12 best free agents. QB is offered only in 1-QB leagues.
+**Why:** Streaming one week at a time wastes moves. The cost knob lets FAAB and waiver-priority leagues say how
+scarce moves are, without the app guessing. It's a "Streamers" tab on Waivers, where pickups already happen.
+**Trade-offs:** It plans one slot (your best player at the position). It doesn't bid FAAB (#4 will). It
+re-plans as lines post, so later weeks are softer. The season-replay check against "best each week" and
+"hold" is still to do.
+**Where:** `ffproj/streaming.py`, `GET /api/nfl/leagues/{key}/streaming`, `web/src/components/StreamPlanner.tsx`.
+
+## 2026-11-03 · Build order for the "next ten" upgrades
+
+**Decision:** Decision journal first (it feeds #5 Receipts), then #2 Start/Sit Duel and #3 What Changed, then
+#8 Playoff Lens and #9 Streaming (both done). Open: #1 Today, #4 FAAB, #5 Receipts, #6 Usage/xFP, #7 Draft, #10
+Insurance.
+**Why:** Receipts need weeks of logged decisions before they can say anything. Logging now means the data
+exists once the feature is built.
+**Where:** `ffproj/journal.py`, `ffproj/duel.py`, `ffproj/changes.py`.
+
+## 2026-11-03 · The journal is append-only JSONL on this computer
+
+**Decision:** `journal/decisions.jsonl`, one versioned event per line (`v`, `ts`, `kind`, `key`, `sig`,
+`season`, `week`, `league_key`, `team_id`, `data`), gitignored, with its path overridable by
+`FFAPP_JOURNAL_DIR` (the tests use a temp folder). An event is skipped if its `sig` matches the last one with
+the same `key`.
+**Why:** UX: personal data stays local, like `user_settings.json`. DX: no database, and a crash mid-write
+loses at most one line, which readers skip. AX: `grep`/`tail` work on it and the schema is in the module
+docstring. Dedupe keeps the file small while the background job checks every 5 to 15 minutes.
+**Trade-offs:** Not shared across devices. Reads scan the whole file (fine for a season of events).
+
+## 2026-11-03 · Lineups are journaled by the background alerts job
+
+**Decision:** Each alerts check also runs the optimizer (the same sims and seed as the Optimizer page) and
+logs `lineup` events: what's started, what's recommended, and both win chances. A new event is written when
+the lineup, the advice or the odds (rounded to the point) change.
+**Why:** The job already re-syncs lineups every 5 minutes before kickoff, so the last event before a game is
+the lineup you locked in. Nothing to click.
+**Trade-offs:** Only covers the time the app is running. Adds one optimizer run per league per check
+(about 1 to 3 s, on a background thread). A journal failure is reported in `errors` and never blocks an alert.
+
+## 2026-11-03 · Start/sit is judged by win chance, with honest toss-ups
+
+**Decision:** Every candidate is scored on one correlated simulation (common random numbers). The other
+candidates sit and their open spots refill from the bench at max projection. There are three goals: win,
+points and floor. A call is a "toss-up" when the gap is under 0.5 points of win chance or under 2 paired
+standard errors.
+**Why:** It answers the real question ("does this help me win?") and doesn't overstate tiny edges.
+**Trade-offs:** Free agents can be compared, but adding one doesn't model the drop it would need.
+**Where:** `GET /api/nfl/leagues/{key}/duel?ids=a,b`, the `/nfl/start-sit` page, and "Compare these two" on
+Optimizer moves.
+
+## 2026-11-03 · "What changed" uses an exact Shapley split of the projection's own structure
+
+**Decision:** Every rebuild of this week's projections is snapshotted (parquet, per scoring, only when the
+content hash changes). A change is split across chance to play × team volume × share × points per
+opportunity × expert factor, per channel (targets, carries, dropbacks), using Shapley values. K and D/ST
+split into model × expert factor. A factor that's undefined on one side (ruled out, no role) takes the other
+side's value.
+**Why:** The parts add up to the change exactly (on real data: within 0.005 pts), so the explanation can't
+drift from the number. It is tested in `tests/test_changes.py`. Triggers come from the snapshots themselves
+(own ruling, same-position teammate first, line moves, expert consensus).
+**Trade-offs:** "Efficiency" mixes per-play skill with the Vegas scaling on yards and TDs, because the
+snapshot does not store the environment multiplier separately. History starts when the app first runs.
+**Where:** snapshotting is in `api/state.projections`. Also `GET /api/nfl/changes`,
+`GET /api/nfl/players/{id}/history`, the `/nfl/changes` page, and the player-page history strip.

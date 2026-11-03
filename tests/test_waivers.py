@@ -49,3 +49,15 @@ def test_open_spot_means_no_drop_and_drop_can_be_overridden():
     res = W.evaluate(lg, me, {1: proj}, NO_HISTORY, 2026, drop="wr1")  # cutting a starter costs lineup points
     assert res["drop"] == "wr1" and res["drop_cost"][1] == -5.0
     assert {p["player_id"]: p["gain"] for p in res["players"]}["fa_wr"] == 2.0  # replaces wr1 directly
+
+
+def test_auto_drop_follows_the_drop_advisor_and_carries_its_reasons():
+    lg, me, proj = _setup(roster_size=4)
+    advice = [{"platform_id": "wr2", "droppable": True, "keep": 1.0, "lineup_ros": 1.0, "lineup_playoffs": 0.0,
+               "trade_value": 0.0, "replacement": None, "why": "test reason."},
+              {"platform_id": "rb2", "droppable": True, "keep": 2.0, "lineup_ros": 2.0, "lineup_playoffs": 0.0,
+               "trade_value": 0.0, "replacement": None, "why": "other."}]
+    res = W.evaluate(lg, me, {1: proj}, NO_HISTORY, 2026, advice=advice)
+    assert res["drop"] == "wr2" and res["drop_basis"] == "season"
+    assert next(r for r in res["roster"] if r["platform_id"] == "wr2")["why"] == "test reason."
+    assert W.evaluate(lg, me, {1: proj}, NO_HISTORY, 2026)["drop_basis"] == "two_weeks"

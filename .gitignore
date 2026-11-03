@@ -1,5 +1,7 @@
 # Secrets: league ids, Sleeper username, ESPN cookies (espn_s2 / SWID). Never commit.
 user_settings.json
+# Your decisions and projection history (ffproj/journal.py): local, personal, not rebuildable.
+journal/
 
 # Python
 .venv/

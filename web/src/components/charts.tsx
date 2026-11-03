@@ -149,3 +149,40 @@ export function CalibrationChart({ series, height = 340 }: { series: Record<stri
     </div>
   );
 }
+
+/** Colours for up to four compared players (start/sit duel), in candidate order. */
+export const SERIES_COLORS = ["var(--side-a)", "var(--side-b)", "var(--good)", "var(--warn)"];
+
+/** Overlaid point distributions for 2-4 players sharing one set of bin edges (counts per series). */
+export function MultiDistributionChart({ edges, series, height = 200 }: {
+  edges: number[]; series: { id: string; label: string; counts: number[]; color: string }[]; height?: number;
+}) {
+  const totals = series.map((s) => s.counts.reduce((a, v) => a + v, 0) || 1);
+  const data = edges.slice(0, -1).map((e, i) => {
+    const row: Record<string, number> = { x: (e + edges[i + 1]) / 2 };
+    series.forEach((s, k) => { row[s.id] = (s.counts[i] / totals[k]) * 100; });
+    return row;
+  });
+  return (
+    <div style={{ height }} className="w-full" role="img" aria-label={`Distribution of simulated points: ${series.map((s) => s.label).join(", ")}`}>
+      <ResponsiveContainer width="100%" height="100%">
+        <AreaChart data={data} margin={{ top: 8, right: 8, bottom: 0, left: -18 }}>
+          <CartesianGrid stroke="var(--chart-grid)" vertical={false} />
+          <XAxis dataKey="x" type="number" domain={["dataMin", "dataMax"]} tickFormatter={(v: number) => String(Math.round(v))} {...AXIS} tickLine={false} />
+          <YAxis tickFormatter={(v: number) => `${v.toFixed(0)}%`} {...AXIS} tickLine={false} axisLine={false} width={44} />
+          <Tooltip
+            cursor={{ stroke: "var(--line-strong)" }}
+            content={({ active, payload }) => {
+              if (!active || !payload?.length) return null;
+              const d = payload[0].payload as Record<string, number>;
+              return <TooltipBox title={`~${Math.round(d.x)} pts`} rows={series.map((s) => ({ label: s.label, value: `${d[s.id].toFixed(1)}%`, color: s.color }))} />;
+            }}
+          />
+          {series.map((s) => (
+            <Area key={s.id} type="monotone" dataKey={s.id} stroke={s.color} strokeWidth={2} fill={s.color} fillOpacity={0.12} isAnimationActive={false} />
+          ))}
+        </AreaChart>
+      </ResponsiveContainer>
+    </div>
+  );
+}

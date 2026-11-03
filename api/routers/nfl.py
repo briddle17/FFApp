@@ -2,13 +2,15 @@
 from __future__ import annotations
 
 import json
+from datetime import datetime, timedelta, timezone
 
 import numpy as np
 import pandas as pd
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
-from ffproj import (injuries, market, optimizer, ros, season as season_mod, settings, team_needs, trade_finder, trades,
+from ffproj import (changes as changes_mod, drops, duel as duel_mod, injuries, journal, market, optimizer, playoffs, ros,
+                    season as season_mod, settings, streaming as streaming_mod, team_needs, trade_finder, trades,
                     values as values_mod)
 from ffproj.simcore import Scorer
 from ffproj.config import ARTIFACT_DIR, ROOT
@@ -137,6 +139,66 @@ def player(player_id: str, season: int | None = None, week: int | None = None, s
             "game_log": state.records(log, log_cols) if len(log) else []}
 
 
+@router.get("/players/{player_id}/history")
+def player_history(player_id: str, season: int | None = None, week: int | None = None, scoring: str | None = None,
+                   league: str | None = None):
+    """The player's projection this week each time it moved (ffproj.changes snapshots)."""
+    season, week = _when(season, week)
+    lg = _league(league, season, week) if league else None
+    sc = state.scoring_from(scoring, lg)
+    state.projections(season, week, sc)  # make sure the latest numbers are snapshotted
+    return {"season": season, "week": week, "points": changes_mod.history(season, week, sc, player_id)}
+
+
+@router.get("/changes")
+def what_changed(season: int | None = None, week: int | None = None, scoring: str | None = None,
+                 league: str | None = None, since: datetime | None = None, min_change: float = changes_mod.MIN_CHANGE):
+    """Why projections moved (ffproj.changes): the latest snapshot against the last one taken at or before
+    `since` (default: 24 hours ago; the first snapshot of the week if none is that old). With `league`, only
+    your roster, your opponent's and free agents worth a look, each tagged with `group`."""
+    season, week = _when(season, week)
+    lg = _league(league, season, week) if league else None
+    sc = state.scoring_from(scoring, lg)
+    proj = state.projections(season, week, sc)
+    snaps = changes_mod.snapshots(season, week, sc)
+    since = since or datetime.now(timezone.utc) - timedelta(hours=24)
+    since = since if since.tzinfo else since.replace(tzinfo=timezone.utc)
+    out = {"season": season, "week": week, "scoring": sc.name, "n_snapshots": len(snaps),
+           "tracking_since": snaps[0][0].isoformat() if snaps else None, "from": None,
+           "to": snaps[-1][0].isoformat() if snaps else None, "min_change": min_change, "hidden": 0, "changes": []}
+    if len(snaps) < 2:
+        return out
+    older = [x for x in snaps if x[0] <= since]
+    base = older[-1] if older else snaps[0]
+    out["from"] = base[0].isoformat()
+    if base[1] == snaps[-1][1]:
+        return out
+    rows, hidden = changes_mod.explain(pd.read_parquet(base[1]), pd.read_parquet(snaps[-1][1]), sc, min_change)
+    if lg is not None:
+        group = _change_groups(lg, proj)
+        rows = [r | {"group": group[r["player_id"]]} for r in rows if r["player_id"] in group]
+    headshots = dict(zip(proj.player_id, proj.get("headshot", pd.Series(dtype=object))))
+    out.update(hidden=hidden, changes=state.clean([r | {"headshot": headshots.get(r["player_id"])} for r in rows]))
+    return out
+
+
+FA_WATCH = 40  # free agents in the "what changed" feed: the top this many by projection
+
+
+def _change_groups(lg, proj: pd.DataFrame) -> dict[str, str]:
+    """player_id -> "mine" | "opponent" | "free_agent" for the players worth showing in a league's feed."""
+    me = optimizer.find_my_team(lg, settings.load().get("sleeper_username"))
+    opp = optimizer.opponent_of(lg, me) if me else None
+    rostered = {s.player_id for t in lg.teams.values() for s in t.roster}
+    fa = proj[~proj.player_id.isin(rostered)].sort_values("proj", ascending=False).head(FA_WATCH).player_id
+    out = {p: "free_agent" for p in fa}
+    if opp:
+        out |= {s.player_id: "opponent" for s in lg.teams[opp].roster}
+    if me:
+        out |= {s.player_id: "mine" for s in lg.teams[me].roster}
+    return out
+
+
 # ---------------------------------------------------------------------------- leagues
 
 @router.get("/leagues/lookup")
@@ -223,6 +285,49 @@ def optimize(key: str, team_id: str | None = None, season: int | None = None, we
             **_opt_view(res, objective), "roster": state.records(res["pool"], pool_cols)}
 
 
+@router.get("/leagues/{key}/duel")
+def start_sit(key: str, ids: str, team_id: str | None = None, slot: int | None = None, season: int | None = None,
+              week: int | None = None):
+    """Start/sit duel (ffproj.duel): which of 2-4 players (comma-separated player ids, roster or free agents)
+    to start in one lineup slot, judged by win chance in this week's matchup. `slot` is an index into the
+    starting slots; by default the slot a candidate already holds. Journaled as kind "duel" for receipts."""
+    season, week = _when(season, week)
+    lg = _league(key, season, week)
+    vm = _vm()
+    team_id = team_id or optimizer.find_my_team(lg, settings.load().get("sleeper_username")) or next(iter(lg.teams))
+    if team_id not in lg.teams:
+        raise HTTPException(404, "unknown team")
+    want = [i for i in ids.split(",") if i]
+
+    def build():
+        proj = state.projections(season, week, lg.scoring)
+        opp_id = optimizer.opponent_of(lg, team_id)
+        try:
+            res = duel_mod.duel(lg, lg.teams[team_id], proj, vm, want, lg.teams[opp_id] if opp_id else None, slot)
+        except ValueError as err:
+            raise HTTPException(400, str(err))
+        res = state.clean(res) | {"key": key, "season": season, "week": week, "team_id": team_id,
+                                  "team": lg.teams[team_id].name}
+        if team_id == optimizer.find_my_team(lg, settings.load().get("sleeper_username")):
+            picks = {g: v["player_id"] for g, v in res["verdict"].items()}
+            journal.log("duel", f"duel:{key}:{team_id}:{season}:{week}:{','.join(sorted(want))}",
+                        {"slot": res["slot"]["name"], "goal": res["goal"], "picks": picks,
+                         "candidates": [{k: c[k] for k in ("player_id", "name", "position", "proj", "win")}
+                                        for c in res["candidates"]]},
+                        season=season, week=week, league_key=key, team_id=team_id,
+                        sig=journal.signature([picks, [round(c["win"] or 0, 2) for c in res["candidates"]]]))
+        return res
+    return state.cached(("duel", key, team_id, season, week, ",".join(want), slot), 300, build)
+
+
+@router.get("/decisions")
+def decisions(season: int | None = None, week: int | None = None, league: str | None = None,
+              kind: str | None = None):
+    """The decision journal (ffproj.journal), oldest first: lineups you set vs the optimizer's, start/sit duels.
+    Filters are optional; with none you get everything."""
+    return {"path": str(journal.decisions_path()), "events": journal.events(kind, season, week, league)}
+
+
 # ---------------------------------------------------------------------------- waiver wire
 
 def _lined_weeks(season: int, week: int) -> list[int]:
@@ -250,8 +355,10 @@ def waivers(key: str, team_id: str | None = None, season: int | None = None, wee
         if lg.platform == "sleeper":
             wi = _safe(lambda: sleeper.waiver_info(lg.league_id, week, ids), None)
         players, _, _ = state.history()
+        # Rest-of-season drop advice needs the season context; without it the two-week rule still works.
+        advice = _safe(lambda: _drop_advice(key, team_id, season, week), None)
         res = evaluate(lg, lg.teams[team_id], projs, players, season, drop=drop, trending=trending,
-                       on_waivers=(wi or {}).get("on_waivers"))
+                       on_waivers=(wi or {}).get("on_waivers"), advice=advice)
         mine = (wi or {}).get("teams", {}).get(team_id, {})
         return {"key": key, "name": lg.name, "platform": lg.platform, "season": season, "week": week,
                 "team_id": team_id, "team": lg.teams[team_id].name,
@@ -517,6 +624,127 @@ def needs(key: str, season: int | None = None, week: int | None = None):
                         "my_team_id": optimizer.find_my_team(lg, settings.load().get("sleeper_username")),
                         "superflex": any(s in ("SUPERFLEX", "OP") for s in lg.lineup_slots),
                         "teams": [{"team_id": t, "name": lg.teams[t].name, **d} for t, d in prof.items()]})
+
+
+def _lined(season: int, weeks: list[int]) -> dict[int, set[str]]:
+    """Week -> teams whose game already has a Vegas total. Other weeks use the model's no-line defaults."""
+    g = load_games()
+    g = g[(g.season == season) & g.week.isin(weeks) & g.total_line.notna()]
+    out = {w: set() for w in weeks}
+    for r in g.itertuples():
+        out[int(r.week)] |= {r.home_team, r.away_team}
+    return out
+
+
+def _my_team(lg, team_id: str | None) -> str:
+    team_id = team_id or optimizer.find_my_team(lg, settings.load().get("sleeper_username")) or next(iter(lg.teams))
+    if team_id not in lg.teams:
+        raise HTTPException(404, "unknown team")
+    return team_id
+
+
+def _drop_advice(key: str, team_id: str, season: int, week: int) -> list[dict]:
+    """ffproj.drops.advise for a team: cheapest cut first (rest of season, playoffs weighted, trade value)."""
+    c = _season_ctx(key, season, week)
+
+    def build():
+        po = [w for r in c["info"].playoff_rounds for w in r]
+        return drops.advise(c["lg"], c["lg"].teams[team_id], injuries.expected_projs(c["projs"], c["avail"]), po,
+                            c["values"])
+    return state.cached(("drops", key, team_id, season, week), 600, build)
+
+
+@router.get("/leagues/{key}/drops")
+def drop_advice(key: str, team_id: str | None = None, season: int | None = None, week: int | None = None):
+    """Who to cut (ffproj.drops): every rostered player, cheapest first, with his keep value and why."""
+    season, week = _when(season, week)
+    lg = _league(key, season, week)
+    team_id = _my_team(lg, team_id)
+    return state.clean({"key": key, "season": season, "week": week, "team_id": team_id,
+                        "playoff_weight": drops.PLAYOFF_W, "trade_weight": drops.TRADE_W,
+                        "players": _drop_advice(key, team_id, season, week)})
+
+
+@router.get("/leagues/{key}/playoffs")
+def playoff_lens(key: str, team_id: str | None = None, season: int | None = None, week: int | None = None):
+    """Playoff lens (ffproj.playoffs): your roster week by week through the league's remaining playoff weeks,
+    problem spots (core starters on bye or out), and targets ranked by points added to those lineups."""
+    season, week = _when(season, week)
+    c = _season_ctx(key, season, week)
+    lg = c["lg"]
+    team_id = _my_team(lg, team_id)
+
+    def build():
+        rounds = [r for r in ([w for w in r if w >= week] for r in c["info"].playoff_rounds) if r]
+        weeks = [w for r in rounds for w in r]
+        res = playoffs.lens(lg, team_id, injuries.expected_projs(c["projs"], c["avail"]), rounds,
+                            _lined(season, weeks), c["values"])
+        return state.clean(res | {"key": key, "season": season, "week": week, "team_id": team_id,
+                                  "team": lg.teams[team_id].name, "teams": _team_list(lg),
+                                  "my_team_id": optimizer.find_my_team(lg, settings.load().get("sleeper_username")),
+                                  "reg_season_end": c["info"].reg_season_end})
+    return state.cached(("playoffs", key, team_id, season, week), 600, build)
+
+
+@router.get("/leagues/{key}/streaming")
+def stream_plan(key: str, position: str | None = None, cost: str = "cheap", team_id: str | None = None,
+                season: int | None = None, week: int | None = None):
+    """Streaming plan (ffproj.streaming) for D/ST, K, TE (1-TE leagues) or QB (1-QB leagues) over the next weeks: who to add and
+    how long to hold, net of `cost` per move ("free" | "cheap" | "precious"). Journaled as kind "stream"."""
+    season, week = _when(season, week)
+    c = _season_ctx(key, season, week)
+    lg = c["lg"]
+    team_id = _my_team(lg, team_id)
+    positions = streaming_mod.positions_for(lg)
+    position = position or (positions[0] if positions else None)
+    if position not in positions:
+        raise HTTPException(400, f"this league streams {', '.join(positions) or 'nothing'}")
+    if cost not in streaming_mod.COSTS:
+        raise HTTPException(400, f"cost must be one of {', '.join(streaming_mod.COSTS)}")
+
+    def build():
+        weeks = [w for w in sorted(c["projs"]) if w >= week][:streaming_mod.HORIZON]
+        wi = None
+        if lg.platform == "sleeper":
+            ids = id_map("sleeper_id", state.pool(season, week))
+            wi = _safe(lambda: sleeper.waiver_info(lg.league_id, week, ids), None)
+        res = streaming_mod.plan(lg, team_id, injuries.expected_projs(c["projs"], c["avail"]), position, weeks,
+                                 _lined(season, weeks), streaming_mod.COSTS[cost], (wi or {}).get("on_waivers"))
+        res = state.clean(res) | {"key": key, "season": season, "week": week, "team_id": team_id,
+                                  "team": lg.teams[team_id].name, "positions": positions, "cost": cost,
+                                  "costs": streaming_mod.COSTS}
+        res["drop"] = state.clean(_stream_drop(key, lg, team_id, res, season, week))
+        if team_id == optimizer.find_my_team(lg, settings.load().get("sleeper_username")):
+            steps = [[x["player_id"], x["from_week"], x["to_week"]] for x in res["plan"]]
+            journal.log("stream", f"stream:{key}:{team_id}:{season}:{week}:{position}",
+                        {"position": position, "cost": cost, "summary": res["summary"], "plan": steps,
+                         "gain": res["gain"], "current": res["current"]},
+                        season=season, week=week, league_key=key, team_id=team_id,
+                        sig=journal.signature([position, cost, steps]))
+        return res
+    return state.cached(("streaming", key, team_id, season, week, position, cost), 600, build)
+
+
+def _stream_drop(key: str, lg, team_id: str, plan: dict, season: int, week: int) -> dict | None:
+    """Who makes room for the plan's first pickup. Swapping a D/ST or K drops the one you have; adding a TE or
+    QB streamer (or a first D/ST/K) drops the drop advisor's pick, never your starter at the position."""
+    first = next((s for s in plan["plan"] if s["add"]), None)
+    if first is None:
+        return None
+    team = lg.teams[team_id]
+    plat = {s.player_id: s for s in team.roster}
+    if plan["mode"] == "swap" and plan["current"] in plat:
+        s = plat[plan["current"]]
+        return {"platform_id": s.platform_id, "name": s.name, "position": s.position,
+                "why": f"{first['name']} takes {s.name}'s spot.", "open_spot": False}
+    spots = drops.open_spots(lg, team, state.projections(season, week, lg.scoring))
+    if spots is not None and spots > 0:
+        return {"platform_id": None, "name": None, "position": None, "why": "You have an open roster spot.",
+                "open_spot": True}
+    keep = {plat[plan["current"]].platform_id} if plan["current"] in plat else set()
+    pick = drops.suggestion(_safe(lambda: _drop_advice(key, team_id, season, week), []), keep)
+    return None if pick is None else {"platform_id": pick["platform_id"], "name": pick["name"],
+                                      "position": pick["position"], "why": pick["why"], "open_spot": False}
 
 
 @router.get("/alerts")

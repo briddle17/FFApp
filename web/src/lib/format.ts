@@ -32,6 +32,14 @@ export function initials(name: string): string {
   return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
 }
 
+/** A moment as "Sun 9:41 AM", or just "9:41 AM" if it is today. */
+export function when(iso: string | null | undefined): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  const today = d.toDateString() === new Date().toDateString();
+  return d.toLocaleString(undefined, today ? { hour: "numeric", minute: "2-digit" } : { weekday: "short", hour: "numeric", minute: "2-digit" });
+}
+
 export const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 /** Statuses where the player is not expected to produce (hidden by default in tables). */

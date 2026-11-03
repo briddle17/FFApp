@@ -10,6 +10,59 @@ the single source (read by `ffproj.__version__`, the API, and the web build).
 Within 0.x, bump the minor version for a new feature area and the patch version for fixes.
 To release: edit `VERSION` (and `web/package.json`), add a section here, commit, then `git tag v<version>`.
 
+## 0.4.0-alpha.4 (2026-11-03)
+
+* **Drop advisor** (`ffproj/drops.py`, `GET /api/nfl/leagues/{key}/drops`). Every rostered player gets a keep
+  value: the larger of the lineup points your team loses without him over the rest of the season (playoff
+  weeks count 1.5x; injury-priced, so byes, returns from injury and depth all count) and half his trade-market
+  value. The cheapest cut is suggested with a plain reason ("He never makes your best lineup the rest of the
+  way and he has little trade value. A free agent (Courtland Sutton) projects as well").
+* **Waiver Wire** uses it for the suggested drop (it was "cheapest lineup cost over the next two weeks", which
+  could cut an injured star due back for the playoffs or a player with trade value). It shows a "Suggested
+  drop" card with the reason and new roster columns (rest of season, trade value, keep value). If the season
+  view can't load, it falls back to the two-week rule and says so.
+* **Streamers** name the drop for each plan: the D/ST or K being swapped out, or, for a TE/QB streamer, the
+  advisor's pick (never your starter at that position), or "no drop needed" when a roster spot is open.
+* The background lineup check keeps each league's season context warm, so waivers, values, the analyzer and
+  the playoff lens open fast.
+
+## 0.4.0-alpha.3 (2026-11-03)
+
+* **TE streaming** in leagues that start exactly one TE. TE and QB streaming keep your starter and add a
+  streamer only for weeks he outscores him: "Keep Colston Loveland and add Chig Okonkwo for week 10
+  (Loveland's bye)". Before, the planner treated every position like D/ST and would drop your starter for a
+  bye week. The grid rings whoever plays each week under the plan.
+
+## 0.4.0-alpha.2 (2026-11-03)
+
+* **Playoff Lens** (League > Playoff Lens). Your roster week by week through your league's remaining playoff
+  rounds, shaded against each position's league starter level. It flags problem spots (a core starter on bye
+  or out in a round, with the fill-in he leaves you) and your weakest playoff spot, and ranks players on other
+  rosters and free agents by the points they add to your best playoff-week lineups. Each target has a
+  "points per 1k market value" figure and links straight to the trade builder or waivers. Weeks without a
+  Vegas line are drawn lighter and say so.
+* **Streaming planner** (Waiver Wire > Streamers). For D/ST and K (and QB in 1-QB leagues) over the next 4
+  weeks, it finds the best sequence of holds net of a cost per move ("free / cheap / precious"), e.g. "Add HOU
+  D/ST for weeks 9–12" (+10.6 pts vs keeping CHI through its week 10 bye). It has a week-by-week grid with
+  the plan ringed, the opponent's implied points on D/ST cells, and waiver status. Plans are journaled
+  (kind `stream`).
+
+## 0.4.0-alpha.1 (2026-11-03)
+
+* **Decision journal.** `journal/decisions.jsonl` (local, gitignored) records what you started vs what the
+  optimizer recommended, with win chances, each time either changes. The background lineup check writes it
+  (every 5 minutes before kickoff), so the last entry before a game is the lineup you locked in. Start/sit
+  verdicts are logged too. Read it at `GET /api/nfl/decisions`. This is the raw material for weekly receipts.
+* **Start/Sit.** Pick 2 to 4 players (roster or free agents) for one lineup spot. The verdict is whoever most
+  raises your chance to win this matchup, and it explains why: underdogs need ceiling, favourites want floor,
+  and stacks matter. Max points and safe floor are alternate goals. Head-to-head odds and distributions come
+  from one shared simulation. Close calls are labelled toss-ups. "Compare these two" on every Optimizer move.
+* **What Changed.** This week's projections are snapshotted on every rebuild. A new page shows each move for
+  your matchup and the top free agents, split exactly into chance to play, team volume, role, efficiency and
+  expert consensus, with the trigger (a ruling for the player or a teammate, a line move). Player pages show
+  the week's projection history.
+* `docs/DECISIONS.md`: the log of product and engineering decisions.
+
 ## 0.3.1-alpha.2 (2026-11-01)
 
 * **Players neither id crosswalk knows yet** (newly signed kickers, call-ups) are matched to the projection

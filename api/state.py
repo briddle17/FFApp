@@ -10,7 +10,7 @@ from typing import Any, Callable
 import numpy as np
 import pandas as pd
 
-from ffproj import injuries, market, ros
+from ffproj import changes, injuries, market, ros
 from ffproj.config import ARTIFACT_DIR, ROOT
 from ffproj.data import load_games, load_history, load_player_ids, load_player_weeks
 from ffproj.live import load_variance, player_pool, project_week
@@ -109,7 +109,8 @@ def availability(season: int, week: int):
 
 def projections(season: int, week: int, scoring: Scoring, blend: bool = True) -> pd.DataFrame:
     """Weekly projections. `proj` is the expert blend (ros.blend_week) when this week's expert ranks are
-    available; our model's own number is always in `model_proj`. A future week sits injured players until
+    available; our model's own number is always in `model_proj`. This week's results are also snapshotted to
+    the journal whenever they change (ffproj.changes). A future week sits injured players until
     their most likely return week (injuries.Availability.out_through); this week takes game-day rulings from
     the live injury feeds (Availability.live_status)."""
     players, teams, _ = history()
@@ -126,7 +127,16 @@ def projections(season: int, week: int, scoring: Scoring, blend: bool = True) ->
                                       live=live))
     if not blend:
         return raw
-    return cached(("proj_blend", season, week, key, tt), 900, lambda: ros.blend_week(raw, weekly_ecr(season, week)))
+
+    def blended():
+        out = ros.blend_week(raw, weekly_ecr(season, week))
+        if week == now:  # this week's history, for "what changed" (ffproj.changes)
+            try:
+                changes.snapshot(season, week, scoring, out)
+            except Exception:
+                pass  # a full disk or locked file must not cost the user their projections
+        return out
+    return cached(("proj_blend", season, week, key, tt), 900, blended)
 
 
 def scoring_from(name: str | None, league=None) -> Scoring:

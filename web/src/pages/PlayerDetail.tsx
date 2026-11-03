@@ -1,10 +1,10 @@
 import { useMemo, type ReactNode } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { ArrowLeft, Calculator, Gauge, Layers, Percent, Swords, Target, Trophy } from "lucide-react";
+import { ArrowLeft, Calculator, Gauge, History, Layers, Percent, Swords, Target, Trophy } from "lucide-react";
 import { useApp } from "@/app/context";
-import { usePlayer } from "@/app/hooks";
+import { usePlayer, usePlayerHistory } from "@/app/hooks";
 import type { Breakdown, GameLogRow, PlayerRow } from "@/lib/types";
-import { DASH, dec2, int, pct, pts, range } from "@/lib/format";
+import { DASH, dec2, int, pct, pts, range, signed, when } from "@/lib/format";
 import { useTitle } from "@/lib/useTitle";
 import { Badge, Card, SectionTitle, Skeleton } from "@/components/ui/Card";
 import { DataTable, type Column } from "@/components/ui/DataTable";
@@ -179,6 +179,36 @@ function gameLogColumns(log: GameLogRow[]): Column<GameLogRow>[] {
   return cols;
 }
 
+/** This week's projection each time it moved, newest first, linking to the explained feed. */
+function ProjectionHistory({ id }: { id: string }) {
+  const { sportHref } = useApp();
+  const h = usePlayerHistory(id);
+  const points = h.data?.points ?? [];
+  if (points.length < 2) return null;
+  const recent = points.map((x, i) => ({ ...x, delta: i ? x.proj - points[i - 1].proj : null })).reverse().slice(0, 6);
+  return (
+    <Card className="mb-4">
+      <SectionTitle
+        title={<span className="inline-flex items-center gap-2"><History className="size-4 text-muted" aria-hidden />This week's projection</span>}
+        hint="Each time it moved"
+        actions={<Link to={sportHref("changes", { lg: "all", since: "week" })} className="text-[13px] font-medium text-accent hover:underline">Why it moved</Link>}
+      />
+      <ol className="flex flex-wrap gap-2">
+        {recent.map((x) => (
+          <li key={x.ts} className="rounded-lg border border-line bg-surface-2 px-3 py-2 text-[12px]">
+            <div className="text-muted">{when(x.ts)}</div>
+            <div className="num text-[15px] font-bold">
+              {pts(x.proj)}
+              {x.delta !== null && <span className={x.delta > 0 ? "ml-1.5 text-[12px] text-good" : "ml-1.5 text-[12px] text-bad"}>{signed(x.delta)}</span>}
+            </div>
+            {x.injury && <div className="text-warn">{x.injury}</div>}
+          </li>
+        ))}
+      </ol>
+    </Card>
+  );
+}
+
 export default function PlayerDetail() {
   const { id } = useParams();
   const { sportHref, scoringLabel, week, season, sport } = useApp();
@@ -269,6 +299,8 @@ export default function PlayerDetail() {
         <StatTile label="Ceiling (P90)" value={pts(p.p90)} sub="10% chance above" />
         <StatTile label="Chance to play" value={pct(p.p_play ?? (p.position === "DST" ? 1 : null))} sub={p.injury ? p.injury : "healthy"} tone={p.p_play !== null && p.p_play < 0.8 ? "bad" : undefined} />
       </div>
+
+      {id && <ProjectionHistory id={id} />}
 
       <div className="mb-4 grid gap-4 lg:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)]">
         <Card>

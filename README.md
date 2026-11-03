@@ -47,6 +47,17 @@ run the same code.
   residuals and applied with a Gaussian copula in a Monte Carlo of 20,000 simulations.
 - Games already final are locked at their actual score.
 
+## Your decisions and projection history
+
+FFApp keeps a local journal in `journal/` (gitignored; move it with `FFAPP_JOURNAL_DIR`):
+
+- `decisions.jsonl`: your lineup vs the optimizer's at each change (logged by the background lineup check
+  while the app runs), plus start/sit verdicts. Schema: `ffproj/journal.py`. API: `GET /api/nfl/decisions`.
+- `projections/`: this week's projections, snapshotted whenever they change. They power the What Changed
+  page (`ffproj/changes.py`).
+
+Product and engineering decisions are recorded in `docs/DECISIONS.md`.
+
 ## Backtest design (anti-overfitting)
 
 - Tune on 2019–2022 and judge once on 2023–2026. Fitted pieces (regressions, priors, variance model) only

@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { AlertTriangle, CheckCircle2, Link2, Lock, Wand2 } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Link2, Lock, Scale, Wand2 } from "lucide-react";
 import { useApp } from "@/app/context";
 import { useLeague, useLeagueChoice, useOptimizer } from "@/app/hooks";
 import type { OptRosterRow } from "@/lib/types";
@@ -18,7 +18,7 @@ import { StatTile } from "@/components/stats";
 
 export default function Optimizer() {
   useTitle("Lineup Optimizer");
-  const { leagues, season, week } = useApp();
+  const { leagues, season, week, sportHref } = useApp();
   const [params, setParams] = useSearchParams();
   const league = useLeagueChoice(params.get("lg"));
   const lg = useLeague(league?.key);
@@ -127,7 +127,15 @@ export default function Optimizer() {
             ) : (
               <div className="grid gap-3 xl:grid-cols-2">
                 {d.moves.map((m, i) => (
-                  <MoveCard key={i} incoming={m.in && { id: m.in.player_id, ...m.in }} outgoing={m.out && { id: m.out.player_id, ...m.out }} />
+                  <MoveCard
+                    key={i} incoming={m.in && { id: m.in.player_id, ...m.in }} outgoing={m.out && { id: m.out.player_id, ...m.out }}
+                    action={m.in && m.out && league ? (
+                      <Link to={sportHref("start-sit", { lg: league.key, team: d.team_id, ids: `${m.in.player_id},${m.out.player_id}` })}
+                        className="inline-flex items-center gap-1.5 text-[13px] font-medium text-accent hover:underline">
+                        <Scale className="size-3.5" aria-hidden />Compare these two
+                      </Link>
+                    ) : undefined}
+                  />
                 ))}
               </div>
             )}

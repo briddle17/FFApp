@@ -415,6 +415,14 @@ export interface WaiverRosterRow {
   season_ppg: number | null;
   weeks: Record<string, number>;
   starts: number[];
+  /** Drop advisor (ffproj/drops.py), null when the season context was unavailable. */
+  keep: number | null;
+  lineup_ros: number | null;
+  lineup_playoffs: number | null;
+  trade_value: number | null;
+  /** A free agent who projects at least as well, if any. */
+  replacement: string | null;
+  why: string | null;
 }
 
 export interface WaiversResponse {
@@ -435,6 +443,8 @@ export interface WaiversResponse {
   open_spots: number | null;
   /** platform id of the player dropped in every evaluation (null = no drop). */
   drop: string | null;
+  /** "season": the auto drop is the drop advisor's pick; "two_weeks": the fallback (lineup cost now). */
+  drop_basis: "season" | "two_weeks";
   drop_cost: Record<string, number>;
   players: WaiverPlayer[];
   roster: WaiverRosterRow[];
@@ -919,4 +929,233 @@ export interface AlertsResponse {
   next_kickoff: string | null;
   interval: number;
   polling: boolean;
+}
+
+// ---------------------------------------------------------------------------- start/sit duel (ffproj/duel.py)
+
+export type DuelGoal = "win" | "points" | "floor";
+
+export interface DuelCandidate {
+  player_id: string;
+  name: string;
+  position: string;
+  team: string | null;
+  opp: string | null;
+  injury: string;
+  proj: number;
+  p10: number;
+  p90: number;
+  on_roster: boolean;
+  starting: boolean;
+  /** Chance to win the matchup with this player in the slot (null without an opponent). */
+  win: number | null;
+  team_proj: number;
+  team_p10: number;
+  team_p90: number;
+  /** Bench players who fill the other spots the sitting candidates leave open. */
+  fills: string[];
+}
+
+export interface DuelVerdict {
+  player_id: string;
+  runner_up: string;
+  gap: number;
+  se: number | null;
+  toss_up: boolean;
+  reason: string;
+}
+
+export interface DuelResponse {
+  key: string;
+  season: number;
+  week: number;
+  team_id: string;
+  team: string;
+  slot: { index: number; name: string };
+  slots: { index: number; name: string }[];
+  opponent: string | null;
+  goal: DuelGoal;
+  candidates: DuelCandidate[];
+  verdict: Partial<Record<DuelGoal, DuelVerdict>>;
+  /** h2h[a][b] = share of simulated weeks a outscores b. */
+  h2h: Record<string, Record<string, number>>;
+  hist: { edges: number[]; counts: Record<string, number[]> };
+  n_sims: number;
+}
+
+// ---------------------------------------------------------------------------- what changed (ffproj/changes.py)
+
+export interface ChangePart {
+  key: string;
+  label: string;
+  points: number;
+  from: number | null;
+  to: number | null;
+  unit: "pct" | "num" | "pts" | "factor" | null;
+}
+
+export interface PlayerChange {
+  player_id: string;
+  name: string;
+  position: string;
+  team: string | null;
+  opp: string | null;
+  injury: string;
+  injury_from: string;
+  proj_from: number;
+  proj_to: number;
+  delta: number;
+  /** Shapley split of `delta`, largest first; sums to `delta`. */
+  parts: ChangePart[];
+  triggers: string[];
+  headshot?: string | null;
+  group?: "mine" | "opponent" | "free_agent";
+}
+
+export interface ChangesResponse {
+  season: number;
+  week: number;
+  scoring: string;
+  n_snapshots: number;
+  tracking_since: string | null;
+  from: string | null;
+  to: string | null;
+  min_change: number;
+  hidden: number;
+  changes: PlayerChange[];
+}
+
+export interface PlayerHistoryResponse {
+  season: number;
+  week: number;
+  points: { ts: string; proj: number; injury: string }[];
+}
+
+// ---------------------------------------------------------------------------- playoff lens (ffproj/playoffs.py)
+
+/** 1 = well above the position's starter level that week ... 5 = well below (or a bye). */
+export type Tier = 1 | 2 | 3 | 4 | 5;
+
+export interface LensCell {
+  proj: number;
+  opp: string | null;
+  bye: boolean;
+  injury: string;
+  /** In your best lineup that week. */
+  start: boolean;
+  /** The game has a Vegas line (otherwise the projection uses average game environments). */
+  lined: boolean;
+  tier: Tier;
+}
+
+export interface LensPlayer {
+  player_id: string;
+  name: string;
+  position: string;
+  team: string | null;
+  slot: string;
+  weeks: Record<string, LensCell>;
+  total: number;
+  starts: number;
+}
+
+export interface LensTarget {
+  player_id: string;
+  name: string;
+  position: string;
+  team: string | null;
+  playoff_pts: number;
+  /** Points your best playoff-week lineups gain with him, summed. */
+  gain: number;
+  gain_by_week: Record<string, number>;
+  owner_id: string | null;
+  owner: string | null;
+  platform_id: string | null;
+  market: number | null;
+  value: number | null;
+  /** Points added per 1,000 of trade-market value; null for free agents or no market. */
+  per_1k: number | null;
+}
+
+export interface PlayoffLensResponse {
+  key: string;
+  season: number;
+  week: number;
+  team_id: string;
+  team: string;
+  teams: TeamRef[];
+  my_team_id: string | null;
+  reg_season_end: number;
+  weeks: { week: number; round: string; lined: boolean }[];
+  players: LensPlayer[];
+  lineups: { week: number; round: string; total: number; lined: boolean; slots: { slot: string; player_id: string | null; name: string | null; proj: number | null }[] }[];
+  problems: { week: number; round: string; player_id: string; name: string; text: string }[];
+  weakest: { slot: string; avg: number; level: number } | null;
+  targets: LensTarget[];
+  slots: string[];
+}
+
+// ---------------------------------------------------------------------------- streaming planner (ffproj/streaming.py)
+
+export type StreamCost = "free" | "cheap" | "precious";
+
+export interface StreamCell {
+  proj: number;
+  opp: string | null;
+  bye: boolean;
+  final: boolean;
+  tier: Tier;
+  lined: boolean;
+  /** D/ST only: the opponent's implied points. */
+  opp_implied: number | null;
+}
+
+export interface StreamRow {
+  player_id: string;
+  name: string;
+  team: string | null;
+  injury: string;
+  headshot: string | null;
+  mine: boolean;
+  weeks: Record<string, StreamCell>;
+  total: number;
+  waivers_until: number | null;
+}
+
+export interface StreamSegment {
+  player_id: string;
+  name: string;
+  from_week: number;
+  to_week: number;
+  points: number;
+  add: boolean;
+}
+
+export interface StreamingResponse {
+  key: string;
+  season: number;
+  week: number;
+  team_id: string;
+  team: string;
+  positions: string[];
+  position: string;
+  /** "swap": one spot changes hands (D/ST, K). "keep": your TE/QB stays; a streamer covers the weeks he loses. */
+  mode: "swap" | "keep";
+  cost: StreamCost;
+  costs: Record<StreamCost, number>;
+  weeks: { week: number; lined: boolean }[];
+  current: string | null;
+  move_cost: number;
+  rows: StreamRow[];
+  plan: StreamSegment[];
+  /** Week -> the player who plays that week under the plan. */
+  starts: Record<string, string | null>;
+  moves: number;
+  plan_pts: number;
+  hold_pts: number;
+  gain: number;
+  net_gain: number;
+  summary: string;
+  /** Who makes room for the plan's first pickup (null = no pickup in the plan). */
+  drop: { platform_id: string | null; name: string | null; position: string | null; why: string; open_spot: boolean } | null;
 }

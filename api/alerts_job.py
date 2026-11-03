@@ -3,7 +3,10 @@
 Cadence: every CHECK_SLOW seconds normally; every CHECK_FAST seconds from NEAR_KICKOFF before the next kickoff
 (inactives come out about 90 minutes before each game). Every check re-reads your lineups from Sleeper / ESPN
 and refreshes the ESPN injury feed, so the page shows what is true now, and a fixed lineup clears its alert.
-Set FFAPP_NO_ALERTS=1 to keep the poller off (tests, offline work).
+Each check also journals your lineup against the optimizer's (ffproj.journal, kind "lineup") when either
+changed, so the last entry before a game's kickoff is the lineup you locked in. It also keeps each league's
+season context (and drop advice) warm, so those pages open fast. Set FFAPP_NO_ALERTS=1 to keep the poller off
+(tests, offline work).
 """
 from __future__ import annotations
 
@@ -11,7 +14,7 @@ import os
 import threading
 from datetime import datetime, timezone
 
-from ffproj import alerts as A, injuries, optimizer, settings
+from ffproj import alerts as A, injuries, journal, optimizer, settings
 from ffproj.data import load_games, load_player_ids
 
 from . import state
@@ -51,6 +54,14 @@ def check() -> dict:
             proj = state.projections(season, week, lg.scoring)
             for a in A.team_alerts(lg, lg.teams[me], proj, by_player, kick, now):
                 alerts.append(a | {"league_key": key, "league_name": lg.name, "team_name": lg.teams[me].name})
+            try:
+                record_lineup(lg, key, me, proj, season, week)
+            except Exception as err:  # the journal must never cost you an alert
+                errors.append(f"{e.get('name', key)}: lineup not journaled ({err})")
+            try:  # keep the season context warm, so waivers, drops, values and playoffs open fast
+                nfl._drop_advice(key, me, season, week)
+            except Exception:
+                pass
         except Exception as err:
             errors.append(f"{e.get('name', key)}: {getattr(err, 'detail', err)}")
     res = {"checked_at": now.isoformat(), "season": season, "week": week, "alerts": alerts, "errors": errors,
@@ -60,6 +71,36 @@ def check() -> dict:
         _latest.clear()
         _latest.update(res)
     return res
+
+
+def record_lineup(lg, key: str, me: str, proj, season: int, week: int) -> dict | None:
+    """Journal what is started vs what the optimizer recommends (the Optimizer page's numbers: same sims, seed)."""
+    vm = state.variance()
+    if vm is None:
+        return None
+    opp_id = optimizer.opponent_of(lg, me)
+    res = optimizer.optimize(lg, lg.teams[me], proj, vm, lg.teams[opp_id] if opp_id else None)
+    objective = "max_win" if opp_id else "max_points"
+    pool, slots = res["pool"], res["slots"]
+
+    def lineup(assign):
+        return [{"slot": s, "player_id": None if i is None else pool.player_id[i],
+                 "name": None if i is None else pool.name[i], "position": None if i is None else pool.position[i],
+                 "proj": None if i is None else round(float(pool.value[i]), 2),
+                 "injury": None if i is None else pool.injury[i]} for s, i in zip(slots, assign)]
+    cur, best = res["current"], res[objective]
+    data = state.clean({"team_name": lg.teams[me].name, "opponent_id": opp_id,
+                        "opponent": lg.teams[opp_id].name if opp_id else None, "objective": objective,
+                        "started": lineup(cur.assign), "recommended": lineup(best.assign),
+                        "proj_started": cur.proj, "proj_recommended": best.proj,
+                        "win_started": cur.win, "win_recommended": best.win,
+                        "opponent_proj": res["opponent_proj"]})
+    # A new entry when the lineup, the advice or the odds (to the point) move; not for simulation decimals.
+    sig = journal.signature([[p["player_id"] for p in data["started"]], [p["player_id"] for p in data["recommended"]],
+                             None if cur.win is None else round(cur.win, 2),
+                             None if best.win is None else round(best.win, 2)])
+    return journal.log("lineup", f"lineup:{key}:{me}:{season}:{week}", data, season=season, week=week,
+                       league_key=key, team_id=me, sig=sig)
 
 
 def latest(max_age: float) -> dict:
