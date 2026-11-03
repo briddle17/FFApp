@@ -182,8 +182,9 @@ def simulate(league: League, info: SeasonInfo, projs: dict[int, pd.DataFrame], v
 
 
 def outcomes(league: League, info: SeasonInfo, base: pd.DataFrame, scores: dict, proj_pts: dict,
-             n_sims: int) -> dict:
-    """Standings, seeds and the playoff bracket from simulated weekly scores."""
+             n_sims: int, detail: bool = False) -> dict:
+    """Standings, seeds and the playoff bracket from simulated weekly scores. With `detail`, also "champ":
+    the champion's team index per simulation (-1: no bracket), for odds conditional on a week's result."""
     ids = list(league.teams)
     idx = {t: i for i, t in enumerate(ids)}
     n = len(ids)
@@ -257,5 +258,8 @@ def outcomes(league: League, info: SeasonInfo, base: pd.DataFrame, scores: dict,
             "sos": float(np.mean(rem_opp[t])) if rem_opp[t] else None,
             "weekly_proj": {w: proj_pts[w][t] for w in sorted(proj_pts)},
         })
-    return {"teams": teams, "reg_weeks": reg_weeks, "playoff_weeks": po_weeks, "playoff_teams": n_po,
-            "byes": byes, "n_sims": n_sims}
+    out = {"teams": teams, "reg_weeks": reg_weeks, "playoff_weeks": po_weeks, "playoff_teams": n_po,
+           "byes": byes, "n_sims": n_sims}
+    if detail:
+        out["champ"] = champ
+    return out

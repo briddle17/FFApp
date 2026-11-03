@@ -26,12 +26,15 @@ export function usePlayer(id: string | undefined) {
   });
 }
 
-export function useDashboard() {
+/** Today for one league: ranked moves priced in title odds (first build ~5s, then cached server-side). */
+export function useToday(key: string | null | undefined, teamId: string | null = null) {
   const { sport, season, week } = useApp();
   return useQuery({
-    queryKey: ["dashboard", sport.id, season, week],
-    queryFn: () => api.dashboard(sport.id, { season, week }),
-    staleTime: 5 * 60_000,
+    queryKey: ["today", sport.id, key, teamId, season, week],
+    queryFn: () => api.today(sport.id, key!, teamId, { season, week }),
+    enabled: !!key,
+    staleTime: 2 * 60_000,
+    retry: false,
   });
 }
 

@@ -1,6 +1,6 @@
 import { lazy, type ComponentType, type LazyExoticComponent } from "react";
 import {
-  ArrowLeftRight, BarChart3, CalendarRange, FlaskConical, Gem, History, LayoutDashboard, Link2, Scale, Swords, Table2, Trophy, UserPlus,
+  ArrowLeftRight, BarChart3, CalendarRange, FlaskConical, Gem, History, Link2, ListChecks, Scale, Swords, Table2, Trophy, UserPlus,
   UserRound, Wand2, type LucideIcon,
 } from "lucide-react";
 
@@ -32,9 +32,9 @@ export interface PageDef {
 
 export const PAGES: PageDef[] = [
   {
-    id: "dashboard", path: "dashboard", label: "Dashboard", icon: LayoutDashboard, section: "Overview",
-    feature: "dashboard", scope: "sport", context: "full",
-    description: "Your leagues at a glance", component: lazy(() => import("@/pages/Dashboard")),
+    id: "today", path: "today", label: "Today", icon: ListChecks, section: "Overview",
+    feature: "today", scope: "sport", context: "full",
+    description: "What to do in each league right now", component: lazy(() => import("@/pages/Today")),
   },
   {
     id: "projections", path: "projections", label: "Projections", icon: Table2, section: "Research",

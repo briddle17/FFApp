@@ -151,7 +151,7 @@ function Resolved({ sports, settings, children }: { sports: Sport[]; settings: S
         lsSet(LS_SCORING, JSON.stringify(s));
         patch(s.kind === "league" ? { league: s.value, scoring: null } : { scoring: s.value, league: null });
       },
-      setSport: (id) => { lsSet(LS_SPORT, id); navigate(href(`/${id}/dashboard`, { league: null, scoring: null })); },
+      setSport: (id) => { lsSet(LS_SPORT, id); navigate(href(`/${id}/today`, { league: null, scoring: null })); },
       href,
       sportHref: (rel, extra) => href(`/${sport.id}/${rel}`, extra),
       color: (pos) => (pos && sport.position_colors[pos]) || "#94a3b8",

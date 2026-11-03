@@ -26,7 +26,7 @@ function NotFound() {
     <EmptyState
       icon={<Compass className="size-5" aria-hidden />}
       title="Page not found"
-      action={<Link to={href(`/${sport.id}/dashboard`)}><Button variant="primary">Back to dashboard</Button></Link>}
+      action={<Link to={href(`/${sport.id}/today`)}><Button variant="primary">Back to Today</Button></Link>}
     >
       We couldn't find that page.
     </EmptyState>
@@ -35,7 +35,7 @@ function NotFound() {
 
 function Home() {
   const { sport, href } = useApp();
-  return <Navigate to={href(`/${sport.id}/dashboard`)} replace />;
+  return <Navigate to={href(`/${sport.id}/today`)} replace />;
 }
 
 function Routed() {
@@ -50,6 +50,8 @@ function Routed() {
         {/* Sport-scoped pages: /:sport/<path>, generated from the registry */}
         <Route path=":sport">
           <Route index element={<Home />} />
+          {/* Today replaced the dashboard (0.4.0-alpha.5); old links land on it. */}
+          <Route path="dashboard" element={<Home />} />
           {PAGES.filter((p) => p.scope === "sport").map((p) => (
             <Route key={p.id} element={<SportRoute feature={p.feature} />}>
               <Route path={p.path} element={<p.component />} />

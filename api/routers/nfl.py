@@ -9,9 +9,9 @@ import pandas as pd
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
-from ffproj import (changes as changes_mod, drops, duel as duel_mod, injuries, journal, market, optimizer, playoffs, ros,
-                    season as season_mod, settings, streaming as streaming_mod, team_needs, trade_finder, trades,
-                    values as values_mod)
+from ffproj import (changes as changes_mod, drops, duel as duel_mod, faab as faab_mod, injuries, journal, market,
+                    optimizer, playoffs, ros, season as season_mod, settings, streaming as streaming_mod, team_needs,
+                    today as today_mod, trade_finder, trades, values as values_mod)
 from ffproj.simcore import Scorer
 from ffproj.config import ARTIFACT_DIR, ROOT
 from ffproj.data import load_games
@@ -360,13 +360,43 @@ def waivers(key: str, team_id: str | None = None, season: int | None = None, wee
         res = evaluate(lg, lg.teams[team_id], projs, players, season, drop=drop, trending=trending,
                        on_waivers=(wi or {}).get("on_waivers"), advice=advice)
         mine = (wi or {}).get("teams", {}).get(team_id, {})
+        faab = None
+        if (wi or {}).get("type") == "FAAB" and wi.get("budget"):
+            faab = _safe(lambda: _faab(key, lg, team_id, season, week, res["players"], wi, ids), None)
         return {"key": key, "name": lg.name, "platform": lg.platform, "season": season, "week": week,
                 "team_id": team_id, "team": lg.teams[team_id].name,
                 "teams": [{"team_id": t.team_id, "name": t.name, "owner": t.owner} for t in lg.teams.values()],
                 "waiver_type": (wi or {}).get("type"), "faab_budget": (wi or {}).get("budget"),
                 "faab_left": mine.get("faab_left"), "waiver_priority": mine.get("priority"),
-                "roster_size": lg.roster_size, **res}
+                "roster_size": lg.roster_size, "faab": faab, **res}
     return state.clean(state.cached(("waivers", key, team_id, season, week, drop), 600, build))
+
+
+def _faab(key: str, lg, team_id: str, season: int, week: int, rows: list[dict], wi: dict, ids: dict) -> dict:
+    """ffproj.faab bids for the free agents worth the most to you over the rest of the season, with this
+    season's winning bids in the league as context."""
+    c = _season_ctx(key, season, week)
+    projs = injuries.expected_projs(c["projs"], c["avail"])
+    po = [w for r in c["info"].playoff_rounds for w in r]
+    cands = [r["player_id"] for r in rows]
+    sc = Scorer(lg, projs, extra_ids=cands)
+    rosters = {t.team_id: [s.player_id for s in t.roster if s.player_id and s.slot not in ("IR", "TAXI")]
+               for t in lg.teams.values()}
+    mine = faab_mod.worth(sc, {team_id: rosters[team_id]}, cands, po)
+    top = sorted(cands, key=lambda p: -mine[p].get(team_id, 0.0))[:faab_mod.CANDIDATES]
+    gains = faab_mod.worth(sc, rosters, top, po)
+    budgets = {t: d.get("faab_left") for t, d in wi["teams"].items()}
+    names = {t.team_id: t.name for t in lg.teams.values()}
+    bids = state.cached(("faab_bids", key, season, week), 3600,
+                        lambda: _safe(lambda: sleeper.waiver_bids(lg.league_id, week, ids), []))
+    pname = dict(zip(c["values"].player_id, c["values"].name))
+    hist = faab_mod.history_summary([b | {"name": pname.get(b["player_id"])} for b in bids], names, wi.get("budget"))
+    habit = faab_mod.habits(bids, list(lg.teams), week)
+    rate = faab_mod.rival_rate(bids, week)
+    return {"players": faab_mod.advise(gains, team_id, budgets, len(sc.weeks), names, wi.get("min_bid", 0), habit,
+                                       rate),
+            "weeks": len(sc.weeks), "full_ppw": faab_mod.FULL_PPW, "min_bid": wi.get("min_bid", 0),
+            "rival_rate": rate, "history": hist}
 
 
 def _safe(fn, default):
@@ -745,6 +775,135 @@ def _stream_drop(key: str, lg, team_id: str, plan: dict, season: int, week: int)
     pick = drops.suggestion(_safe(lambda: _drop_advice(key, team_id, season, week), []), keep)
     return None if pick is None else {"platform_id": pick["platform_id"], "name": pick["name"],
                                       "position": pick["position"], "why": pick["why"], "open_spot": False}
+
+
+PICKUPS = 4  # waiver adds priced per league in Today (best lineup gain first, then best FAAB worth)
+
+
+@router.get("/leagues/{key}/today")
+def today(key: str, team_id: str | None = None, season: int | None = None, week: int | None = None,
+          sims: int = Query(today_mod.N_SIMS, ge=1000, le=20000)):
+    """Today (ffproj.today): what to do in this league right now, best first, each move priced as the change in
+    your title odds (or this week's win chance, see `unit`). Lineup swaps, waiver pickups (with the drop and,
+    in FAAB leagues, a bid) and streaming adds, plus moves done since they were suggested and what changed for
+    your players. Every source is optional: one that fails is skipped and named in `notes`."""
+    season, week = _when(season, week)
+    lg = _league(key, season, week)
+    team_id = _my_team(lg, team_id)
+    vm = _vm()
+
+    def build():
+        notes = []
+        proj = state.projections(season, week, lg.scoring)
+        opp_id = optimizer.opponent_of(lg, team_id)
+        res = optimizer.optimize(lg, lg.teams[team_id], proj, vm, lg.teams[opp_id] if opp_id else None)
+        objective = "max_win" if opp_id else "max_points"
+        opp_name = lg.teams[opp_id].name if opp_id else None
+        moves = today_mod.lineup_moves(res, objective, opp_name)
+
+        adds = []
+        wv = _safe(lambda: waivers(key, team_id, season, week, "auto"), None)
+        if wv is None:
+            notes.append("Waiver pickups are missing: the waiver wire could not be loaded.")
+        else:
+            faab = (wv.get("faab") or {}).get("players", {})
+            rows = [r for r in wv["players"] if r["gain"] > 0][:PICKUPS]
+            by_worth = sorted((p for p in faab.values() if p["gain_ppw"] > 0), key=lambda p: -p["ros_gain"])
+            picked = {r["player_id"] for r in rows}
+            row_of = {r["player_id"]: r for r in wv["players"]}
+            rows += [row_of[p["player_id"]] for p in by_worth if p["player_id"] not in picked
+                     and p["player_id"] in row_of][:max(PICKUPS - len(rows), 1)]
+            drop = next((r for r in wv["roster"] if r["platform_id"] == wv.get("drop")), None)
+            for r in rows:
+                adds.append(_pickup_move(r, drop, faab.get(r["player_id"]), wv))
+        for pos in streaming_mod.positions_for(lg):
+            plan = _safe(lambda: stream_plan(key, pos, "cheap", team_id, season, week), None)
+            first = next((s for s in (plan or {}).get("plan", []) if s["add"]), None)
+            if first is None:
+                continue
+            adds = [a for a in adds if a["player_id"] != first["player_id"]]  # the stream plan has the better drop
+            adds.append(_stream_move(plan, first))
+
+        priced = None
+        if adds or moves:
+            try:
+                c = _season_ctx(key, season, week)
+                priced = today_mod.price_roster_moves(
+                    c["lg"], c["info"], c["base"], c["projs"], vm, team_id, opp_id,
+                    [{"id": a["id"], "player_id": a["player_id"], "name": a["player"]["name"],
+                      "position": a["position"], "drop": (a["out"] or {}).get("platform_id")} for a in adds],
+                    n_sims=sims, avail=c["avail"])
+            except Exception as err:
+                notes.append(f"Title odds are unavailable ({getattr(err, 'detail', err)}), so pickups are hidden "
+                             "and lineup moves are ranked by this week's win chance.")
+        info = _safe(lambda: _season_info(key, season, week), None)
+        unit, unit_why = today_mod.unit_for(priced, info.playoff_teams if info else None, len(lg.teams))
+        ranked = today_mod.rank(moves + adds, priced, unit)
+        for m in ranked:
+            if m["kind"] == "pickup":  # the simulation's rest-of-season gain beats the waiver page's two weeks
+                m["detail"] = " · ".join(x for x in (m.pop("status"), f"+{m['ros_points']:.1f} lineup pts rest of season",
+                                                     m["out"] and f"drop {m['out']['name']}") if x)
+
+        me = team_id == optimizer.find_my_team(lg, settings.load().get("sleeper_username"))
+        done = []
+        if me:
+            jkey = f"today:{key}:{team_id}:{season}:{week}"
+            earlier = [e for e in journal.events("today", season, week, key) if e["key"] == jkey]
+            done = today_mod.done_moves(earlier, {m["id"] for m in ranked}, lg.teams[team_id])
+            listed = [{"id": m["id"], "kind": m["kind"], "title": m["title"],
+                       "player_id": (m["player"] or {}).get("player_id"), "out_id": (m["out"] or {}).get("player_id"),
+                       "value": round(m["value"], 4)} for m in ranked]
+            journal.log("today", jkey, {"unit": unit, "moves": listed}, season=season, week=week, league_key=key,
+                        team_id=team_id, sig=journal.signature(sorted(m["id"] for m in listed)))
+
+        changed = _safe(lambda: what_changed(season=season, week=week, scoring=None, league=key, since=None,
+                                             min_change=changes_mod.MIN_CHANGE), None)
+        changes = [] if changed is None else [x for x in changed["changes"] if x.get("group") in ("mine", "opponent")][:3]
+        best = res[objective]
+        return state.clean({
+            "key": key, "name": lg.name, "platform": lg.platform, "season": season, "week": week,
+            "team_id": team_id, "team": lg.teams[team_id].name, "opponent": opp_name,
+            "proj": res["current"].proj, "opponent_proj": res["opponent_proj"], "optimized_proj": best.proj,
+            "win": res["current"].win, "optimized_win": best.win, "unit": unit, "unit_why": unit_why,
+            "title": None if priced is None else priced["title"],
+            "playoff": None if priced is None else priced["playoff"],
+            "leverage": None if priced is None else priced["leverage"],
+            "n_sims": None if priced is None else priced["n_sims"], "top": today_mod.TOP,
+            "waiver_type": None if wv is None else wv.get("waiver_type"),
+            "faab_left": None if wv is None else wv.get("faab_left"),
+            "moves": ranked, "done": done, "changes": changes, "notes": notes})
+    return state.cached(("today", key, team_id, season, week, sims), 300, build)
+
+
+def _pickup_move(r: dict, drop: dict | None, bid: dict | None, wv: dict) -> dict:
+    n = len(wv["weeks"])
+    gain = f"+{r['gain']:.1f} lineup pts {'this week' if n == 1 else f'over the next {n} weeks'}"
+    status = "On waivers" if r["status"] == "waivers" else "Free agent"
+    detail = f"{status} · {gain}" + (f" · drop {drop['name']}" if drop else "")
+    w0 = wv["weeks"][0]
+    now = r["weeks"].get(w0) or r["weeks"].get(str(w0)) or {}
+    return {"id": f"pickup:{r['player_id']}", "kind": "pickup", "title": f"Add {r['name']}", "detail": detail,
+            "player": {"player_id": r["player_id"], "name": r["name"], "position": r["position"],
+                       "team": r["team"], "proj": now.get("proj"), "injury": r.get("injury") or ""},
+            "out": None if drop is None else {"player_id": drop["player_id"], "platform_id": drop["platform_id"],
+                                              "name": drop["name"], "position": drop["position"]},
+            "position": r["position"], "player_id": r["player_id"], "points": r["gain"], "status": status,
+            "bid": None if bid is None else {"fair": bid["bid"]["fair"], "win": bid["win"]["fair"],
+                                             "low": bid["bid"]["low"], "high": bid["bid"]["high"]},
+            "win_delta": None, "compare": None}
+
+
+def _stream_move(plan: dict, first: dict) -> dict:
+    d = plan.get("drop") or {}
+    out = None if not d.get("platform_id") else {"player_id": None, "platform_id": d["platform_id"],
+                                                 "name": d["name"], "position": d["position"]}
+    row = next((r for r in plan["rows"] if r["player_id"] == first["player_id"]), {})
+    return {"id": f"stream:{plan['position']}:{first['player_id']}", "kind": "stream",
+            "title": f"Stream {first['name']}", "detail": plan["summary"] + (f" Drop {d['name']}." if out else ""),
+            "player": {"player_id": first["player_id"], "name": first["name"], "position": plan["position"],
+                       "team": row.get("team"), "proj": None, "injury": row.get("injury") or ""},
+            "out": out, "position": plan["position"], "player_id": first["player_id"],
+            "points": plan["gain"], "bid": None, "win_delta": None, "compare": None}
 
 
 @router.get("/alerts")

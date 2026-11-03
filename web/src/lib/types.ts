@@ -289,39 +289,6 @@ export interface CustomMatchupResponse {
   b: PlayerRow[];
 }
 
-export interface DashboardAlert {
-  slot: string;
-  name: string;
-  position: string;
-  team: string | null;
-  injury: string;
-}
-
-export interface DashboardCard {
-  key: string;
-  name: string;
-  platform: string;
-  error?: string;
-  my_team?: {
-    team_id: string;
-    name: string;
-    opponent: string | null;
-    opponent_proj: number | null;
-    proj: number;
-    win: number | null;
-    optimized_proj: number;
-    optimized_win: number | null;
-    n_moves: number;
-    alerts: DashboardAlert[];
-  } | null;
-}
-
-export interface DashboardResponse {
-  season: number;
-  week: number;
-  leagues: DashboardCard[];
-}
-
 // ----------------------------------------------------------------------------- model
 
 export interface MetricRow {
@@ -448,6 +415,125 @@ export interface WaiversResponse {
   drop_cost: Record<string, number>;
   players: WaiverPlayer[];
   roster: WaiverRosterRow[];
+  /** FAAB advice (ffproj.faab) in FAAB leagues; null elsewhere or when the season view can't load. */
+  faab: FaabAdvice | null;
+}
+
+export interface FaabRival {
+  team_id: string;
+  name: string;
+  /** Lineup points per remaining week he'd add to this rival. */
+  gain_ppw: number;
+  faab_left: number;
+  /** What this rival would likely spend, if he bids. */
+  likely_bid: number;
+  /** Chance this rival puts in a claim at all (his claim habits and where the player sits on his list). */
+  p_bid: number;
+  activity: number;
+  his_rank: number;
+  threat: "threat" | "low_budget" | "minor";
+}
+
+export interface FaabPlayerAdvice {
+  player_id: string;
+  /** Rest-of-season lineup points he adds to you (playoff weeks weighted). */
+  ros_gain: number;
+  gain_ppw: number;
+  /** The most he's worth to you in dollars. */
+  worth_to_you: number;
+  bid: { low: number; fair: number; high: number };
+  /** Chance each bid wins. */
+  win: { low: number; fair: number; high: number };
+  /** Fair was cut to what he's worth to you. */
+  capped: boolean;
+  rivals: FaabRival[];
+  no_need: number;
+  why: string;
+}
+
+export interface FaabHistory {
+  n_won: number;
+  n_lost: number;
+  median: number;
+  mean: number;
+  max: number;
+  share_median: number | null;
+  top: { week: number; player_id: string | null; name: string | null; team: string; bid: number }[];
+}
+
+export interface FaabAdvice {
+  players: Record<string, FaabPlayerAdvice>;
+  weeks: number;
+  full_ppw: number;
+  min_bid: number;
+  rival_rate: number;
+  history: FaabHistory | null;
+}
+
+// ---------------------------------------------------------------------------- today
+
+export interface TodayPlayer {
+  player_id: string | null;
+  platform_id?: string | null;
+  name: string;
+  position: string | null;
+  team?: string | null;
+  proj?: number | null;
+  injury?: string | null;
+}
+
+export interface TodayMove {
+  id: string;
+  kind: "lineup" | "pickup" | "stream";
+  title: string;
+  detail: string;
+  position: string;
+  player: TodayPlayer | null;
+  out: TodayPlayer | null;
+  /** Change in this week's win chance. */
+  win_delta: number | null;
+  /** Change in title odds. */
+  title_delta: number | null;
+  /** The ranking number, in the response's unit. */
+  value: number;
+  /** Projected points: this week for lineup moves, the next weeks for pickups, the plan window for streams. */
+  points: number;
+  ros_points?: number;
+  injury_swap?: boolean;
+  /** Two player ids to open in Start/Sit. */
+  compare: string[] | null;
+  bid?: { fair: number; win: number; low: number; high: number } | null;
+  alternatives?: { id: string; kind: string; title: string; detail: string; value: number; title_delta: number | null; win_delta: number | null }[];
+}
+
+export interface TodayResponse {
+  key: string;
+  name: string;
+  platform: string;
+  season: number;
+  week: number;
+  team_id: string;
+  team: string;
+  opponent: string | null;
+  proj: number;
+  opponent_proj: number | null;
+  optimized_proj: number;
+  win: number | null;
+  optimized_win: number | null;
+  unit: "title" | "win";
+  unit_why: string | null;
+  title: number | null;
+  playoff: number | null;
+  leverage: number | null;
+  n_sims: number | null;
+  /** How many moves the page shows before "More". */
+  top: number;
+  waiver_type: string | null;
+  faab_left: number | null;
+  moves: TodayMove[];
+  done: { id: string; kind: string; title: string; at: string }[];
+  changes: PlayerChange[];
+  notes: string[];
 }
 
 // ---------------------------------------------------------------------------- league analyzer

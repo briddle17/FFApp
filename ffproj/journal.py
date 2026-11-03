@@ -20,6 +20,8 @@ Kinds:
             the lineup you locked in.
     duel    A start/sit comparison (ffproj.duel): the candidates, their win chances and the verdict.
     stream  A streaming plan (ffproj.streaming): who to add at D/ST, K or QB and for which weeks.
+    today   The Today list (ffproj.today) for a team and week: each move's id, kind, title, players and
+            worth. Later builds compare against it to show which suggested moves you've done.
 
 `key` names one decision (e.g. a team's lineup for a week). An event is not written if its `sig` matches the
 last event with the same key, so the file only grows when something changed. Readers take the last event per

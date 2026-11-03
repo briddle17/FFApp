@@ -10,6 +10,25 @@ the single source (read by `ffproj.__version__`, the API, and the web build).
 Within 0.x, bump the minor version for a new feature area and the patch version for fixes.
 To release: edit `VERSION` (and `web/package.json`), add a section here, commit, then `git tag v<version>`.
 
+## 0.4.0-alpha.5 (2026-11-03)
+
+* **Today** replaces the dashboard as the first screen (`/nfl/today`; old `/dashboard` links land on it).
+  One card per league ranks what to do right now: the optimizer's lineup swaps (an out or bye starter's swap
+  is tagged), the best waiver pickups with the drop advisor's cut, and each streaming plan's first add. Every
+  move is priced in one unit: the change in your title odds from one season simulation with common random
+  numbers (lineup swaps: their change in this week's win chance x how much a win this week moves your title
+  odds). Leagues where the week barely matters (e.g. every team makes the playoffs) or with title odds under
+  0.5% rank by this week's win chance and say why. Same-position pickups collapse into one move with
+  alternatives. The top 3 show, the rest fold into "More"; moves you've made since they were suggested are
+  checked off ("Done this week", journal kind `today`), with the day's What Changed items for your players.
+  `GET /api/nfl/leagues/{key}/today`. The background check keeps it warm.
+* **FAAB advisor** (`ffproj/faab.py`) on the Waiver Wire in FAAB leagues: a Bid column (fair bid and its win
+  chance) and a detail panel with low / fair / win-it bids, what he's worth to you, and the rivals who'd start
+  him, with their budget, how often they bid and their likely bid. Rival interest follows each manager's claim
+  habits this season and is scaled to your league's own claim rate; your league's winning bids this season are
+  shown as context. Today's pickup cards carry the bid. `faab` in the waivers response.
+* Sleeper: `waiver_bids` (this season's FAAB claims) and the league's minimum bid.
+
 ## 0.4.0-alpha.4 (2026-11-03)
 
 * **Drop advisor** (`ffproj/drops.py`, `GET /api/nfl/leagues/{key}/drops`). Every rostered player gets a keep

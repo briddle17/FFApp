@@ -11,6 +11,42 @@ Entry format: date, title, then **Decision**, **Why**, **Trade-offs**, **Where**
 
 ---
 
+## 2026-11-03 · Today prices every move in title odds, with a win-chance fallback
+
+**Decision:** Today collects moves from the existing engines (optimizer swaps, waiver pickups with the drop
+advisor's cut, streaming adds) and prices them in one unit. Roster moves: one season simulation (6,000 runs,
+common random numbers) of your roster as is and with each add; worth = change in title odds. Lineup swaps:
+each scored alone on the optimizer's simulation, times leverage = P(title | win this week) - P(title | loss).
+If title odds are under 0.5% or leverage is under 0.5 points, the unit is this week's win chance, and roster
+moves that add title odds are still kept. Same-position roster moves are alternatives: one is listed.
+**Why:** The answers were spread over nine pages. One sorted list with one number answers "what now?" (UX).
+On the user's MSBA league every team makes the playoffs, so leverage was 0.2 points: ranking by title odds
+there would have buried a +4% win-chance QB swap, which is why the fallback exists and the page says so. The
+engine is pure functions over existing modules, with tests (DX/AX).
+**Trade-offs:** Title odds assume each team starts its best projected lineup, not the one set now. A streaming
+add is priced as a permanent add (later switches aren't simulated). Trade ideas aren't in Today yet (the
+finder needs marked players). Platforms are read-only, so the buttons link to the page where you act.
+**Where:** `ffproj/today.py`, `GET /api/nfl/leagues/{key}/today`, `web/src/pages/Today.tsx`.
+
+## 2026-11-03 · FAAB bids from worth, rival claim habits and the league's own claim rate
+
+**Decision:** Worth = rest-of-season lineup points a player adds to each team (playoff weeks 1.5x), per
+remaining week. Willingness to pay = budget x min(1, worth / 20 pts per week). A rival bids with probability
+activity x min(1, claims / his rank of the player) x min(1, worth / 1 pt), then scaled so the average priced
+player draws the league's observed rival claims per claimed player. Bid amounts are lognormal around
+willingness. Suggested bids are the smallest reaching 40% / 70% / 90% win chance; fair is capped at your
+worth; round numbers are bumped by $1.
+**Why:** The first version (10-pt scale, every rival who'd start him bids) said a D/ST needed $31 to win. The
+user's leagues' history (99 and 116 claims this season) showed median winning bids of $0-3 and 1.2-1.4 claims
+per claimed player. The 20-pt scale and the claim-rate scaling bring the advice in line: about $3 for a D/ST,
+$1 for an uncontested TE. History is shown on the page so the user can judge the advice (UX), and every
+number in the panel says where it came from (DX/AX).
+**Trade-offs:** The 20-pt scale is checked against two leagues, not fitted; the scoring of past bids against
+outcomes (did "fair" win?) needs pre-waiver projections we don't keep yet. Worth ignores the player a full
+roster cuts. Sleeper only (ESPN FAAB needs its transactions endpoint).
+**Where:** `ffproj/faab.py`, `ffproj/leagues/sleeper.py` (`waiver_bids`), `api/routers/nfl.py` (`_faab`),
+`web/src/pages/Waivers.tsx` (Bid column, `FaabPanel`).
+
 ## 2026-11-03 · One drop advisor for waivers and streaming
 
 **Decision:** Keep value = max(rest-of-season lineup cost, 0.5 x trade value). Lineup cost is the points your
@@ -73,8 +109,9 @@ re-plans as lines post, so later weeks are softer. The season-replay check again
 ## 2026-11-03 · Build order for the "next ten" upgrades
 
 **Decision:** Decision journal first (it feeds #5 Receipts), then #2 Start/Sit Duel and #3 What Changed, then
-#8 Playoff Lens and #9 Streaming (both done). Open: #1 Today, #4 FAAB, #5 Receipts, #6 Usage/xFP, #7 Draft, #10
-Insurance.
+#8 Playoff Lens and #9 Streaming (both done). Then #1 Today and
+#4 FAAB (0.4.0-alpha.5). Open: #5 Receipts (after week 9's games, so it can be checked on real lineups),
+#6 Usage/xFP, #7 Draft, #10 Insurance.
 **Why:** Receipts need weeks of logged decisions before they can say anything. Logging now means the data
 exists once the feature is built.
 **Where:** `ffproj/journal.py`, `ffproj/duel.py`, `ffproj/changes.py`.

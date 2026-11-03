@@ -169,7 +169,27 @@ def waiver_info(league_id: str, week: int, ids: dict[str, str]) -> dict:
                     on_waivers[key] = until
     now = time.time() * 1000
     return {"type": WAIVER_TYPES.get(st.get("waiver_type"), "unknown"), "budget": budget or None, "teams": teams,
+            "min_bid": int(st.get("waiver_bid_min") or 0),
             "on_waivers": {k: v for k, v in on_waivers.items() if v > now}}
+
+
+def waiver_bids(league_id: str, week: int, ids: dict[str, str]) -> list[dict]:
+    """FAAB claims this season, weeks 1..`week`: {week, player_id (gsis / DST_<team>), team_id, bid, status},
+    status "complete" (won) or "failed" (lost or invalid)."""
+    weeks = list(range(1, max(week, 1) + 1))
+    with ThreadPoolExecutor(max_workers=8) as ex:
+        txs = list(ex.map(lambda w: (w, _get(f"/league/{league_id}/transactions/{w}") or []), weeks))
+    out = []
+    for w, rows in txs:
+        for tx in rows:
+            if tx.get("type") != "waiver" or tx.get("status") not in ("complete", "failed"):
+                continue
+            bid = (tx.get("settings") or {}).get("waiver_bid")
+            for pid, rid in (tx.get("adds") or {}).items():
+                key = f"DST_{nfl_team(pid)}" if pid.isalpha() else ids.get(pid)
+                out.append({"week": w, "player_id": key, "sleeper_id": pid, "team_id": str(rid),
+                            "bid": None if bid is None else float(bid), "status": tx["status"]})
+    return out
 
 
 def trending_adds(ids: dict[str, str], hours: int = 24, limit: int = 200) -> dict[str, int]:

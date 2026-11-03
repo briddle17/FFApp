@@ -43,7 +43,7 @@ NFL = Sport(
     positions=["QB", "RB", "WR", "TE", "K", "DST"],
     lineup_positions=["QB", "RB", "WR", "TE"],
     scoring_presets=["Half PPR", "PPR", "Standard"],
-    features=["dashboard", "projections", "players", "matchups", "optimizer", "duel", "changes", "waivers",
+    features=["today", "projections", "players", "matchups", "optimizer", "duel", "changes", "waivers",
               "streaming", "analyzer", "playoffs", "values", "trade", "leagues", "model"],
     first_season=2016,
     current=_nfl_current,

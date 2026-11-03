@@ -14,7 +14,7 @@ import os
 import threading
 from datetime import datetime, timezone
 
-from ffproj import alerts as A, injuries, journal, optimizer, settings
+from ffproj import alerts as A, injuries, journal, optimizer, settings, today as today_mod
 from ffproj.data import load_games, load_player_ids
 
 from . import state
@@ -58,8 +58,9 @@ def check() -> dict:
                 record_lineup(lg, key, me, proj, season, week)
             except Exception as err:  # the journal must never cost you an alert
                 errors.append(f"{e.get('name', key)}: lineup not journaled ({err})")
-            try:  # keep the season context warm, so waivers, drops, values and playoffs open fast
+            try:  # keep the season context and Today warm, so Today, waivers, drops, values and playoffs open fast
                 nfl._drop_advice(key, me, season, week)
+                nfl.today(key, me, season, week, today_mod.N_SIMS)
             except Exception:
                 pass
         except Exception as err:

@@ -128,8 +128,9 @@ def optimize(league: League, team: LeagueTeam, proj: pd.DataFrame, vm: VarianceM
     if sims_pool is not None:
         win_lineup = _local_search(pool, slots, pts_lineup, score)
     opp_proj = float(_value(opp).sum()) if opp is not None and len(opp) else None
+    # `score` rates any other assignment on the same simulations (Today prices single swaps with it).
     return {"slots": slots, "pool": pool, "current": cur, "max_points": pts_lineup, "max_win": win_lineup,
-            "opponent": opp, "opponent_proj": opp_proj}
+            "opponent": opp, "opponent_proj": opp_proj, "score": score}
 
 
 def _local_search(pool, slots, start: Lineup, score) -> Lineup:

@@ -21,7 +21,7 @@ function useSettingsMutation<T>(fn: (v: T) => Promise<Settings>) {
     onSuccess: (s) => {
       qc.setQueryData(["settings"], s);
       // Anything league-derived is stale now.
-      void qc.invalidateQueries({ predicate: (q) => ["dashboard", "league", "optimizer"].includes(String(q.queryKey[0])) });
+      void qc.invalidateQueries({ predicate: (q) => ["today", "league", "optimizer"].includes(String(q.queryKey[0])) });
     },
   });
 }
@@ -39,7 +39,7 @@ function SavedLeagues() {
       <SectionTitle title="Saved leagues" hint={leagues.length ? "The starred league is used by default for scoring and the optimizer." : undefined} />
       {leagues.length === 0 ? (
         <EmptyState title="No leagues saved" icon={<Link2 className="size-5" aria-hidden />} className="border-0 bg-transparent py-8 shadow-none">
-          Add a Sleeper or ESPN league below. {sport.name} leagues power the dashboard, matchups and optimizer.
+          Add a Sleeper or ESPN league below. {sport.name} leagues power Today, matchups and the optimizer.
         </EmptyState>
       ) : (
         <ul className="divide-y divide-line">
