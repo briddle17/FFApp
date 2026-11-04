@@ -192,6 +192,17 @@ def waiver_bids(league_id: str, week: int, ids: dict[str, str]) -> list[dict]:
     return out
 
 
+def week_matchups(league_id: str, week: int) -> list[dict]:
+    """One week's matchups: each roster's players, starters, points per player and total (ffproj.history)."""
+    return _get(f"/league/{league_id}/matchups/{week}") or []
+
+
+def week_transactions(league_id: str, week: int) -> list[dict]:
+    """One transaction week (Sleeper "leg"): waiver claims, free-agent adds, drops, trades. Leg w's waivers run
+    after week w's games; ffproj.history.effective_week says when each one counts."""
+    return _get(f"/league/{league_id}/transactions/{week}") or []
+
+
 def trending_adds(ids: dict[str, str], hours: int = 24, limit: int = 200) -> dict[str, int]:
     """Sleeper-wide adds over the last `hours` (a free 'who is everyone grabbing' signal). gsis id -> adds."""
     out = {}
