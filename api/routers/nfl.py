@@ -835,9 +835,9 @@ def today(key: str, team_id: str | None = None, season: int | None = None, week:
             row_of = {r["player_id"]: r for r in wv["players"]}
             rows += [row_of[p["player_id"]] for p in by_worth if p["player_id"] not in picked
                      and p["player_id"] in row_of][:max(PICKUPS - len(rows), 1)]
-            drop = next((r for r in wv["roster"] if r["platform_id"] == wv.get("drop")), None)
-            for r in rows:
-                adds.append(_pickup_move(r, drop, faab.get(r["player_id"]), wv))
+            roster = {x["platform_id"]: x for x in wv["roster"]}
+            for r in rows:  # each row's own drop: a D/ST or K pickup drops one of yours (waivers.SWAP_POSITIONS)
+                adds.append(_pickup_move(r, roster.get(r.get("drop", wv.get("drop"))), faab.get(r["player_id"]), wv))
         for pos in streaming_mod.positions_for(lg):
             plan = _safe(lambda: stream_plan(key, pos, "cheap", team_id, season, week), None)
             first = next((s for s in (plan or {}).get("plan", []) if s["add"]), None)

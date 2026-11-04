@@ -362,6 +362,8 @@ export interface WaiverPlayer {
   injury: string;
   trending: number;
   status: "free agent" | "waivers";
+  /** Who adding him drops (platform id): the table's drop, or for a D/ST or K your weakest one. */
+  drop: string | null;
   waivers_until: number | null;
   gain: number;
   weeks: Record<string, WaiverWeek>;
@@ -412,6 +414,8 @@ export interface WaiversResponse {
   drop: string | null;
   /** "season": the auto drop is the drop advisor's pick; "two_weeks": the fallback (lineup cost now). */
   drop_basis: "season" | "two_weeks";
+  /** Up to 3 drop candidates, best first (platform ids); the first is `drop`. Empty with an open roster spot. */
+  drop_options: string[];
   drop_cost: Record<string, number>;
   players: WaiverPlayer[];
   roster: WaiverRosterRow[];

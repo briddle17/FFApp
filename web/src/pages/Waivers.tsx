@@ -97,7 +97,8 @@ export default function Waivers() {
           <PlayerCell
             id={r.player_id} name={r.name} headshot={r.headshot}
             position={r.position} team={r.team} injury={r.injury} size={32}
-            sub={r.status === "waivers" ? <span className="inline-flex items-center gap-1 text-warn"><Clock className="size-3" aria-hidden />Waivers {clearsIn(r.waivers_until)}</span> : undefined}
+            sub={r.status === "waivers" ? <span className="inline-flex items-center gap-1 text-warn"><Clock className="size-3" aria-hidden />Waivers {clearsIn(r.waivers_until)}</span>
+              : r.drop && r.drop !== d.drop ? <span className="text-muted">for {d.roster.find((x) => x.platform_id === r.drop)?.name ?? "your " + r.position}</span> : undefined}
           />
         ),
       },
@@ -203,7 +204,7 @@ export default function Waivers() {
       {view === "players" && d && (
         <div className={cn("space-y-5 transition-opacity", q.isFetching && "opacity-60")}>
           <Summary d={d} />
-          <DropAdvice d={d} auto={drop === "auto"} />
+          <DropAdvice d={d} auto={drop === "auto"} onPick={(v) => set("drop", v)} />
           <EmptySlotAlert d={d} />
           {d.faab && bidFor && d.faab.players[bidFor] && (
             <FaabPanel advice={d.faab.players[bidFor]} faab={d.faab} player={d.players.find((p) => p.player_id === bidFor)}
@@ -355,20 +356,36 @@ function DropSelect({ d, value, onChange }: { d: WaiversResponse | undefined; va
 }
 
 /** Why the suggested drop: the drop advisor's reason (rest of season, playoff weeks, trade value). */
-function DropAdvice({ d, auto }: { d: WaiversResponse; auto: boolean }) {
-  const r = d.roster.find((x) => x.platform_id === d.drop);
+function DropAdvice({ d, auto, onPick }: { d: WaiversResponse; auto: boolean; onPick: (platformId: string) => void }) {
+  const opts = d.drop_options.map((id) => d.roster.find((x) => x.platform_id === id)).filter((r): r is WaiverRosterRow => !!r);
+  const [r, ...rest] = opts;
   if (!r || !auto) return null;
+  const swaps = d.roster.some((x) => x.position === "DST" || x.position === "K");
   return (
     <div className="flex items-start gap-2.5 rounded-xl border border-warn/40 bg-warn-soft p-3.5 text-[13px]" role="note">
       <UserMinus className="mt-0.5 size-4 shrink-0 text-warn" aria-hidden />
-      <span>
+      <div className="min-w-0 flex-1">
         <strong>Suggested drop: {r.name}</strong> ({r.position}). {r.why ?? "He costs your lineup the least over the next two weeks."}
-        <span className="block text-muted">
+        {rest.length > 0 && (
+          <ol start={2} className="mt-2 space-y-1">
+            {rest.map((x, i) => (
+              <li key={x.platform_id} className="flex flex-wrap items-center gap-x-2">
+                <span className="num w-4 text-muted">{i + 2}.</span>
+                <span className="font-semibold">{x.name}</span><span className="text-muted">({x.position})</span>
+                {x.why && <span className="min-w-0 flex-1 truncate text-muted" title={x.why}>{x.why}</span>}
+                <button type="button" onClick={() => onPick(x.platform_id)}
+                  className="cursor-pointer rounded-md px-1.5 py-0.5 text-[12px] font-medium text-accent hover:bg-surface-2">Drop instead</button>
+              </li>
+            ))}
+          </ol>
+        )}
+        <span className="mt-1.5 block text-muted">
           {d.drop_basis === "season"
             ? "Judged on the rest of the season (playoff weeks count 1.5x), injuries and returns, and what he would fetch in a trade."
             : "Judged on the next two weeks only: the season view couldn't load just now."}
+          {swaps && " A D/ST or kicker pickup swaps out your weakest one instead."}
         </span>
-      </span>
+      </div>
     </div>
   );
 }
