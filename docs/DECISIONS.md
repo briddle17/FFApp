@@ -11,6 +11,28 @@ Entry format: date, title, then **Decision**, **Why**, **Trade-offs**, **Where**
 
 ---
 
+## 2026-11-04 · Receipts: grade lineups on what was known at kickoff, backfilled from league history
+
+**Decision:** A new Receipts page grades every finished regular-season week for every team in a Sleeper league,
+rebuilt from the platform's history (`ffproj/history.py`) rather than from a log the app had to be running to
+keep. Your started lineup is compared with the model's best projected lineup at kickoff, in projected points,
+win chance against your opponent's actual starters, and real points. The letter grade uses only the win chance
+given up (cut-offs from the research distribution: A <= 0.5%, B <= 2%, C <= 5%, D <= 10% a week; a season's
+cut-offs are tighter because averages vary less). Each week gets a plain verdict ("Right calls, bad luck", "The
+lineup cost you this one"), the individual calls ("Started A over B": projected and real), and the league's
+managers ranked the same way. Your pickups are judged against the player dropped over the next 4 weeks.
+**Why:** Validated in `research/` before branching: the model's kickoff lineup beat what managers started by
++1.25 real points a week (90% CI +0.49 to +2.06, 616 team-weeks); the projected gap turns into real points
+almost one for one (slope 0.95); the win chance at kickoff is calibrated (Brier 0.225); and the process gap is a
+stable trait (odd vs even weeks +0.73) that relates to winning (-0.31 with win%), while hindsight bench points
+are noisier. Backfilling means new users get a full season of receipts on day one, in any Sleeper league.
+**Trade-offs:** Sleeper only (ESPN has no comparable public history yet). The comparison is the max-points
+lineup (what was validated), not the win-maximizing one Today recommends, so a lineup can beat the model on
+win chance. A player's taxi status is today's, not that week's. Grades are about process: the page shows real
+results and hindsight bench points but keeps them out of the grade. About 7 s for a cold season, then cached.
+**Where:** `ffproj/receipts.py`, `ffproj/leagues/sleeper.py` (`player_ref`, `taxi`), `api/routers/nfl.py`
+(`/leagues/{key}/receipts`, `_kickoff`, `_receipt_week`), `web/src/pages/Receipts.tsx`.
+
 ## 2026-11-04 · FAAB advisor v2: worth, role trend and an expected price; no win chances
 
 **Decision:** The FAAB advisor no longer suggests a bid or a chance to win. Per free agent it shows: worth to you

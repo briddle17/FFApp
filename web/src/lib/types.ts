@@ -1258,3 +1258,115 @@ export interface StreamingResponse {
   /** Who makes room for the plan's first pickup (null = no pickup in the plan). */
   drop: { platform_id: string | null; name: string | null; position: string | null; why: string; open_spot: boolean } | null;
 }
+
+// ---------------------------------------------------------------------------- receipts
+
+export interface ReceiptPlayer {
+  player_id: string;
+  platform_id: string;
+  name: string;
+  position: string;
+  proj: number;
+  actual: number;
+  late_scratch: boolean;
+}
+
+/** One place your lineup differed from the model's: you started `started` where the model had `over`. */
+export interface ReceiptCall {
+  started: ReceiptPlayer | null;
+  over: ReceiptPlayer | null;
+  proj_gap: number;
+  real_gap: number;
+  result: "paid_off" | "cost" | "even";
+}
+
+export type ReceiptVerdict = "same" | "good_win" | "good_loss" | "poor_win" | "poor_loss_cost" | "poor_loss";
+
+export interface ReceiptWeek {
+  week: number;
+  team_id: string;
+  opponent: string | null;
+  opponent_name: string | null;
+  proj_started: number;
+  proj_model: number;
+  act_started: number;
+  act_model: number;
+  act_best: number;
+  opp_total: number | null;
+  win_started: number | null;
+  win_model: number | null;
+  won: number | null;
+  same_lineup: boolean;
+  given_up: number;
+  grade: string;
+  proj_gap: number;
+  real_gap: number;
+  bench: number;
+  verdict: ReceiptVerdict;
+  verdict_text: string;
+  calls: ReceiptCall[];
+}
+
+export interface ReceiptSeason {
+  team_id: string;
+  name: string;
+  rank: number;
+  weeks: number;
+  given_up: number;
+  grade: string;
+  proj_gap: number;
+  real_gap: number;
+  bench: number;
+  wins: number;
+  losses: number;
+  ties: number;
+  vs_model: { you: number; model: number; same: number };
+  same_lineup: number;
+  losses_cost: number;
+}
+
+export interface ReceiptPickupPlayer {
+  platform_id: string;
+  player_id: string | null;
+  name: string;
+  position: string;
+}
+
+export interface ReceiptPickup {
+  player: ReceiptPickupPlayer;
+  drop: ReceiptPickupPlayer | null;
+  week: number;
+  type: "waiver" | "free_agent";
+  bid: number | null;
+  weeks: number;
+  complete: boolean;
+  proj_add: number | null;
+  proj_drop: number | null;
+  edge_proj: number | null;
+  add_pts: number;
+  drop_pts: number;
+  edge_real: number;
+  started_pts: number;
+  starts: number;
+  result: "paid_off" | "cost" | "even";
+}
+
+export interface ReceiptsResponse {
+  key: string;
+  name: string;
+  platform: string;
+  season: number;
+  week: number;
+  team_id: string;
+  team: string;
+  teams: { team_id: string; name: string; owner: string }[];
+  season_summary: ReceiptSeason | null;
+  /** Newest first. */
+  weeks: ReceiptWeek[];
+  /** Every manager, least win chance given up first. */
+  league: ReceiptSeason[];
+  pickups: ReceiptPickup[];
+  horizon: number;
+  n_sims: number;
+  missing_weeks: number[];
+}

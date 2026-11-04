@@ -21,7 +21,7 @@ function useSettingsMutation<T>(fn: (v: T) => Promise<Settings>) {
     onSuccess: (s) => {
       qc.setQueryData(["settings"], s);
       // Anything league-derived is stale now.
-      void qc.invalidateQueries({ predicate: (q) => ["today", "league", "optimizer"].includes(String(q.queryKey[0])) });
+      void qc.invalidateQueries({ predicate: (q) => ["today", "receipts", "league", "optimizer"].includes(String(q.queryKey[0])) });
     },
   });
 }

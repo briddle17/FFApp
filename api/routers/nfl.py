@@ -9,12 +9,13 @@ import pandas as pd
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel
 
-from ffproj import (changes as changes_mod, drops, duel as duel_mod, faab as faab_mod, injuries, journal, market,
-                    optimizer, playoffs, ros, season as season_mod, settings, streaming as streaming_mod, team_needs,
-                    today as today_mod, trade_finder, trades, usage as usage_mod, values as values_mod)
+from ffproj import (changes as changes_mod, drops, duel as duel_mod, faab as faab_mod, history, injuries, journal,
+                    market, optimizer, playoffs, receipts as receipts_mod, ros, season as season_mod, settings,
+                    streaming as streaming_mod, team_needs, today as today_mod, trade_finder, trades,
+                    usage as usage_mod, values as values_mod)
 from ffproj.simcore import Scorer
 from ffproj.config import ARTIFACT_DIR, ROOT
-from ffproj.data import load_games
+from ffproj.data import load_games, load_injuries, load_roster_weekly
 from ffproj.leagues import espn, sleeper
 from ffproj.leagues.base import id_map
 from ffproj.matchups import league_matchups, lineup_frame
@@ -922,6 +923,122 @@ def _stream_move(plan: dict, first: dict) -> dict:
                        "team": row.get("team"), "proj": None, "injury": row.get("injury") or ""},
             "out": out, "position": plan["position"], "player_id": first["player_id"],
             "points": plan["gain"], "price": None, "trend": None, "win_delta": None, "compare": None}
+
+
+# ---------------------------------------------------------------------------- receipts
+
+def _kickoff(season: int, week: int, scoring) -> pd.DataFrame:
+    """history.kickoff_view for a finished week, in this scoring."""
+    def build():
+        proj = state.projections(season, week, scoring, blend=False)
+        prev = state.projections(season, week - 1, scoring, blend=False) if week > 1 else None
+        out = history.known_out(load_injuries(season), load_roster_weekly(season), week)
+        g = load_games()
+        g = g[(g.season == season) & (g.week == week)]
+        return history.kickoff_view(proj, prev, out, set(g.home_team) | set(g.away_team))
+    return state.cached(("kickoff", season, week, json.dumps(scoring.to_dict(), sort_keys=True)), 86400, build)
+
+
+def _matchups(key: str, lg, season: int, week: int) -> list[dict]:
+    return state.cached(("matchups", key, season, week), 86400, lambda: sleeper.week_matchups(lg.league_id, week))
+
+
+def _receipt_week(key: str, lg, season: int, week: int, meta: dict, exclude: set[str]) -> dict:
+    """Every team's graded week (receipts.grade_week + verdict), each player's real points and each team's
+    starters. A finished week never changes, so it is cached for a day (and dropped when the engine changes)."""
+    vm = _vm()
+
+    def build():
+        tws = history.team_weeks(_matchups(key, lg, season, week))
+        if not tws:
+            return {"teams": {}, "points": {}, "starters": {}}
+        kv = _kickoff(season, week, lg.scoring)
+        slots = [s for s in lg.lineup_slots if s not in ("BENCH", "IR")]
+        graded = {rid: receipts_mod.verdict(receipts_mod.grade_week(t, tws.get(t.opponent), slots, kv, meta, vm,
+                                                                    seed=week, exclude=exclude))
+                  for rid, t in tws.items()}
+        return {"teams": graded, "points": {p: v for t in tws.values() for p, v in t.points.items()},
+                "starters": {rid: set(t.starters) for rid, t in tws.items()}}
+    return state.cached(("receipt_week", key, season, week), 86400, build)
+
+
+def _real_points(season: int, scoring) -> dict[tuple[str, int], float]:
+    """(gsis id, week) -> real points in this scoring, for players no team rostered that week."""
+    def build():
+        players, _, _ = state.history()
+        p = players[players.season == season]
+        return dict(zip(zip(p.player_id, p.week), fantasy_points(p, scoring)))
+    return state.cached(("real_points", season, json.dumps(scoring.to_dict(), sort_keys=True)), 3600, build)
+
+
+def _my_adds(txs: dict[int, list[dict]], team_id: str, season: int) -> list[dict]:
+    """A team's completed waiver and free-agent adds, from the first week each player could play for it."""
+    games = load_games()
+    out = []
+    for leg, rows in txs.items():
+        for tx in rows:
+            if tx.get("type") not in ("waiver", "free_agent") or tx.get("status") != "complete":
+                continue
+            drops_ = [p for p, r in (tx.get("drops") or {}).items() if str(r) == team_id]
+            for pid, rid in (tx.get("adds") or {}).items():
+                if str(rid) == team_id:
+                    out.append({"player": pid, "drop": drops_[0] if drops_ else None, "type": tx["type"],
+                                "week": history.effective_week(tx, leg, season, games),
+                                "bid": (tx.get("settings") or {}).get("waiver_bid")})
+    return out
+
+
+@router.get("/leagues/{key}/receipts")
+def receipts(key: str, team_id: str | None = None, season: int | None = None, week: int | None = None):
+    """Receipts (ffproj.receipts): every finished regular-season week graded on what was known at kickoff,
+    you against the model's lineup and against the league, plus your pickups judged over the next weeks.
+    Sleeper only for now: it reads past weeks' matchups and transactions."""
+    season, week = _when(season, week)
+    lg = _league(key, season, week)
+    if lg.platform != "sleeper":
+        raise HTTPException(501, "Receipts read past weeks from Sleeper. ESPN leagues aren't supported yet.")
+    team_id = _my_team(lg, team_id)
+
+    def build():
+        info = _season_info(key, season, week)
+        weeks = list(range(1, min(week - 1, info.reg_season_end) + 1))
+        # Sequential on purpose: state.cached holds its lock while this build runs, so worker threads calling it
+        # would deadlock. Each call is ~0.1 s.
+        ms = {w: _matchups(key, lg, season, w) for w in weeks}
+        txs = {w: sleeper.week_transactions(lg.league_id, w) for w in weeks}
+        # Everyone who was on a roster or moved in a transaction, as {gsis, name, position}.
+        pids = {s.platform_id for t in lg.teams.values() for s in t.roster}
+        pids |= {p for x in ms.values() for m in x for p in m.get("players") or []}
+        pids |= {p for x in txs.values() for tx in x for p in (tx.get("adds") or {}) | (tx.get("drops") or {})}
+        ids, pm = id_map("sleeper_id", state.pool(season, week)), sleeper.players_meta()
+        meta = {p: sleeper.player_ref(p, pm, ids) for p in pids}
+        exclude = _safe(lambda: sleeper.taxi(lg.league_id), set())
+        done = {w: _receipt_week(key, lg, season, w, meta, exclude) for w in weeks}
+        played = [w for w in weeks if done[w]["teams"]]
+
+        names = {t.team_id: t.name for t in lg.teams.values()}
+        by_team = {t: [done[w]["teams"][t] | {"week": w} for w in played if t in done[w]["teams"]] for t in lg.teams}
+        mine = [w | {"opponent_name": names.get(w["opponent"], w["opponent"])} for w in by_team.get(team_id, [])]
+
+        hist_pts = _real_points(season, lg.scoring)
+
+        def real(pid, w):
+            if w not in played:
+                return None
+            v = done[w]["points"].get(pid)
+            return v if v is not None else hist_pts.get(((meta.get(pid) or {}).get("gsis"), w))
+        picks = receipts_mod.pickups(_my_adds(txs, team_id, season),
+                                     {w: _kickoff(season, w, lg.scoring) for w in played}, real,
+                                     {w: done[w]["starters"].get(team_id, set()) for w in played},
+                                     max(played, default=0), meta)
+        table = receipts_mod.league_table(by_team, names)
+        return {"key": key, "name": lg.name, "platform": lg.platform, "season": season, "week": week,
+                "team_id": team_id, "team": names[team_id], "teams": _team_list(lg),
+                "season_summary": next((r for r in table if r["team_id"] == team_id), None),
+                "weeks": sorted(mine, key=lambda w: -w["week"]), "league": table, "pickups": picks,
+                "horizon": receipts_mod.HORIZON, "n_sims": receipts_mod.N_SIMS,
+                "missing_weeks": [w for w in weeks if w not in played]}
+    return state.clean(state.cached(("receipts", key, team_id, season, week), 900, build))
 
 
 @router.get("/alerts")
