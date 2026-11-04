@@ -422,16 +422,28 @@ export interface WaiversResponse {
 export interface FaabRival {
   team_id: string;
   name: string;
-  /** Lineup points per remaining week he'd add to this rival. */
+  /** Lineup points per remaining week he'd add to this team. */
   gain_ppw: number;
-  faab_left: number;
-  /** What this rival would likely spend, if he bids. */
-  likely_bid: number;
-  /** Chance this rival puts in a claim at all (his claim habits and where the player sits on his list). */
-  p_bid: number;
-  activity: number;
-  his_rank: number;
-  threat: "threat" | "low_budget" | "minor";
+  faab_left: number | null;
+}
+
+export interface FaabRoleTrend {
+  kind: "snap" | "carry" | "target";
+  label: string;
+  from: number;
+  to: number;
+  /** Median share of a jump like this still there a month later (research backtest). */
+  kept: number;
+  jumps: { kind: string; label: string; from: number; to: number }[];
+  why: string;
+}
+
+/** Expected winning bid in dollars (10th / 50th / 90th percentile) and as shares of the budget. */
+export interface FaabPrice {
+  lo: number;
+  mid: number;
+  hi: number;
+  share: { lo: number; mid: number; hi: number };
 }
 
 export interface FaabPlayerAdvice {
@@ -439,15 +451,12 @@ export interface FaabPlayerAdvice {
   /** Rest-of-season lineup points he adds to you (playoff weeks weighted). */
   ros_gain: number;
   gain_ppw: number;
-  /** The most he's worth to you in dollars. */
-  worth_to_you: number;
-  bid: { low: number; fair: number; high: number };
-  /** Chance each bid wins. */
-  win: { low: number; fair: number; high: number };
-  /** Fair was cut to what he's worth to you. */
-  capped: boolean;
+  /** Other teams that would start him. */
   rivals: FaabRival[];
-  no_need: number;
+  richer_rivals: number;
+  /** Null for D/ST, K, or when the price model isn't available. */
+  price: FaabPrice | null;
+  trend: FaabRoleTrend | null;
   why: string;
 }
 
@@ -459,14 +468,16 @@ export interface FaabHistory {
   max: number;
   share_median: number | null;
   top: { week: number; player_id: string | null; name: string | null; team: string; bid: number }[];
+  by_position: Record<string, { n: number; median: number; max: number; contested: number }>;
 }
 
 export interface FaabAdvice {
   players: Record<string, FaabPlayerAdvice>;
   weeks: number;
-  full_ppw: number;
-  min_bid: number;
-  rival_rate: number;
+  budget: number | null;
+  league_type: string | null;
+  /** How the price model did with whole leagues held out (artifacts/faab_price.json). */
+  price_model: { claims: number; leagues: number; median_abs_error_pct: number; rank_corr: number; within_2_pct: number; coverage_10_90: number } | null;
   history: FaabHistory | null;
 }
 
@@ -502,7 +513,9 @@ export interface TodayMove {
   injury_swap?: boolean;
   /** Two player ids to open in Start/Sit. */
   compare: string[] | null;
-  bid?: { fair: number; win: number; low: number; high: number } | null;
+  /** Expected FAAB price (pickups in FAAB leagues). */
+  price?: FaabPrice | null;
+  trend?: FaabRoleTrend | null;
   alternatives?: { id: string; kind: string; title: string; detail: string; value: number; title_delta: number | null; win_delta: number | null }[];
 }
 

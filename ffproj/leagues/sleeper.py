@@ -170,6 +170,7 @@ def waiver_info(league_id: str, week: int, ids: dict[str, str]) -> dict:
     now = time.time() * 1000
     return {"type": WAIVER_TYPES.get(st.get("waiver_type"), "unknown"), "budget": budget or None, "teams": teams,
             "min_bid": int(st.get("waiver_bid_min") or 0),
+            "league_type": {0: "redraft", 1: "keeper", 2: "dynasty"}.get(st.get("type"), "redraft"),
             "on_waivers": {k: v for k, v in on_waivers.items() if v > now}}
 
 

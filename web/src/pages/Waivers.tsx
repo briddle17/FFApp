@@ -131,16 +131,18 @@ export default function Waivers() {
     if (d.faab) {
       const faab = d.faab;
       cols.splice(2, 0, {
-        id: "bid", header: "Bid", title: "Suggested FAAB bid and its chance to win (open for rivals and the low / win-it range)",
-        width: 104, align: "right", descFirst: true, sort: (r) => faab.players[r.player_id]?.bid.fair ?? null,
+        id: "price", header: "Expected price", title: "What players like him go for in leagues like yours: median, and the usual 10-90% range. Click for the detail.",
+        width: 118, align: "right", descFirst: true, sort: (r) => faab.players[r.player_id]?.price?.mid ?? null,
         cell: (r) => {
-          const b = faab.players[r.player_id];
-          if (!b) return <span className="text-subtle">{DASH}</span>;
+          const a = faab.players[r.player_id];
+          if (!a) return <span className="text-subtle">{DASH}</span>;
           return (
-            <button type="button" onClick={() => setBidFor(r.player_id)} aria-label={`Bid advice for ${r.name}`}
+            <button type="button" onClick={() => setBidFor(r.player_id)} aria-label={`FAAB detail for ${r.name}`}
               className="cursor-pointer rounded-md px-1.5 py-0.5 text-right leading-tight hover:bg-surface-3">
-              <div className="num font-bold text-accent">${b.bid.fair}</div>
-              <div className="num text-[11px] text-subtle">wins {pct(b.win.fair)}</div>
+              <div className="num font-bold text-accent">{a.price ? `$${a.price.mid}` : "Details"}</div>
+              <div className="num text-[11px] text-subtle">
+                {a.price ? `$${a.price.lo}–$${a.price.hi}` : ""}{a.trend ? <span className="ml-1 font-semibold text-good">role ↑</span> : null}
+              </div>
             </button>
           );
         },
@@ -238,67 +240,79 @@ export default function Waivers() {
   );
 }
 
-const THREAT: Record<string, { label: string; tone: "bad" | "warn" | "neutral" }> = {
-  threat: { label: "Threat", tone: "bad" }, low_budget: { label: "Can't go big", tone: "warn" }, minor: { label: "Unlikely", tone: "neutral" },
-};
-
-/** FAAB advisor detail: the bid range, who else would bid and why. */
+/** FAAB advisor detail: worth to you, the role trend, the expected price and who else would start him. */
 function FaabPanel({ advice: a, faab, player, budget, onClose }: {
   advice: FaabPlayerAdvice; faab: FaabAdvice; player: WaiverPlayer | undefined; budget: number | null; onClose: () => void;
 }) {
+  const pos = player?.position ?? "";
+  const market = faab.history?.by_position[pos];
   return (
     <Card className="relative" aria-labelledby="bid-h">
-      <button type="button" onClick={onClose} aria-label="Close bid advice" className="absolute right-3 top-3 cursor-pointer rounded-md p-1 text-muted hover:bg-surface-2"><X className="size-4" aria-hidden /></button>
+      <button type="button" onClick={onClose} aria-label="Close FAAB detail" className="absolute right-3 top-3 cursor-pointer rounded-md p-1 text-muted hover:bg-surface-2"><X className="size-4" aria-hidden /></button>
       <div className="flex flex-wrap items-start gap-x-8 gap-y-4">
-        <div className="min-w-0">
-          <div className="flex items-center gap-2 text-[12px] font-medium uppercase tracking-wide text-muted"><Coins className="size-3.5" aria-hidden />Bid on</div>
+        <div className="min-w-0 max-w-lg">
+          <div className="flex items-center gap-2 text-[12px] font-medium uppercase tracking-wide text-muted"><Coins className="size-3.5" aria-hidden />FAAB</div>
           <h3 id="bid-h" className="mt-0.5 flex items-center gap-2 text-lg font-semibold">
             {player && <PositionChip position={player.position} />}{player?.name ?? a.player_id}
           </h3>
-          <p className="mt-1 max-w-md text-[13px] text-muted">{a.why}</p>
-          <p className="mt-1 text-[12px] text-subtle">
-            Worth to you: <span className="num font-semibold text-fg">{signed(a.gain_ppw)}</span> lineup pts/week over {faab.weeks} weeks
-            (playoff weeks count 1.5x) · at most <span className="num font-semibold text-fg">${a.worth_to_you}</span>{budget !== null ? ` of your $${budget}` : ""}.
-          </p>
+          <p className="mt-1 text-[13px] text-muted">{a.why}</p>
         </div>
-        <div className="grid grid-cols-3 gap-2 text-center">
-          {(["low", "fair", "high"] as const).map((k) => (
-            <div key={k} className={cn("rounded-xl px-3 py-2", k === "fair" ? "bg-accent-soft" : "bg-surface-2")}>
-              <div className="text-[11px] font-medium uppercase tracking-wide text-muted">{k === "high" ? "Win it" : k}</div>
-              <div className={cn("num text-2xl font-bold", k === "fair" && "text-accent")}>${a.bid[k]}</div>
-              <div className="num text-[11px] text-subtle">wins {pct(a.win[k])}</div>
-            </div>
-          ))}
+        <div className="grid grid-cols-2 gap-2 text-center">
+          <div className="rounded-xl bg-surface-2 px-3 py-2">
+            <div className="text-[11px] font-medium uppercase tracking-wide text-muted">Worth to you</div>
+            <div className="num text-2xl font-bold">{signed(a.gain_ppw)}</div>
+            <div className="text-[11px] text-subtle">lineup pts / week, {faab.weeks} weeks</div>
+          </div>
+          <div className="rounded-xl bg-accent-soft px-3 py-2">
+            <div className="text-[11px] font-medium uppercase tracking-wide text-muted">Expected price</div>
+            <div className="num text-2xl font-bold text-accent">{a.price ? `$${a.price.mid}` : DASH}</div>
+            <div className="num text-[11px] text-subtle">{a.price ? `usually $${a.price.lo}–$${a.price.hi}` : "no model for this position"}{budget !== null ? ` · you have $${budget}` : ""}</div>
+          </div>
         </div>
       </div>
-      {a.capped && <p className="mt-3 text-[12px] text-warn">Fair is capped at what he's worth to you; "win it" pays more than that.</p>}
-      <div className="mt-4">
-        <div className="mb-1.5 text-[12px] font-semibold uppercase tracking-wide text-muted">Who else wants him</div>
-        {a.rivals.length === 0 ? (
-          <p className="text-[13px] text-muted">Nobody else with budget left would start him.</p>
-        ) : (
-          <ul className="divide-y divide-line">
-            {a.rivals.slice(0, 6).map((r) => (
-              <li key={r.team_id} className="flex items-center gap-3 py-2 text-[13px]">
-                <div className="min-w-0 flex-1">
-                  <div className="truncate font-medium">{r.name}</div>
-                  <div className="num text-[12px] text-muted">
-                    {signed(r.gain_ppw)} pts/wk for him · ${int(r.faab_left)} left · bids {pct(r.p_bid)} of the time, about ${int(r.likely_bid)}
-                  </div>
-                </div>
-                <Badge tone={THREAT[r.threat].tone}>{THREAT[r.threat].label}</Badge>
-              </li>
-            ))}
-          </ul>
-        )}
-        {(a.no_need > 0 || a.rivals.length > 6) && (
-          <p className="mt-1 text-[12px] text-subtle">
-            {a.rivals.length > 6 ? `${a.rivals.length - 6} more could bid; ` : ""}{plural(a.no_need, "team")} would bench him or can't bid.
-          </p>
-        )}
+
+      {a.trend && (
+        <div className="mt-4 rounded-xl border border-good/40 bg-good-soft p-3 text-[13px]" role="note">
+          <strong className="text-good">Role growing.</strong> {a.trend.why}
+          {a.trend.jumps.length > 1 && (
+            <span className="block text-muted">Also: {a.trend.jumps.slice(1).map((j) => `${j.label.toLowerCase()} ${pct(j.from)} → ${pct(j.to)}`).join(", ")}.</span>
+          )}
+        </div>
+      )}
+
+      <div className="mt-4 grid gap-4 sm:grid-cols-2">
+        <div>
+          <div className="mb-1.5 text-[12px] font-semibold uppercase tracking-wide text-muted">Other teams that would start him</div>
+          {a.rivals.length === 0 ? (
+            <p className="text-[13px] text-muted">None: nobody else's lineup gets better with him.</p>
+          ) : (
+            <ul className="divide-y divide-line">
+              {a.rivals.slice(0, 6).map((r) => (
+                <li key={r.team_id} className="flex items-center gap-3 py-1.5 text-[13px]">
+                  <span className="min-w-0 flex-1 truncate font-medium">{r.name}</span>
+                  <span className="num text-[12px] text-muted">{signed(r.gain_ppw)} pts/wk</span>
+                  <span className={cn("num w-14 text-right text-[12px]", budget !== null && (r.faab_left ?? 0) > budget ? "font-semibold text-warn" : "text-muted")}>
+                    {r.faab_left === null ? DASH : `$${int(r.faab_left)}`}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+          {a.rivals.length > 6 && <p className="mt-1 text-[12px] text-subtle">{a.rivals.length - 6} more.</p>}
+        </div>
+        <div>
+          <div className="mb-1.5 text-[12px] font-semibold uppercase tracking-wide text-muted">{pos || "This position"} in your league this season</div>
+          {market ? (
+            <p className="text-[13px] text-muted">
+              {plural(market.n, "winning bid")}, median <span className="num font-semibold text-fg">${int(market.median)}</span>, biggest <span className="num font-semibold text-fg">${int(market.max)}</span>.{" "}
+              {pct(market.contested)} drew more than one bid.
+            </p>
+          ) : <p className="text-[13px] text-muted">No winning bids at this position yet.</p>}
+        </div>
       </div>
       <p className="mt-3 text-[11px] text-subtle">
-        Rivals' interest is scaled to your league's habits this season ({faab.rival_rate.toFixed(1)} rival claims per player claimed). A model, not a promise: managers bid in their own ways.
+        The expected price comes from {faab.price_model ? `${int(faab.price_model.claims)} winning bids in ${int(faab.price_model.leagues)} other Sleeper leagues` : "other Sleeper leagues"}, adjusted for your league's type, size, scoring and its own bids so far.
+        It's a range for planning: whether a given bid wins depends on who else bids, which can't be predicted reliably.
       </p>
     </Card>
   );
@@ -313,7 +327,7 @@ function FaabHistoryNote({ faab, budget }: { faab: FaabAdvice; budget: number | 
       <span>
         <strong>Your league's bidding this season:</strong> {plural(h.n_won, "winning bid")}, median <span className="num font-semibold">${int(h.median)}</span>
         {budget ? ` of $${budget}` : ""}{top ? <>; the biggest was <span className="num font-semibold">${int(top.bid)}</span> on {top.name ?? "a player"} ({top.team}, week {top.week})</> : ""}.
-        <span className="block text-muted">Bids come from what each player is worth to you and to the rivals who'd start him. Click a bid for the detail.</span>
+        <span className="block text-muted">Expected prices come from bids in similar leagues and your league's own bidding. Click a price for the detail.</span>
       </span>
     </div>
   );

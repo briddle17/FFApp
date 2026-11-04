@@ -48,11 +48,12 @@ function MoveRow({ m, d }: { m: TodayMove; d: TodayResponse }) {
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
           <span className="font-semibold">{m.title}</span>
           {m.injury_swap && <Badge tone="bad">Injury swap</Badge>}
-          {m.bid && (
-            <Badge tone="accent" title={`Low $${m.bid.low} · fair $${m.bid.fair} · win it $${m.bid.high}`}>
-              Bid ${m.bid.fair} · wins {pct(m.bid.win)}
+          {m.price && (
+            <Badge tone="accent" title="What players like him go for in leagues like yours (10th to 90th percentile)">
+              Expected ${m.price.mid} (${m.price.lo}–${m.price.hi})
             </Badge>
           )}
+          {m.trend && <Badge tone="good" title={m.trend.why}>Role growing</Badge>}
         </div>
         <div className="mt-0.5 text-[13px] text-muted">{m.detail}</div>
         {m.alternatives && m.alternatives.length > 0 && (

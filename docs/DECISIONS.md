@@ -11,6 +11,28 @@ Entry format: date, title, then **Decision**, **Why**, **Trade-offs**, **Where**
 
 ---
 
+## 2026-11-04 · FAAB advisor v2: worth, role trend and an expected price; no win chances
+
+**Decision:** The FAAB advisor no longer suggests a bid or a chance to win. Per free agent it shows: worth to you
+(rest-of-season lineup points per week), the other teams that would start him and their budgets (facts only),
+a role trend when his snap / carry / target share just jumped (`ffproj/usage.py`), and an expected price: the
+10 / 50 / 90% winning bid in leagues like yours, from a quantile model trained on 46,653 won claims in 504
+anonymized Sleeper league-seasons (`scripts/train_faab_price.py` -> `artifacts/faab_price.json`). The league's
+own bids this season are shown by position.
+**Why:** Backtested in `research/` before branching (docs/BRANCHING.md). The alpha.5 win chance failed: on 643
+past bids it scored worse than a constant (Brier 0.31 vs 0.22) and predicted rival bidders with correlation
++0.03. What held up: worth (pickup edge vs the next 4 weeks +0.59; season ppg +0.33); role jumps persist
+(snap 59-66%, carry 57-78% of the jump a month later, vs 13-23% for a points spike); and the price model, with
+whole leagues held out, ranks winning bids with correlation 0.38 (median error 1.5% of budget, 89% inside the
+10-90% range) and beats position / type medians on the user's leagues (corr 0.31 vs 0.01). The user wants the
+app to work for other people's leagues, which is why it trains on many leagues and is tested on unseen ones.
+**Trade-offs:** The price is a planning range, not a bid that wins; the page says so. D/ST and K have no modeled
+price (league history only). Training data stays out of git (other people's leagues, anonymized), so retraining
+needs the research cache. Two things tested and not shipped: a riser bump to projections (RMSE -0.06%, fails the
+0.2% rule) and "usage risers are underpriced" (not true on 507 leagues: points spikes return more per dollar).
+**Where:** `ffproj/faab.py`, `ffproj/usage.py`, `ffproj/data.py` (snap counts), `api/state.py` (`usage`,
+`draft_info`), `api/routers/nfl.py` (`_faab`), `web/src/pages/Waivers.tsx` (`FaabPanel`), Today's pickup badge.
+
 ## 2026-11-03 · One short-lived branch per page change; validate in research/ first
 
 **Decision:** `main` stays shippable. Each page change gets its own branch (`feature/`, `fix/`, `chore/`) cut

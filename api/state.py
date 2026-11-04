@@ -10,9 +10,10 @@ from typing import Any, Callable
 import numpy as np
 import pandas as pd
 
-from ffproj import changes, injuries, market, ros
+from ffproj import changes, injuries, market, ros, usage as usage_mod
 from ffproj.config import ARTIFACT_DIR, ROOT
-from ffproj.data import load_games, load_history, load_player_ids, load_player_weeks
+from ffproj.data import (load_games, load_history, load_player_ids, load_player_weeks, load_roster_weekly,
+                         load_snap_counts)
 from ffproj.live import load_variance, player_pool, project_week
 from ffproj.scoring import Scoring, preset
 
@@ -49,6 +50,26 @@ def history():
 def variance():
     path = ARTIFACT_DIR / "variance.json"
     return cached(("variance", path.stat().st_mtime if path.exists() else 0), 10 ** 9, load_variance)
+
+
+def usage(season: int) -> usage_mod.Usage:
+    """Game-by-game roles (ffproj.usage) for this season and last, for role trends and the FAAB price model."""
+    def build():
+        players, _, _ = history()
+        seasons = [season - 1, season]
+        snaps = pd.concat([load_snap_counts(s) for s in seasons], ignore_index=True)
+        rosters = pd.concat([load_roster_weekly(s) for s in seasons], ignore_index=True)
+        return usage_mod.Usage(usage_mod.game_table(players[players.season.isin(seasons)], snaps, rosters))
+    return cached(("usage", season), 3600, build)
+
+
+def draft_info() -> dict[str, tuple[float | None, float | None]]:
+    """gsis id -> (draft year, draft round), for rookie flags."""
+    def build():
+        ids = load_player_ids()[["gsis_id", "draft_year", "draft_round"]].dropna(subset=["gsis_id"])
+        return {r.gsis_id: (pd.to_numeric(r.draft_year, errors="coerce"), pd.to_numeric(r.draft_round, errors="coerce"))
+                for r in ids.drop_duplicates("gsis_id").itertuples()}
+    return cached(("draft_info",), 86400, build)
 
 
 def pool(season: int, week: int) -> pd.DataFrame:
