@@ -16,6 +16,8 @@ from .scoring import Scoring, fantasy_points
 
 FORM_GAMES = 3     # "recent form" = average of the last N games played this season
 MIN_PROJ = 0.5     # free agents projected below this in every week (and not trending) are not worth listing
+DROP_OPTIONS = 3   # ranked drop suggestions shown (the first is the one used)
+SWAP_POSITIONS = ("DST", "K")  # adding one of these drops your weakest one, not a player at another position
 
 
 def rostered_ids(league: League) -> set[str]:
@@ -92,40 +94,53 @@ def evaluate(league: League, team: LeagueTeam, projs: dict[int, pd.DataFrame], p
     # Lineup points lost (over the projected weeks) if the player were cut with nobody added.
     cost = pd.Series({i: sum(states[w]["total"] - _total(*_with(states[w], slots, None, i)) for w in weeks)
                       for i in pool0.index[droppable]}, dtype=float)
+    need = open_spots is None or open_spots <= 0
+    # Drop candidates, best first: the drop advisor's order (rest of season), or without it the cheapest to lose
+    # from the lineup now, then the least valuable to keep long-term.
+    row_of = {pid: i for i, pid in zip(pool0.index, pool0.platform_id)}
+    ranked = [row_of[a["platform_id"]] for a in advice or [] if a["droppable"] and a["platform_id"] in row_of]
+    basis_season = bool(ranked)
+    if not ranked:
+        ranked = sorted(cost.index, key=lambda i: (round(cost[i], 1), keep[i]))
+    options = [int(i) for i in ranked[:DROP_OPTIONS]] if need else []
     if drop == "auto":
-        need = open_spots is None or open_spots <= 0
-        pick = next((a["platform_id"] for a in advice or [] if a["droppable"]), None)
-        hit = pool0.index[pool0.platform_id == pick] if pick else []
-        if len(hit):
-            drop_idx = int(hit[0]) if need else None
-        else:  # no advice: cheapest to lose from the lineup now; then the least valuable to keep long-term
-            order = sorted(cost.index, key=lambda i: (round(cost[i], 1), keep[i]))
-            drop_idx = int(order[0]) if need and order else None
+        drop_idx = options[0] if options else None
     elif drop and drop != "none":
         hit = pool0.index[pool0.platform_id == drop]
         drop_idx = int(hit[0]) if len(hit) else None
     else:
         drop_idx = None
+    # A D/ST or K pickup is a like-for-like swap: it drops your weakest one (cheapest to lose now, then least
+    # worth keeping), whatever the table's drop is. Only when the drop is automatic and the roster is full.
+    swap = {}
+    if drop == "auto" and need:
+        for pos in SWAP_POSITIONS:
+            same = [i for i in cost.index if pool0.position[i] == pos]
+            if same:
+                swap[pos] = min(same, key=lambda i: (round(cost[i], 1), keep[i]))
 
     wide = cand.pivot_table(index="player_id", columns="week", values="proj", aggfunc="first")
     info = cand.drop_duplicates("player_id").set_index("player_id")
     keep_ids = wide.index[(wide.max(axis=1) >= MIN_PROJ) | wide.index.isin(list(trending))]
 
-    # Dropping the same player is common to every candidate, so its cost is computed once per week.
-    base_after_drop = {w: _total(*_with(states[w], slots, None, drop_idx)) for w in weeks}
+    # Dropping the same player is common to many candidates, so its cost is computed once per week and drop.
+    base_after_drop = {(w, i): _total(*_with(states[w], slots, None, i)) for w in weeks
+                       for i in {drop_idx, *swap.values()}}
 
     rows = []
     for pid in keep_ids:
         p = info.loc[pid]
+        di = swap.get(p.position, drop_idx)
         out = {"player_id": pid, "name": p["name"], "position": p.position, "team": p.team,
                "headshot": p.get("headshot"), "injury": p.injury, "trending": trending.get(pid, 0),
                "status": "waivers" if pid in on_waivers else "free agent",
-               "waivers_until": on_waivers.get(pid), "gain": 0.0, "weeks": {}}
+               "waivers_until": on_waivers.get(pid), "gain": 0.0, "weeks": {},
+               "drop": None if di is None else pool0.platform_id[di]}
         for w in weeks:
             ws = states[w]
             r = projs[w][projs[w].player_id == pid]
             if r.empty:  # bye (or no game this week)
-                out["weeks"][w] = {"proj": 0.0, "opp": None, "gain": round(base_after_drop[w] - ws["total"], 2),
+                out["weeks"][w] = {"proj": 0.0, "opp": None, "gain": round(base_after_drop[(w, di)] - ws["total"], 2),
                                    "slot": None, "bumps": None}
                 out["gain"] += out["weeks"][w]["gain"]
                 continue
@@ -133,7 +148,7 @@ def evaluate(league: League, team: LeagueTeam, projs: dict[int, pd.DataFrame], p
             # A free agent whose game has already been played this week can no longer help you this week.
             value = 0.0 if bool(r.locked) else float(r.proj)
             add = {"name": p["name"], "position": p.position, "value": value, "immovable": False}
-            pool, assign = _with(ws, slots, add, drop_idx)
+            pool, assign = _with(ws, slots, add, di)
             gain = _total(pool, assign) - ws["total"]
             new_i = len(ws["pool"])
             slot = slots[assign.index(new_i)] if new_i in assign else None
@@ -162,7 +177,8 @@ def evaluate(league: League, team: LeagueTeam, projs: dict[int, pd.DataFrame], p
                        "keep": a.get("keep"), "lineup_ros": a.get("lineup_ros"),
                        "lineup_playoffs": a.get("lineup_playoffs"), "trade_value": a.get("trade_value"),
                        "replacement": a.get("replacement"), "why": a.get("why")})
-    return {"weeks": weeks, "open_spots": open_spots, "drop_basis": "season" if adv else "two_weeks",
+    return {"weeks": weeks, "open_spots": open_spots, "drop_basis": "season" if basis_season else "two_weeks",
+            "drop_options": [pool0.platform_id[i] for i in options],
             "drop": None if drop_idx is None else pool0.platform_id[drop_idx],
-            "drop_cost": {w: round(base_after_drop[w] - states[w]["total"], 2) for w in weeks},
+            "drop_cost": {w: round(base_after_drop[(w, drop_idx)] - states[w]["total"], 2) for w in weeks},
             "players": rows, "roster": roster}
