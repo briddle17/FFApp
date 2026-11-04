@@ -135,3 +135,9 @@ def test_history_by_position_counts_contested_claims():
     s = F.history_summary(bids, {}, 100, {"rb1": "RB", "rb2": "RB", "wr1": "WR"})["by_position"]
     assert s["RB"] == {"n": 2, "median": 8.0, "max": 12.0, "contested": 0.5}
     assert s["WR"]["n"] == 1 and s["WR"]["contested"] == 0
+
+
+def test_a_short_term_fill_in_is_not_called_useless():
+    out = F.advise({"x": {"me": 1.0}}, "me", {"me": 10}, 10, NAMES, soon={"x": 1.2}, soon_weeks=2)["x"]
+    assert out["soon_gain"] == 1.2 and "1.2 lineup points over the next 2 weeks, but little after that" in out["why"]
+    assert "wouldn't make your lineup" in F.advise({"x": {"me": 1.0}}, "me", {"me": 10}, 10, NAMES, soon={"x": 0.0})["x"]["why"]

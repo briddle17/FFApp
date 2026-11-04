@@ -457,6 +457,8 @@ export interface FaabPlayerAdvice {
   /** Null for D/ST, K, or when the price model isn't available. */
   price: FaabPrice | null;
   trend: FaabRoleTrend | null;
+  /** Lineup points he adds over the waiver table's next weeks (null if not on the table). */
+  soon_gain: number | null;
   why: string;
 }
 

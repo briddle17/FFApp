@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { StreamPlanner } from "@/components/StreamPlanner";
 import { AlertTriangle, Clock, Coins, Flame, Link2, UserMinus, UserPlus, X } from "lucide-react";
@@ -246,7 +246,11 @@ function FaabPanel({ advice: a, faab, player, budget, onClose }: {
 }) {
   const pos = player?.position ?? "";
   const market = faab.history?.by_position[pos];
+  const ref = useRef<HTMLDivElement>(null);
+  // The panel sits above the table: bring it into view when a price far down the list is clicked.
+  useEffect(() => { ref.current?.scrollIntoView({ behavior: "smooth", block: "start" }); }, [a.player_id]);
   return (
+    <div ref={ref} className="scroll-mt-4">
     <Card className="relative" aria-labelledby="bid-h">
       <button type="button" onClick={onClose} aria-label="Close FAAB detail" className="absolute right-3 top-3 cursor-pointer rounded-md p-1 text-muted hover:bg-surface-2"><X className="size-4" aria-hidden /></button>
       <div className="flex flex-wrap items-start gap-x-8 gap-y-4">
@@ -262,6 +266,9 @@ function FaabPanel({ advice: a, faab, player, budget, onClose }: {
             <div className="text-[11px] font-medium uppercase tracking-wide text-muted">Worth to you</div>
             <div className="num text-2xl font-bold">{signed(a.gain_ppw)}</div>
             <div className="text-[11px] text-subtle">lineup pts / week, {faab.weeks} weeks</div>
+            {a.soon_gain !== null && a.soon_gain > 0.05 && (
+              <div className="num text-[11px] font-semibold text-good">{signed(a.soon_gain)} pts in the next {plural(player ? Object.keys(player.weeks).length : 1, "week")}</div>
+            )}
           </div>
           <div className="rounded-xl bg-accent-soft px-3 py-2">
             <div className="text-[11px] font-medium uppercase tracking-wide text-muted">Expected price</div>
@@ -315,6 +322,7 @@ function FaabPanel({ advice: a, faab, player, budget, onClose }: {
         It's a range for planning: whether a given bid wins depends on who else bids, which can't be predicted reliably.
       </p>
     </Card>
+    </div>
   );
 }
 

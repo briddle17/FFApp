@@ -383,9 +383,10 @@ def _faab(key: str, lg, team_id: str, season: int, week: int, rows: list[dict], 
     sc = Scorer(lg, projs, extra_ids=cands)
     rosters = {t.team_id: [s.player_id for s in t.roster if s.player_id and s.slot not in ("IR", "TAXI")]
                for t in lg.teams.values()}
-    mine = faab_mod.worth(sc, {team_id: rosters[team_id]}, cands, po)
-    top = sorted(cands, key=lambda p: -mine[p].get(team_id, 0.0))[:faab_mod.CANDIDATES]
+    # Every free agent gets advice, so any player you look at has a price (all of them takes ~1 s).
+    top = cands
     gains = faab_mod.worth(sc, rosters, top, po)
+    soon = {r["player_id"]: r["gain"] for r in rows}  # the waiver table's lineup gain over the next weeks
     budgets = {t: d.get("faab_left") for t, d in wi["teams"].items()}
     names = {t.team_id: t.name for t in lg.teams.values()}
     bids = state.cached(("faab_bids", key, season, week), 3600,
@@ -414,7 +415,8 @@ def _faab(key: str, lg, team_id: str, season: int, week: int, rows: list[dict], 
         if p is not None:
             prices = {pid: {k: float(p[k][i]) for k in p} for i, pid in enumerate(priced)}
     model = faab_mod._model() or {}
-    return {"players": faab_mod.advise(gains, team_id, budgets, len(sc.weeks), names, prices, trends, budget),
+    return {"players": faab_mod.advise(gains, team_id, budgets, len(sc.weeks), names, prices, trends, budget,
+                                       soon, len(_lined_weeks(season, week))),
             "weeks": len(sc.weeks), "budget": budget, "league_type": wi.get("league_type"),
             "price_model": model.get("eval"), "history": hist}
 

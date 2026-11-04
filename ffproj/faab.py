@@ -34,7 +34,6 @@ from .config import ARTIFACT_DIR
 from .drops import PLAYOFF_W
 
 MIN_PPW = 0.3          # a team gaining less than this per remaining week would not start him
-CANDIDATES = 30        # free agents priced (best rest-of-season worth to you)
 PRICE_PATH = ARTIFACT_DIR / "faab_price.json"
 LEAGUE_TYPES = ("redraft", "keeper", "dynasty")
 POSITIONS = ("QB", "RB", "WR", "TE")
@@ -147,10 +146,12 @@ def export_trees(model) -> dict:
 
 def advise(gains: dict[str, dict[str, float]], me: str, budgets: dict[str, float | None], n_weeks: int,
            names: dict[str, str], prices: dict[str, dict] | None = None, trends: dict[str, dict] | None = None,
-           budget: float | None = None) -> dict[str, dict]:
+           budget: float | None = None, soon: dict[str, float] | None = None, soon_weeks: int = 1) -> dict[str, dict]:
     """Per candidate: worth to you, the rivals who'd start him, the expected price in dollars and the role trend.
-    `prices`: player -> {"lo", "mid", "hi"} shares of budget; `trends`: player -> usage.role_trend()."""
-    prices, trends = prices or {}, trends or {}
+    `prices`: player -> {"lo", "mid", "hi"} shares of budget; `trends`: player -> usage.role_trend(); `soon`:
+    player -> lineup points he adds over the next `soon_weeks` (the waiver table's gain), so a short-term fill-in
+    isn't described as useless."""
+    prices, trends, soon = prices or {}, trends or {}, soon or {}
     left = budgets.get(me)
     out = {}
     for pid, by_team in gains.items():
@@ -166,13 +167,17 @@ def advise(gains: dict[str, dict[str, float]], me: str, budgets: dict[str, float
             price["share"] = {k: float(p[k]) for k in ("lo", "mid", "hi")}
         out[pid] = {"player_id": pid, "ros_gain": ros, "gain_ppw": ppw, "rivals": rivals,
                     "richer_rivals": sum(1 for r in rivals if (r["faab_left"] or 0) > (left or 0)),
-                    "price": price, "trend": trends.get(pid),
-                    "why": _why(ppw, rivals, price, trends.get(pid), left)}
+                    "price": price, "trend": trends.get(pid), "soon_gain": soon.get(pid),
+                    "why": _why(ppw, rivals, price, trends.get(pid), left, soon.get(pid), soon_weeks)}
     return out
 
 
-def _why(ppw: float, rivals: list[dict], price: dict | None, trend: dict | None, left: float | None) -> str:
-    if ppw < MIN_PPW:
+def _why(ppw: float, rivals: list[dict], price: dict | None, trend: dict | None, left: float | None,
+         soon: float | None = None, soon_weeks: int = 1) -> str:
+    when = "this week" if soon_weeks == 1 else f"over the next {soon_weeks} weeks"
+    if ppw < MIN_PPW and soon is not None and soon > 0.05:
+        lead = f"He'd add {soon:.1f} lineup points {when}, but little after that"
+    elif ppw < MIN_PPW:
         lead = "He wouldn't make your lineup, so he's worth little to you"
     else:
         lead = f"He'd add {ppw:.1f} lineup points a week to your team"
