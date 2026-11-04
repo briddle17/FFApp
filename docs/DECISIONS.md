@@ -21,6 +21,10 @@ given up (cut-offs from the research distribution: A <= 0.5%, B <= 2%, C <= 5%, 
 cut-offs are tighter because averages vary less). Each week gets a plain verdict ("Right calls, bad luck", "The
 lineup cost you this one"), the individual calls ("Started A over B": projected and real), and the league's
 managers ranked the same way. Your pickups are judged against the player dropped over the next 4 weeks.
+A baseline grades your earlier seasons in the same league the same way (Sleeper's `previous_league_id` chain,
+up to 3 seasons, your team matched by owner), counting only `HOLDOUT_SEASONS` so the model is never graded on
+seasons it was tuned on. Receipts and the baseline are warmed in the background (the alerts loop, and right after
+a league is connected), in memory only: a restart rebuilds them (~7 s this season, ~13 s per earlier season).
 **Why:** Validated in `research/` before branching: the model's kickoff lineup beat what managers started by
 +1.25 real points a week (90% CI +0.49 to +2.06, 616 team-weeks); the projected gap turns into real points
 almost one for one (slope 0.95); the win chance at kickoff is calibrated (Brier 0.225); and the process gap is a

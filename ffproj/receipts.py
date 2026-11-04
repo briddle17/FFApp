@@ -29,6 +29,7 @@ from .optimizer import eligible, max_points
 
 N_SIMS = 4000
 HORIZON = 4               # weeks a pickup is judged over
+BASELINE_SEASONS = 3      # earlier seasons of a league read for your baseline
 GOOD_PROCESS = 0.02       # win chance given up at or under this is a good week (the research median is 1.7%)
 WEEK_GRADES = ((0.005, "A"), (0.02, "B"), (0.05, "C"), (0.10, "D"))      # else "F"
 SEASON_GRADES = ((0.015, "A"), (0.025, "B"), (0.04, "C"), (0.07, "D"))
@@ -180,6 +181,22 @@ def league_table(by_team: dict[str, list[dict]], names: dict[str, str]) -> list[
     for i, r in enumerate(rows, 1):
         r["rank"] = i
     return rows
+
+
+def median_given_up(table: list[dict]) -> float | None:
+    """The league's typical manager: median win chance given up a week."""
+    return float(np.median([r["given_up"] for r in table])) if table else None
+
+
+def baseline(seasons: list[dict]) -> dict | None:
+    """Your earlier seasons (season() rows) pooled into one baseline, weighted by weeks played."""
+    n = sum(s["weeks"] for s in seasons)
+    if not n:
+        return None
+    avg = lambda k: float(sum(s[k] * s["weeks"] for s in seasons) / n)
+    given = avg("given_up")
+    return {"seasons": len(seasons), "weeks": n, "given_up": given, "grade": grade(given, SEASON_GRADES),
+            "proj_gap": avg("proj_gap"), "real_gap": avg("real_gap")}
 
 
 # ---------------------------------------------------------------------------- pickups

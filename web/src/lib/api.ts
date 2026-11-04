@@ -2,7 +2,7 @@ import type {
   AlertsResponse, AnalysisResponse, ChangesResponse, CustomMatchupResponse, DuelResponse, LeagueDetail, LeagueIn, LeagueLookupItem, ModelReport,
   NeedsResponse,
   OptimizerResponse, PlayerDetail, PlayerHistoryResponse, PlayoffLensResponse, ProjectionsResponse, RostersResponse, Settings, Sport, TradeFindIn, TradeFindResponse, TradeIn, TradeResponse,
-  ReceiptsResponse, StreamCost, StreamingResponse, TodayResponse, ValuesResponse, WaiversResponse,
+  ReceiptsBaselineResponse, ReceiptsResponse, StreamCost, StreamingResponse, TodayResponse, ValuesResponse, WaiversResponse,
 } from "./types";
 
 export class ApiError extends Error {
@@ -132,5 +132,7 @@ export const api = {
     request<TodayResponse>(`/api/${sport}/leagues/${encodeURIComponent(key)}/today${qs({ team_id: teamId, ...c })}`),
   receipts: (sport: string, key: string, teamId: string | null, c: Pick<Ctx, "season" | "week">) =>
     request<ReceiptsResponse>(`/api/${sport}/leagues/${encodeURIComponent(key)}/receipts${qs({ team_id: teamId, ...c })}`),
+  receiptsBaseline: (sport: string, key: string, teamId: string | null, c: Pick<Ctx, "season" | "week">) =>
+    request<ReceiptsBaselineResponse>(`/api/${sport}/leagues/${encodeURIComponent(key)}/receipts/baseline${qs({ team_id: teamId, ...c })}`),
   model: (sport: string) => request<ModelReport>(`/api/${sport}/model`),
 };

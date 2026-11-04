@@ -1,9 +1,9 @@
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
-import { ChevronDown, ClipboardCheck, Info, Link2, Trophy, UserPlus } from "lucide-react";
+import { ChevronDown, ClipboardCheck, History, Info, Link2, Trophy, UserPlus } from "lucide-react";
 import { useApp } from "@/app/context";
-import { useReceipts } from "@/app/hooks";
-import type { LeagueSetting, ReceiptCall, ReceiptPickup, ReceiptSeason, ReceiptVerdict, ReceiptWeek, ReceiptsResponse } from "@/lib/types";
+import { useReceipts, useReceiptsBaseline } from "@/app/hooks";
+import type { LeagueSetting, ReceiptsBaselineResponse, ReceiptCall, ReceiptPickup, ReceiptSeason, ReceiptVerdict, ReceiptWeek, ReceiptsResponse } from "@/lib/types";
 import { DASH, int, pct, plural, pts, signed } from "@/lib/format";
 import { useTitle } from "@/lib/useTitle";
 import { cn } from "@/lib/cn";
@@ -69,6 +69,48 @@ function Summary({ d }: { d: ReceiptsResponse }) {
         <Stat label="Left on bench" value={`${pts(s.bench)} pts`} sub={median !== null ? `hindsight · league median ${pts(median)}` : "hindsight"} />
       </div>
     </div>
+  );
+}
+
+function Baseline({ d, b, loading }: { d: ReceiptsResponse; b: ReceiptsBaselineResponse | undefined; loading: boolean }) {
+  const now = d.season_summary;
+  if (loading) return <p className="text-[12px] text-muted">Grading your earlier seasons in this league…</p>;
+  if (!b || !now) return null;
+  if (!b.baseline) {
+    return (
+      <p className="text-[12px] text-muted">
+        No earlier seasons to compare with{b.skipped.length > 0 ? ` (${b.skipped.join(", ")} predate the model's test seasons or your team couldn't be matched)` : ""}.
+        This season is your baseline.
+      </p>
+    );
+  }
+  const diff = b.baseline.given_up - now.given_up;  // > 0: you give up less now
+  const better = Math.abs(diff) < 0.002 ? "about the same as" : diff > 0 ? "better than" : "worse than";
+  const years = b.seasons.map((s) => s.season);
+  const span = years.length > 1 ? `${Math.min(...years)}–${Math.max(...years)}` : `${years[0]}`;
+  return (
+    <section aria-label="Baseline" className="rounded-xl bg-surface-2 p-3">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <span className="flex items-center gap-1.5 text-[12px] font-semibold uppercase tracking-wide text-muted">
+          <History className="size-3.5" aria-hidden />Your baseline
+        </span>
+        <span className="text-[13px]">
+          <Grade g={b.baseline.grade} size="sm" /> <span className="num">{pct(b.baseline.given_up, 1)}</span> a week in {span}
+          {" "}&rarr; this season <Grade g={now.grade} size="sm" /> <span className="num">{pct(now.given_up, 1)}</span>:
+          {" "}<span className={cn("font-semibold", diff > 0.002 ? "text-good" : diff < -0.002 ? "text-bad" : "text-fg")}>{better}</span> your baseline
+        </span>
+      </div>
+      <ul className="mt-2 space-y-1">
+        {b.seasons.map((s) => (
+          <li key={s.season} className="num flex flex-wrap items-center gap-x-2 text-[12px] text-muted">
+            <span className="w-10 font-semibold text-fg">{s.season}</span>
+            <span className={cn("w-4 font-bold", GRADE_TONE[s.grade])}>{s.grade}</span>
+            <span>{pct(s.given_up, 1)} given up · {ordinal(s.rank)} of {s.teams} · league median {pct(s.league_given_up, 1)} · {record(s)}</span>
+            {s.name !== d.team && <span className="truncate text-subtle">as {s.name}</span>}
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }
 
@@ -206,6 +248,7 @@ function SectionLabel({ children, icon }: { children: ReactNode; icon?: ReactNod
 
 function LeagueReceipts({ league }: { league: LeagueSetting }) {
   const q = useReceipts(league.key);
+  const bq = useReceiptsBaseline(q.data ? league.key : null);  // after this season, so it never delays the page
   const d = q.data;
   const head = (
     <div className="mb-4 flex items-start justify-between gap-3">
@@ -232,6 +275,7 @@ function LeagueReceipts({ league }: { league: LeagueSetting }) {
     <Card className={cn("flex flex-col gap-5 transition-opacity", q.isFetching && "opacity-60")}>
       {head}
       <Summary d={d} />
+      <Baseline d={d} b={bq.data} loading={bq.isLoading} />
 
       <section aria-label="Weeks">
         <SectionLabel>Your weeks</SectionLabel>
