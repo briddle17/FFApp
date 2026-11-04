@@ -93,6 +93,25 @@ def players_meta() -> dict:
     return json.loads(path.read_text())
 
 
+def player_ref(pid: str, meta: dict, ids: dict[str, str], by_name=None) -> dict:
+    """A Sleeper player id -> {gsis, name, position}. `meta`: players_meta(); `ids`: sleeper id -> gsis id;
+    `by_name`: an optional NameMatcher for players the crosswalk misses. Team defenses are "DET" etc."""
+    if pid.isalpha():
+        code = nfl_team(pid)
+        return {"gsis": f"DST_{code}", "name": f"{code} D/ST", "position": "DST"}
+    info = meta.get(pid, {})
+    name = info.get("full_name") or " ".join(
+        x for x in (info.get("first_name"), info.get("last_name")) if x) or f"Sleeper #{pid}"
+    pos = POS_MAP.get(info.get("position"), info.get("position") or "?")
+    gsis = ids.get(pid) or info.get("gsis_id") or (by_name(name, nfl_team(info.get("team")), pos) if by_name else None)
+    return {"gsis": gsis, "name": name, "position": pos}
+
+
+def taxi(league_id: str) -> set[str]:
+    """Players on any team's taxi squad (they cannot be started)."""
+    return {p for r in _get(f"/league/{league_id}/rosters") or [] for p in r.get("taxi") or []}
+
+
 def load_league(league_id: str, week: int, pool=None) -> League:
     lg = _get(f"/league/{league_id}")
     rosters = _get(f"/league/{league_id}/rosters")
@@ -120,16 +139,8 @@ def load_league(league_id: str, week: int, pool=None) -> League:
                 spots.append((pid, slot, False))
         roster = []
         for pid, slot, starter in spots:
-            if pid.isalpha():  # team defense, e.g. "DET"
-                code = nfl_team(pid)
-                roster.append(RosterSpot(pid, f"{code} D/ST", "DST", slot, starter, f"DST_{code}"))
-                continue
-            info = meta.get(pid, {})
-            pname = info.get("full_name") or " ".join(
-                x for x in (info.get("first_name"), info.get("last_name")) if x) or f"Sleeper #{pid}"
-            pos = POS_MAP.get(info.get("position"), info.get("position") or "?")
-            gsis = ids.get(pid) or info.get("gsis_id") or by_name(pname, nfl_team(info.get("team")), pos)
-            roster.append(RosterSpot(pid, pname, pos, slot, starter, gsis))
+            ref = player_ref(pid, meta, ids, by_name)
+            roster.append(RosterSpot(pid, ref["name"], ref["position"], slot, starter, ref["gsis"]))
         teams[str(rid)] = LeagueTeam(str(rid), name, owner.get("display_name", ""), roster)
 
     pairs = {}

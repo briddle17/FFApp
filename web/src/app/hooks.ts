@@ -38,6 +38,18 @@ export function useToday(key: string | null | undefined, teamId: string | null =
   });
 }
 
+/** Receipts for one league: finished weeks graded on what was known at kickoff (first build ~10s, then cached). */
+export function useReceipts(key: string | null | undefined, teamId: string | null = null) {
+  const { sport, season, week } = useApp();
+  return useQuery({
+    queryKey: ["receipts", sport.id, key, teamId, season, week],
+    queryFn: () => api.receipts(sport.id, key!, teamId, { season, week }),
+    enabled: !!key,
+    staleTime: 10 * 60_000,
+    retry: false,
+  });
+}
+
 export function useLeague(key: string | null | undefined) {
   const { sport, season, week } = useApp();
   return useQuery({
