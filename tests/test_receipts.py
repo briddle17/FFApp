@@ -103,3 +103,12 @@ def test_pickups_judge_the_add_against_the_drop_from_his_first_playable_week():
     assert p["weeks"] == 2 and not p["complete"] and p["edge_proj"] == pytest.approx(-6.0)
     assert p["add_pts"] == 22 and p["drop_pts"] == 5 and p["edge_real"] == 17 and p["result"] == "paid_off"
     assert p["started_pts"] == 10 and p["starts"] == 1 and p["bid"] == 7 and p["player"]["name"] == "WR2"
+
+
+def test_baseline_pools_seasons_by_weeks():
+    rows = [{"weeks": 14, "given_up": 0.02, "proj_gap": 2.0, "real_gap": 1.0},
+            {"weeks": 7, "given_up": 0.05, "proj_gap": 5.0, "real_gap": 4.0}]
+    b = R.baseline(rows)
+    assert b["weeks"] == 21 and b["given_up"] == pytest.approx(0.03) and b["grade"] == "C" and b["seasons"] == 2
+    assert R.baseline([]) is None
+    assert R.median_given_up([{"given_up": x} for x in (0.01, 0.03, 0.02)]) == pytest.approx(0.02)

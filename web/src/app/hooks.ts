@@ -50,6 +50,18 @@ export function useReceipts(key: string | null | undefined, teamId: string | nul
   });
 }
 
+/** Your earlier seasons in a league, graded the same way (first build ~15s a season, warmed in the background). */
+export function useReceiptsBaseline(key: string | null | undefined, teamId: string | null = null) {
+  const { sport, season, week } = useApp();
+  return useQuery({
+    queryKey: ["receipts", "baseline", sport.id, key, teamId, season, week],
+    queryFn: () => api.receiptsBaseline(sport.id, key!, teamId, { season, week }),
+    enabled: !!key,
+    staleTime: 60 * 60_000,
+    retry: false,
+  });
+}
+
 export function useLeague(key: string | null | undefined) {
   const { sport, season, week } = useApp();
   return useQuery({

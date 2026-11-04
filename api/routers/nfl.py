@@ -14,7 +14,7 @@ from ffproj import (changes as changes_mod, drops, duel as duel_mod, faab as faa
                     streaming as streaming_mod, team_needs, today as today_mod, trade_finder, trades,
                     usage as usage_mod, values as values_mod)
 from ffproj.simcore import Scorer
-from ffproj.config import ARTIFACT_DIR, ROOT
+from ffproj.config import ARTIFACT_DIR, HOLDOUT_SEASONS, ROOT
 from ffproj.data import load_games, load_injuries, load_roster_weekly
 from ffproj.leagues import espn, sleeper
 from ffproj.leagues.base import id_map
@@ -988,6 +988,26 @@ def _my_adds(txs: dict[int, list[dict]], team_id: str, season: int) -> list[dict
     return out
 
 
+def _graded_season(cache_id: str, lg, season: int, weeks: list[int], pool_week: int, exclude: set[str]) -> dict:
+    """Every team's graded weeks of one league-season (`_receipt_week`), with the player lookup and the
+    transactions they were built from. `cache_id` names the league-season in the caches."""
+    # Sequential on purpose: state.cached holds its lock while a build runs, so worker threads calling it would
+    # deadlock. Each call is ~0.1 s.
+    ms = {w: _matchups(cache_id, lg, season, w) for w in weeks}
+    txs = {w: sleeper.week_transactions(lg.league_id, w) for w in weeks}
+    # Everyone who was on a roster or moved in a transaction, as {gsis, name, position}.
+    pids = {s.platform_id for t in lg.teams.values() for s in t.roster}
+    pids |= {p for x in ms.values() for m in x for p in m.get("players") or []}
+    pids |= {p for x in txs.values() for tx in x for p in (tx.get("adds") or {}) | (tx.get("drops") or {})}
+    ids, pm = id_map("sleeper_id", state.pool(season, pool_week)), sleeper.players_meta()
+    meta = {p: sleeper.player_ref(p, pm, ids) for p in pids}
+    done = {w: _receipt_week(cache_id, lg, season, w, meta, exclude) for w in weeks}
+    played = [w for w in weeks if done[w]["teams"]]
+    names = {t.team_id: t.name for t in lg.teams.values()}
+    by_team = {t: [done[w]["teams"][t] | {"week": w} for w in played if t in done[w]["teams"]] for t in lg.teams}
+    return {"done": done, "played": played, "meta": meta, "txs": txs, "names": names, "by_team": by_team}
+
+
 @router.get("/leagues/{key}/receipts")
 def receipts(key: str, team_id: str | None = None, season: int | None = None, week: int | None = None):
     """Receipts (ffproj.receipts): every finished regular-season week graded on what was known at kickoff,
@@ -1002,24 +1022,9 @@ def receipts(key: str, team_id: str | None = None, season: int | None = None, we
     def build():
         info = _season_info(key, season, week)
         weeks = list(range(1, min(week - 1, info.reg_season_end) + 1))
-        # Sequential on purpose: state.cached holds its lock while this build runs, so worker threads calling it
-        # would deadlock. Each call is ~0.1 s.
-        ms = {w: _matchups(key, lg, season, w) for w in weeks}
-        txs = {w: sleeper.week_transactions(lg.league_id, w) for w in weeks}
-        # Everyone who was on a roster or moved in a transaction, as {gsis, name, position}.
-        pids = {s.platform_id for t in lg.teams.values() for s in t.roster}
-        pids |= {p for x in ms.values() for m in x for p in m.get("players") or []}
-        pids |= {p for x in txs.values() for tx in x for p in (tx.get("adds") or {}) | (tx.get("drops") or {})}
-        ids, pm = id_map("sleeper_id", state.pool(season, week)), sleeper.players_meta()
-        meta = {p: sleeper.player_ref(p, pm, ids) for p in pids}
-        exclude = _safe(lambda: sleeper.taxi(lg.league_id), set())
-        done = {w: _receipt_week(key, lg, season, w, meta, exclude) for w in weeks}
-        played = [w for w in weeks if done[w]["teams"]]
-
-        names = {t.team_id: t.name for t in lg.teams.values()}
-        by_team = {t: [done[w]["teams"][t] | {"week": w} for w in played if t in done[w]["teams"]] for t in lg.teams}
-        mine = [w | {"opponent_name": names.get(w["opponent"], w["opponent"])} for w in by_team.get(team_id, [])]
-
+        g = _graded_season(key, lg, season, weeks, week, _safe(lambda: sleeper.taxi(lg.league_id), set()))
+        done, played, meta, names = g["done"], g["played"], g["meta"], g["names"]
+        mine = [w | {"opponent_name": names.get(w["opponent"], w["opponent"])} for w in g["by_team"].get(team_id, [])]
         hist_pts = _real_points(season, lg.scoring)
 
         def real(pid, w):
@@ -1027,11 +1032,11 @@ def receipts(key: str, team_id: str | None = None, season: int | None = None, we
                 return None
             v = done[w]["points"].get(pid)
             return v if v is not None else hist_pts.get(((meta.get(pid) or {}).get("gsis"), w))
-        picks = receipts_mod.pickups(_my_adds(txs, team_id, season),
+        picks = receipts_mod.pickups(_my_adds(g["txs"], team_id, season),
                                      {w: _kickoff(season, w, lg.scoring) for w in played}, real,
                                      {w: done[w]["starters"].get(team_id, set()) for w in played},
                                      max(played, default=0), meta)
-        table = receipts_mod.league_table(by_team, names)
+        table = receipts_mod.league_table(g["by_team"], names)
         return {"key": key, "name": lg.name, "platform": lg.platform, "season": season, "week": week,
                 "team_id": team_id, "team": names[team_id], "teams": _team_list(lg),
                 "season_summary": next((r for r in table if r["team_id"] == team_id), None),
@@ -1039,6 +1044,51 @@ def receipts(key: str, team_id: str | None = None, season: int | None = None, we
                 "horizon": receipts_mod.HORIZON, "n_sims": receipts_mod.N_SIMS,
                 "missing_weeks": [w for w in weeks if w not in played]}
     return state.clean(state.cached(("receipts", key, team_id, season, week), 900, build))
+
+
+def _past_table(past: dict) -> dict:
+    """A finished earlier season of a league, every manager graded (receipts.league_table). Kept for a week:
+    nothing about it changes but the engine (whose updates drop the cache anyway)."""
+    def build():
+        end = past["reg_season_end"]
+        plg = sleeper.load_league(past["league_id"], end, state.pool(past["season"], end))
+        g = _graded_season(past["league_id"], plg, past["season"], list(range(1, end + 1)), end, set())
+        return {"lg": plg, "table": receipts_mod.league_table(g["by_team"], g["names"])}
+    return state.cached(("receipts_past", past["league_id"]), 7 * 86400, build)
+
+
+@router.get("/leagues/{key}/receipts/baseline")
+def receipts_baseline(key: str, team_id: str | None = None, season: int | None = None, week: int | None = None):
+    """Your baseline: the same season grade for your earlier seasons in this league (Sleeper's previous_league_id
+    chain), so this season can be read against it. Only seasons the projection model never saw while it was
+    tuned (config.HOLDOUT_SEASONS) count: earlier ones would grade in the model's favor. You are matched to
+    your earlier team by owner."""
+    season, week = _when(season, week)
+    lg = _league(key, season, week)
+    if lg.platform != "sleeper":
+        raise HTTPException(501, "Receipts read past weeks from Sleeper. ESPN leagues aren't supported yet.")
+    team_id = _my_team(lg, team_id)
+    owner = lg.teams[team_id].owner
+
+    def build():
+        pasts = state.cached(("past_seasons", lg.league_id), 86400,
+                             lambda: sleeper.past_seasons(lg.league_id, receipts_mod.BASELINE_SEASONS))
+        rows, skipped = [], []
+        for p in pasts:
+            if p["season"] not in HOLDOUT_SEASONS:
+                skipped.append(p["season"])
+                continue
+            past = _past_table(p)
+            mine = next((t.team_id for t in past["lg"].teams.values() if owner and t.owner == owner), None)
+            r = next((x for x in past["table"] if x["team_id"] == mine), None)
+            if r is None:
+                skipped.append(p["season"])
+                continue
+            rows.append(r | {"season": p["season"], "league": p["name"], "teams": len(past["table"]),
+                             "league_given_up": receipts_mod.median_given_up(past["table"])})
+        return {"key": key, "team_id": team_id, "seasons": rows, "baseline": receipts_mod.baseline(rows),
+                "skipped": skipped}
+    return state.clean(state.cached(("receipts_baseline", key, team_id, season), 86400, build))
 
 
 @router.get("/alerts")

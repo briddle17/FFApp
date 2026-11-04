@@ -107,6 +107,21 @@ def player_ref(pid: str, meta: dict, ids: dict[str, str], by_name=None) -> dict:
     return {"gsis": gsis, "name": name, "position": pos}
 
 
+def past_seasons(league_id: str, n: int) -> list[dict]:
+    """Up to `n` earlier seasons of this league, newest first, following Sleeper's previous_league_id chain:
+    {league_id, season, name, reg_season_end}."""
+    out, lid = [], (_get(f"/league/{league_id}") or {}).get("previous_league_id")
+    while lid and lid != "0" and len(out) < n:
+        lg = _get(f"/league/{lid}") or {}
+        if not lg:
+            break
+        st = lg.get("settings") or {}
+        out.append({"league_id": str(lid), "season": int(lg.get("season") or 0), "name": lg.get("name") or str(lid),
+                    "reg_season_end": int(st.get("playoff_week_start") or 15) - 1})
+        lid = lg.get("previous_league_id")
+    return out
+
+
 def taxi(league_id: str) -> set[str]:
     """Players on any team's taxi squad (they cannot be started)."""
     return {p for r in _get(f"/league/{league_id}/rosters") or [] for p in r.get("taxi") or []}

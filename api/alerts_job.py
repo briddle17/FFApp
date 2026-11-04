@@ -5,7 +5,7 @@ Cadence: every CHECK_SLOW seconds normally; every CHECK_FAST seconds from NEAR_K
 and refreshes the ESPN injury feed, so the page shows what is true now, and a fixed lineup clears its alert.
 Each check also journals your lineup against the optimizer's (ffproj.journal, kind "lineup") when either
 changed, so the last entry before a game's kickoff is the lineup you locked in. It also keeps each league's
-season context (and drop advice) warm, so those pages open fast. Set FFAPP_NO_ALERTS=1 to keep the poller off
+season context (and drop advice) and Receipts warm, so those pages open fast. Set FFAPP_NO_ALERTS=1 to keep the poller off
 (tests, offline work).
 """
 from __future__ import annotations
@@ -63,6 +63,7 @@ def check() -> dict:
                 nfl.today(key, me, season, week, today_mod.N_SIMS)
             except Exception:
                 pass
+            warm_receipts(key, me, season, week)
         except Exception as err:
             errors.append(f"{e.get('name', key)}: {getattr(err, 'detail', err)}")
     res = {"checked_at": now.isoformat(), "season": season, "week": week, "alerts": alerts, "errors": errors,
@@ -72,6 +73,27 @@ def check() -> dict:
         _latest.clear()
         _latest.update(res)
     return res
+
+
+def warm_receipts(key: str, team_id: str | None, season: int, week: int) -> None:
+    """Grade finished weeks and earlier seasons ahead of time, so Receipts opens instantly. Graded weeks stay
+    cached, so after the first run this only grades the week that just finished."""
+    from .routers import nfl
+    for fn in (nfl.receipts, nfl.receipts_baseline):
+        try:
+            fn(key, team_id, season, week)
+        except Exception:
+            pass  # ESPN leagues (not supported) and Sleeper outages: the page reports them itself
+
+
+def warm_league(key: str) -> None:
+    """A just-connected league: build its receipts in the background."""
+    def run():
+        from .routers import nfl
+        season, week = nfl._when(None, None)
+        warm_receipts(key, None, season, week)
+    if not os.environ.get("FFAPP_NO_ALERTS"):
+        threading.Thread(target=run, name=f"warm-{key}", daemon=True).start()
 
 
 def record_lineup(lg, key: str, me: str, proj, season: int, week: int) -> dict | None:

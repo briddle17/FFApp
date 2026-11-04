@@ -1370,3 +1370,22 @@ export interface ReceiptsResponse {
   n_sims: number;
   missing_weeks: number[];
 }
+
+export interface ReceiptPastSeason extends ReceiptSeason {
+  season: number;
+  league: string;
+  /** Teams in the league that season. */
+  teams: number;
+  /** The league's median manager that season. */
+  league_given_up: number | null;
+}
+
+export interface ReceiptsBaselineResponse {
+  key: string;
+  team_id: string;
+  /** Newest first; only seasons the projection model never saw while it was tuned. */
+  seasons: ReceiptPastSeason[];
+  baseline: { seasons: number; weeks: number; given_up: number; grade: string; proj_gap: number; real_gap: number } | null;
+  /** Earlier seasons found but not graded (before the model's holdout, or your team couldn't be matched). */
+  skipped: number[];
+}
