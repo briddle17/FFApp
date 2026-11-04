@@ -11,6 +11,22 @@ Entry format: date, title, then **Decision**, **Why**, **Trade-offs**, **Where**
 
 ---
 
+## 2026-11-03 · One short-lived branch per page change; validate in research/ first
+
+**Decision:** `main` stays shippable. Each page change gets its own branch (`feature/`, `fix/`, `chore/`) cut
+from `main`, merged by pull request and deleted. Shared backend pieces land first in a `chore/` branch.
+Versions are bumped only on `main` at release time. Features that claim something about outcomes are
+backtested in the git-excluded `research/` folder before any branch. Details: `docs/BRANCHING.md`.
+**Why:** The user wants each page's work organized on its own branch. Until now everything went straight to
+`main` in large mixed commits (alpha.4 and alpha.5 each bundled several pages), which made it hard to see or
+revert one page's change. Alpha.5 shipped a FAAB win chance that a later backtest showed doesn't hold up; a
+validate-then-branch rule keeps that out of `main` (UX), one PR per page keeps history readable (DX), and the
+written rules let agents follow the same process (AX).
+**Trade-offs:** Branches are per change, not permanent per page: permanent page branches would drift because
+most changes touch shared files (`nfl.py`, `types.ts`, `hooks.ts`). More PRs and rebases than committing to
+`main`. Version bumps wait for release so parallel branches don't conflict on `VERSION`.
+**Where:** `docs/BRANCHING.md`.
+
 ## 2026-11-03 · Today prices every move in title odds, with a win-chance fallback
 
 **Decision:** Today collects moves from the existing engines (optimizer swaps, waiver pickups with the drop
