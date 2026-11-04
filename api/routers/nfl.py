@@ -11,7 +11,7 @@ from pydantic import BaseModel
 
 from ffproj import (changes as changes_mod, drops, duel as duel_mod, faab as faab_mod, injuries, journal, market,
                     optimizer, playoffs, ros, season as season_mod, settings, streaming as streaming_mod, team_needs,
-                    today as today_mod, trade_finder, trades, values as values_mod)
+                    today as today_mod, trade_finder, trades, usage as usage_mod, values as values_mod)
 from ffproj.simcore import Scorer
 from ffproj.config import ARTIFACT_DIR, ROOT
 from ffproj.data import load_games
@@ -373,8 +373,8 @@ def waivers(key: str, team_id: str | None = None, season: int | None = None, wee
 
 
 def _faab(key: str, lg, team_id: str, season: int, week: int, rows: list[dict], wi: dict, ids: dict) -> dict:
-    """ffproj.faab bids for the free agents worth the most to you over the rest of the season, with this
-    season's winning bids in the league as context."""
+    """ffproj.faab for the free agents worth the most to you over the rest of the season: worth to each team,
+    the expected price in this league, the role trend, and this season's winning bids as context."""
     c = _season_ctx(key, season, week)
     projs = injuries.expected_projs(c["projs"], c["avail"])
     po = [w for r in c["info"].playoff_rounds for w in r]
@@ -389,14 +389,33 @@ def _faab(key: str, lg, team_id: str, season: int, week: int, rows: list[dict], 
     names = {t.team_id: t.name for t in lg.teams.values()}
     bids = state.cached(("faab_bids", key, season, week), 3600,
                         lambda: _safe(lambda: sleeper.waiver_bids(lg.league_id, week, ids), []))
-    pname = dict(zip(c["values"].player_id, c["values"].name))
-    hist = faab_mod.history_summary([b | {"name": pname.get(b["player_id"])} for b in bids], names, wi.get("budget"))
-    habit = faab_mod.habits(bids, list(lg.teams), week)
-    rate = faab_mod.rival_rate(bids, week)
-    return {"players": faab_mod.advise(gains, team_id, budgets, len(sc.weeks), names, wi.get("min_bid", 0), habit,
-                                       rate),
-            "weeks": len(sc.weeks), "full_ppw": faab_mod.FULL_PPW, "min_bid": wi.get("min_bid", 0),
-            "rival_rate": rate, "history": hist}
+    v = c["values"].drop_duplicates("player_id")
+    pname, ppos = dict(zip(v.player_id, v.name)), dict(zip(v.player_id, v.position))
+    budget = wi.get("budget")
+    hist = faab_mod.history_summary([b | {"name": pname.get(b["player_id"])} for b in bids], names, budget, ppos)
+    prices, trends = {}, {}
+    u = _safe(lambda: state.usage(season), None)
+    if u is not None:
+        lf = faab_mod.league_features(bids, week, len(lg.teams), budget, wi.get("league_type") or "redraft",
+                                      lg.scoring.rec, getattr(lg.scoring, "rec_bonus_te", 0.0),
+                                      any(s in ("SUPERFLEX", "OP") for s in lg.lineup_slots))
+        draft = state.draft_info()
+        priced, feats = [], []
+        for pid in top:
+            f = u.before(pid, season, week)
+            trends[pid] = usage_mod.role_trend(f)
+            pos = ppos.get(pid)
+            if pos in faab_mod.POSITIONS:
+                dy, dr = draft.get(pid, (None, None))
+                feats.append(faab_mod.player_features(f, pos, dy == season, dr) | lf)
+                priced.append(pid)
+        p = faab_mod.predict_price(faab_mod.feature_frame(feats)) if feats else None
+        if p is not None:
+            prices = {pid: {k: float(p[k][i]) for k in p} for i, pid in enumerate(priced)}
+    model = faab_mod._model() or {}
+    return {"players": faab_mod.advise(gains, team_id, budgets, len(sc.weeks), names, prices, trends, budget),
+            "weeks": len(sc.weeks), "budget": budget, "league_type": wi.get("league_type"),
+            "price_model": model.get("eval"), "history": hist}
 
 
 def _safe(fn, default):
@@ -785,7 +804,7 @@ def today(key: str, team_id: str | None = None, season: int | None = None, week:
           sims: int = Query(today_mod.N_SIMS, ge=1000, le=20000)):
     """Today (ffproj.today): what to do in this league right now, best first, each move priced as the change in
     your title odds (or this week's win chance, see `unit`). Lineup swaps, waiver pickups (with the drop and,
-    in FAAB leagues, a bid) and streaming adds, plus moves done since they were suggested and what changed for
+    in FAAB leagues, the expected price) and streaming adds, plus moves done since they were suggested and what changed for
     your players. Every source is optional: one that fails is skipped and named in `notes`."""
     season, week = _when(season, week)
     lg = _league(key, season, week)
@@ -888,8 +907,7 @@ def _pickup_move(r: dict, drop: dict | None, bid: dict | None, wv: dict) -> dict
             "out": None if drop is None else {"player_id": drop["player_id"], "platform_id": drop["platform_id"],
                                               "name": drop["name"], "position": drop["position"]},
             "position": r["position"], "player_id": r["player_id"], "points": r["gain"], "status": status,
-            "bid": None if bid is None else {"fair": bid["bid"]["fair"], "win": bid["win"]["fair"],
-                                             "low": bid["bid"]["low"], "high": bid["bid"]["high"]},
+            "price": None if bid is None else bid["price"], "trend": None if bid is None else bid["trend"],
             "win_delta": None, "compare": None}
 
 
@@ -903,7 +921,7 @@ def _stream_move(plan: dict, first: dict) -> dict:
             "player": {"player_id": first["player_id"], "name": first["name"], "position": plan["position"],
                        "team": row.get("team"), "proj": None, "injury": row.get("injury") or ""},
             "out": out, "position": plan["position"], "player_id": first["player_id"],
-            "points": plan["gain"], "bid": None, "win_delta": None, "compare": None}
+            "points": plan["gain"], "price": None, "trend": None, "win_delta": None, "compare": None}
 
 
 @router.get("/alerts")

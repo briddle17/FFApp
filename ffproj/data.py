@@ -80,6 +80,11 @@ def load_injuries(season: int, force: bool = False) -> pd.DataFrame:
     return _optional_season_frame("injuries", season, force)
 
 
+def load_snap_counts(season: int, force: bool = False) -> pd.DataFrame:
+    """Offensive snaps per player-game (PFR ids; ffproj.usage maps them to gsis ids). Empty if not published."""
+    return _optional_season_frame("snap_counts", season, force)
+
+
 def load_roster_weekly(season: int, force: bool = False) -> pd.DataFrame:
     return _optional_season_frame("roster_weekly", season, force)
 

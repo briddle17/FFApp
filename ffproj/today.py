@@ -5,7 +5,7 @@ Sources. This module only collects and prices; the moves come from engines that 
              inactive or bye-week starter is tagged as an injury swap, so the lineup alerts and the
              optimizer don't both report it.
     pickup   the waiver wire's best adds (ffproj.waivers lineup gain), each with the drop advisor's cut and,
-             in FAAB leagues, the FAAB advisor's bid.
+             in FAAB leagues, the FAAB advisor's expected price.
     stream   each streaming plan's first add (D/ST, K, TE, QB), with its own drop.
 
 Pricing. One season simulation (season.week_scores, common random numbers) plays out the rest of the season
@@ -221,7 +221,7 @@ def rank(moves: list[dict], priced: dict | None, unit: str) -> list[dict]:
             ranked.append(m)
         else:
             lead["alternatives"].append({k: m[k] for k in ("id", "kind", "title", "detail", "value", "title_delta",
-                                                           "win_delta", "bid") if k in m})
+                                                           "win_delta", "price") if k in m})
     return ranked
 
 

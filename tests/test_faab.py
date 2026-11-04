@@ -1,132 +1,14 @@
+import numpy as np
+import pandas as pd
 import pytest
+from sklearn.ensemble import HistGradientBoostingRegressor
 
 from ffproj import faab as F
 from ffproj.simcore import Scorer
 from test_drops import _projs
 from test_optimizer import _league, _team
 
-
-def _rival(p_bid=1.0, wtp=10.0, left=50.0):
-    return {"p_bid": p_bid, "wtp": wtp, "faab_left": left}
-
-
-def _gains(me_ros, rivals_ros):
-    """One candidate "x": my rest-of-season gain and each rival's (over a 10-week horizon)."""
-    return {"x": {"me": me_ros} | rivals_ros}
-
-
 NAMES = {"me": "Me", "r1": "Rival1", "r2": "Rival2"}
-
-
-# ---------------------------------------------------------------- willingness / win chance
-
-def test_willingness_zero_without_budget_or_gain():
-    assert F.willingness(5.0, 0) == 0.0 and F.willingness(5.0, None) == 0.0
-    assert F.willingness(0.0, 100) == 0.0 and F.willingness(-3.0, 100) == 0.0
-
-
-def test_willingness_scales_with_gain_and_caps_at_budget():
-    assert F.willingness(F.FULL_PPW / 4, 80) == pytest.approx(20.0)
-    assert F.willingness(F.FULL_PPW * 3, 80) == pytest.approx(80.0)
-
-
-def test_p_below_and_win_chance_are_monotone_in_the_bid():
-    ps = [F.p_below(b, 10.0, 100.0) for b in range(0, 40)]
-    assert all(a <= b + 1e-12 for a, b in zip(ps, ps[1:]))
-    rivals = [_rival(0.8, 8.0), _rival(0.6, 15.0, 40.0)]
-    ws = [F.win_chance(b, rivals) for b in range(0, 60)]
-    assert all(a <= b + 1e-12 for a, b in zip(ws, ws[1:]))
-
-
-def test_bid_above_a_rivals_budget_always_beats_him():
-    assert F.p_below(21, 30.0, 20.0) == 1.0
-    assert F.win_chance(21, [_rival(1.0, 30.0, 20.0)]) == 1.0
-
-
-def test_no_rivals_wins_and_a_rival_who_never_bids_never_matters():
-    assert F.win_chance(0, []) == 1.0
-    assert F.win_chance(0, [_rival(p_bid=0.0)]) == 1.0
-    assert F.win_chance(3, [_rival(p_bid=0.0, wtp=1000.0)]) == 1.0
-
-
-def test_p_below_with_no_willingness():
-    assert F.p_below(1, 0.0, 10.0) == 1.0 and F.p_below(0, 0.0, 10.0) == 0.0
-
-
-# ---------------------------------------------------------------- advise
-
-def test_no_rivals_who_would_start_him_means_the_minimum_bid():
-    adv = F.advise(_gains(40.0, {"r1": 0.0}), "me", {"me": 100, "r1": 100}, 10, NAMES)["x"]
-    assert adv["bid"] == {"low": 0, "fair": 0, "high": 0} and adv["win"]["fair"] == 1.0
-    assert adv["no_need"] == 1 and not adv["capped"] and "minimum bid" in adv["why"]
-    floor = F.advise(_gains(40.0, {"r1": 0.0}), "me", {"me": 100, "r1": 100}, 10, NAMES, min_bid=1)["x"]
-    assert floor["bid"] == {"low": 1, "fair": 1, "high": 1}
-
-
-def test_a_player_who_wouldnt_make_your_lineup_gets_the_floor_bid():
-    g = _gains(0.5, {"r1": 80.0})  # 0.05 pts/week for me, a lot for r1
-    adv = F.advise(g, "me", {"me": 100, "r1": 100}, 10, NAMES, min_bid=1)["x"]
-    assert adv["bid"] == {"low": 1, "fair": 1, "high": 1}
-    assert "wouldn't make your lineup" in adv["why"] and not adv["capped"]
-
-
-def test_strong_rival_orders_bids_and_win_chances():
-    g = _gains(150.0, {"r1": 150.0})
-    habit = {"r1": {"activity": 1.0, "claims": 3.0}}
-    adv = F.advise(g, "me", {"me": 100, "r1": 100}, 10, NAMES, habit=habit, rate=1.0)["x"]
-    b, w = adv["bid"], adv["win"]
-    assert 1 <= b["low"] <= b["fair"] <= b["high"] <= 100
-    assert w["low"] <= w["fair"] <= w["high"]
-    assert w["high"] >= F.WIN_HIGH or b["high"] == 100
-    assert adv["rivals"][0]["name"] == "Rival1" and adv["rivals"][0]["threat"] in ("threat", "minor", "low_budget")
-
-
-def test_round_bids_are_bumped_to_odd_when_the_budget_allows():
-    assert F._odd(5, 100) == 6 and F._odd(10, 100) == 11
-    assert F._odd(5, 5) == 5 and F._odd(7, 100) == 7 and F._odd(1, 100) == 1
-
-
-def test_capped_when_he_is_worth_little_to_you_but_a_lot_to_rivals():
-    g = _gains(5.0, {"r1": 200.0, "r2": 200.0})  # 0.5 pts/week for me: just above MIN_PPW
-    habit = {t: {"activity": 1.0, "claims": 3.0} for t in ("r1", "r2")}
-    adv = F.advise(g, "me", {"me": 100, "r1": 100, "r2": 100}, 10, NAMES, habit=habit, rate=1.0)["x"]
-    assert adv["capped"] and adv["bid"]["fair"] <= adv["worth_to_you"]
-    assert adv["bid"]["low"] <= adv["bid"]["fair"] and "most he's worth" in adv["why"]
-
-
-def test_rivals_with_no_budget_count_as_no_need():
-    g = _gains(100.0, {"r1": 100.0, "r2": 100.0})
-    adv = F.advise(g, "me", {"me": 100, "r1": 0, "r2": None}, 10, NAMES)["x"]
-    assert adv["no_need"] == 2 and adv["rivals"] == [] and adv["bid"]["fair"] == 0
-
-
-# ---------------------------------------------------------------- habits / rival_rate
-
-BIDS = [
-    {"week": 1, "player_id": "p1", "sleeper_id": "s1", "team_id": "a", "bid": 5, "status": "complete"},
-    {"week": 1, "player_id": "p1", "sleeper_id": "s1", "team_id": "b", "bid": 3, "status": "failed"},
-    {"week": 1, "player_id": "p2", "sleeper_id": "s2", "team_id": "a", "bid": 2, "status": "complete"},
-    {"week": 2, "player_id": None, "sleeper_id": "s3", "team_id": "a", "bid": 1, "status": "complete"},
-    {"week": 5, "player_id": "p9", "sleeper_id": "s9", "team_id": "b", "bid": 9, "status": "complete"},  # future
-]
-
-
-def test_habits_from_history():
-    h = F.habits(BIDS, ["a", "b", "c"], week=4)  # 3 past waiver weeks (1-3)
-    assert h["a"]["activity"] == pytest.approx(2 / 3) and h["a"]["claims"] == pytest.approx(3 / 2)
-    assert h["b"]["activity"] == pytest.approx(1 / 3) and h["b"]["claims"] == 1.0  # week-5 bid ignored
-    assert h["c"] == {"activity": 0.0, "claims": F.CLAIMS_DEFAULT}
-
-
-def test_habits_default_without_history():
-    d = {"activity": F.ACTIVITY_DEFAULT, "claims": F.CLAIMS_DEFAULT}
-    assert F.habits([], ["a"], 4) == {"a": d} and F.habits(BIDS, ["a"], 1) == {"a": d}
-
-
-def test_rival_rate_counts_claims_beyond_the_winners():
-    # 4 past claims on 3 distinct (week, player) pairs -> 1 extra claim over 3 players.
-    assert F.rival_rate(BIDS, 4) == pytest.approx(1 / 3)
-    assert F.rival_rate([], 4) == F.RIVAL_RATE_DEFAULT and F.rival_rate(BIDS, 1) == F.RIVAL_RATE_DEFAULT
 
 
 # ---------------------------------------------------------------- worth
@@ -150,6 +32,87 @@ def test_worth_skips_teams_that_already_own_him():
     assert F.worth(sc, {"A": ["a_wr"]}, ["a_wr"], [])["a_wr"] == {}
 
 
+# ---------------------------------------------------------------- price model
+
+def _fit(q, X, y):
+    return HistGradientBoostingRegressor(loss="quantile", quantile=q, max_iter=15, max_leaf_nodes=6,
+                                         min_samples_leaf=5, random_state=0).fit(X, y)
+
+
+def test_exported_trees_predict_exactly_like_sklearn_including_missing_values():
+    rng = np.random.default_rng(0)
+    X = pd.DataFrame(rng.normal(size=(300, len(F.PRICE_FEATURES))), columns=F.PRICE_FEATURES)
+    X.iloc[::7, 3] = np.nan                      # missing values must take the same branch
+    y = np.log1p(np.abs(X.iloc[:, 0].fillna(0) * 3 + rng.normal(size=300)))
+    model = {"features": F.PRICE_FEATURES, "quantiles": {}}
+    fitted = {}
+    for name, q in (("lo", 0.1), ("mid", 0.5), ("hi", 0.9)):
+        fitted[name] = _fit(q, X, y)
+        model["quantiles"][name] = F.export_trees(fitted[name])
+    p = F.predict_price(X, model)
+    for name, m in fitted.items():
+        assert np.allclose(p[name], np.clip(np.expm1(m.predict(X)) / 100, 0, 1), atol=1e-12)
+    # Columns are matched by name, not position.
+    shuffled = F.predict_price(X[list(reversed(F.PRICE_FEATURES))], model)
+    assert np.allclose(shuffled["mid"], p["mid"])
+
+
+def test_predict_price_is_none_without_the_artifact(tmp_path):
+    F._model.cache_clear()
+    try:
+        assert F._model(str(tmp_path / "missing.json")) is None
+    finally:
+        F._model.cache_clear()
+
+
+def test_shipped_artifact_matches_the_feature_list():
+    m = F._model()
+    if m is None:
+        pytest.skip("artifacts/faab_price.json not built (scripts/train_faab_price.py)")
+    assert m["features"] == F.PRICE_FEATURES and set(m["quantiles"]) == {"lo", "mid", "hi"}
+    X = F.feature_frame([F.player_features({"n_games": 6, "pts_rec": 12.0, "snap_rec": 0.7}, "RB", True, 3)
+                         | F.league_features([], 9, 12, 100, "redraft", 0.5, 0.0, False)])
+    p = F.predict_price(X)
+    assert 0 <= p["lo"][0] <= p["mid"][0] <= p["hi"][0] <= 1
+
+
+def test_league_features_use_only_earlier_winning_bids():
+    bids = [{"week": 2, "bid": 10.0, "status": "complete"}, {"week": 3, "bid": 30.0, "status": "complete"},
+            {"week": 3, "bid": 40.0, "status": "failed"}, {"week": 9, "bid": 90.0, "status": "complete"}]
+    f = F.league_features(bids, 9, 10, 100, "dynasty", 1.0, 0.5, True)
+    assert f["lg_n"] == 2 and f["lg_median"] == pytest.approx(0.2) and f["lg_spent"] == pytest.approx(40 / 1000)
+    assert f["type_dynasty"] == 1 and f["type_redraft"] == 0 and f["superflex"] == 1 and f["te_prem"] == 0.5
+    assert np.isnan(F.league_features([], 9, 10, 100, "redraft", 0, 0, False)["lg_median"])
+
+
+def test_player_features_one_hot_position_and_default_draft_round():
+    f = F.player_features({"pts_rec": 5.0, "team": "BUF", "unused": 1}, "TE", False, None)
+    assert f["pos_TE"] == 1 and f["pos_RB"] == 0 and f["draft_round"] == 8 and f["pts_rec"] == 5.0
+    assert "team" not in f and "unused" not in f
+
+
+# ---------------------------------------------------------------- the advice
+
+def test_advise_reports_worth_rivals_price_and_trend():
+    gains = {"x": {"me": 20.0, "r1": 10.0, "r2": 0.5}}
+    out = F.advise(gains, "me", {"me": 40, "r1": 60, "r2": 90}, 10, NAMES,
+                   prices={"x": {"lo": 0.01, "mid": 0.05, "hi": 0.2}},
+                   trends={"x": {"label": "Snap share", "from": 0.3, "to": 0.7}}, budget=100)["x"]
+    assert out["gain_ppw"] == pytest.approx(2.0)
+    assert [r["team_id"] for r in out["rivals"]] == ["r1"]        # r2 gains 0.05 a week: he'd bench him
+    assert out["richer_rivals"] == 1
+    assert out["price"]["mid"] == 5 and out["price"]["lo"] == 1 and out["price"]["hi"] == 20
+    assert "2.0 lineup points a week" in out["why"] and "about $5" in out["why"] and "snap share 30% → 70%" in out["why"]
+
+
+def test_advise_without_price_or_need():
+    out = F.advise({"x": {"me": 1.0}}, "me", {"me": 10}, 10, NAMES)["x"]
+    assert out["price"] is None and out["rivals"] == [] and "wouldn't make your lineup" in out["why"]
+    free = F.advise({"x": {"me": 10.0}}, "me", {"me": 10}, 10, NAMES, prices={"x": {"lo": 0, "mid": 0, "hi": 0.04}},
+                    budget=100)["x"]
+    assert "usually go for $0" in free["why"] and "up to $4" in free["why"]
+
+
 # ---------------------------------------------------------------- history_summary
 
 def test_history_summary():
@@ -162,3 +125,13 @@ def test_history_summary():
     assert s["median"] == pytest.approx(6.5) and s["max"] == 30.0 and s["share_median"] == pytest.approx(0.065)
     assert [t["bid"] for t in s["top"]] == [30, 20, 10, 3, 2] and s["top"][0]["team"] == "Alpha"
     assert F.history_summary(bids, {}, None)["share_median"] is None
+
+
+def test_history_by_position_counts_contested_claims():
+    bids = [{"week": 3, "player_id": "rb1", "team_id": "a", "bid": 12.0, "status": "complete"},
+            {"week": 3, "player_id": "rb1", "team_id": "b", "bid": 8.0, "status": "failed"},
+            {"week": 4, "player_id": "rb2", "team_id": "a", "bid": 4.0, "status": "complete"},
+            {"week": 4, "player_id": "wr1", "team_id": "b", "bid": 1.0, "status": "complete"}]
+    s = F.history_summary(bids, {}, 100, {"rb1": "RB", "rb2": "RB", "wr1": "WR"})["by_position"]
+    assert s["RB"] == {"n": 2, "median": 8.0, "max": 12.0, "contested": 0.5}
+    assert s["WR"]["n"] == 1 and s["WR"]["contested"] == 0

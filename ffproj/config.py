@@ -21,6 +21,7 @@ URLS = {
     "team_week": NFLVERSE + "/stats_team/stats_team_week_{season}.parquet",
     "injuries": NFLVERSE + "/injuries/injuries_{season}.parquet",
     "roster_weekly": NFLVERSE + "/weekly_rosters/roster_weekly_{season}.parquet",
+    "snap_counts": NFLVERSE + "/snap_counts/snap_counts_{season}.parquet",
     "games": NFLVERSE + "/schedules/games.csv",
     "player_ids": "https://github.com/dynastyprocess/data/raw/master/files/db_playerids.csv",
 }
