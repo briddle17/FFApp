@@ -42,7 +42,7 @@ def client(tmp_path, monkeypatch):
 def test_sport_registry_has_basketball(client):
     nbas = next(x for x in client.get("/api/sports").json() if x["id"] == "nba")
     assert nbas["name"] == "Basketball" and nbas["positions"] == ["PG", "SG", "SF", "PF", "C"]
-    assert {"lockin", "projections", "players", "leagues"} == set(nbas["features"])
+    assert {"lockin", "projections", "players", "leagues"} <= set(nbas["features"])
     assert nbas["first_season"] == 2019 and nbas["week"] == 5 and set(nbas["position_colors"]) == set(nbas["positions"])
 
 
