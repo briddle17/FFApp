@@ -95,6 +95,10 @@ export interface PlayerRow {
   tshare: number | null;
   cshare: number | null;
   qshare: number | null;
+  /** Basketball only (null/absent for football): games left this week, value of a locked slot, projected minutes. */
+  games?: number | null;
+  ev_lock?: number | null;
+  min?: number | null;
 }
 
 export interface ProjectionsResponse {
@@ -121,7 +125,18 @@ export interface Breakdown {
 
 export interface GameLogRow {
   season: number;
-  week: number;
+  /** Null for some basketball rows (they carry `date` instead). */
+  week: number | null;
+  /** Basketball: game date (YYYY-MM-DD) and box-score line. */
+  date?: string | null;
+  minutes?: number | null;
+  pts?: number | null;
+  reb?: number | null;
+  ast?: number | null;
+  stl?: number | null;
+  blk?: number | null;
+  tov?: number | null;
+  tpm?: number | null;
   team: string | null;
   opp: string | null;
   points: number | null;
@@ -146,6 +161,8 @@ export interface PlayerDetail {
   player: PlayerRow;
   breakdown: Breakdown;
   game_log: GameLogRow[];
+  /** Basketball only. */
+  nba?: NbaPlayerExtra;
 }
 
 // ----------------------------------------------------------------------------- leagues
@@ -1395,3 +1412,136 @@ export interface ReceiptsBaselineResponse {
   /** Earlier seasons found but not graded (before the model's holdout, or your team couldn't be matched). */
   skipped: number[];
 }
+
+// ----------------------------------------------------------------------------- basketball (GET /api/nba/*)
+// Captured from real responses (docs/NBA_API.md). Times are naive ISO strings in US Eastern.
+
+export interface NbaPlayerRef {
+  id: string;
+  name: string;
+  team: string | null;
+  positions: string[];
+  injury: string | null;
+}
+
+export type NbaGameStatus = "final" | "live" | "no_box" | "future";
+
+export interface NbaProj { mean: number; p10: number; p90: number }
+
+export interface NbaGame {
+  game_id: string;
+  date: string;
+  tip: string;
+  opp: string;
+  home: boolean;
+  status: NbaGameStatus;
+  points: number | null;
+  /** He was in a starting slot during this game (inferred). */
+  started: boolean;
+  /** Running total of a live game, when known. */
+  partial: number | null;
+  p_play: number | null;
+  proj: NbaProj | null;
+}
+
+export interface NbaLockedGame extends NbaGame {
+  source: "inferred" | "manual";
+  confidence: "exact" | "approximate" | "likely" | "recorded";
+  inferred: boolean;
+  note: string;
+}
+
+/** "unknown" is coded defensively: the backend may mark a possible lock it cannot confirm. */
+export type NbaSlotState = "locked" | "pending" | "live" | "open" | "empty" | "unknown";
+
+export interface NbaSlot {
+  index: number;
+  slot: string;
+  player: NbaPlayerRef | null;
+  state: NbaSlotState;
+  credited: number;
+  locked_game: NbaLockedGame | null;
+  games: NbaGame[];
+  notes: string[];
+}
+
+export interface NbaRecommendation {
+  slot_index: number;
+  slot: string;
+  player_id: string;
+  name: string;
+  game: NbaGame;
+  score: number;
+  action: "LOCK" | "WAIT";
+  ev_action: "LOCK" | "WAIT";
+  p_win_lock: number;
+  p_win_wait: number;
+  p_win_defer: number;
+  ev_lock: number;
+  ev_wait: number;
+  v_next: number;
+  /** His next tipoff; null when no game is left (locking only secures the slot). */
+  deadline: string | null;
+  reason: string;
+}
+
+export interface NbaTotal { mean: number; sd: number; q05: number; q25: number; q50: number; q75: number; q95: number }
+
+export interface NbaTeamSide { roster_id: string; name: string; banked: number }
+
+export interface NbaLineupPick { slot_index: number; slot: string; player_id: string; name: string }
+
+export interface NbaBenchPlayer { player: NbaPlayerRef; games: NbaGame[] }
+
+export interface NbaLockinResponse {
+  league: string;
+  season: number;
+  week: number;
+  now: string;
+  me: NbaTeamSide;
+  opponent: NbaTeamSide;
+  p_win: number;
+  total: NbaTotal;
+  opp_total: NbaTotal;
+  slots: NbaSlot[];
+  opponent_slots: NbaSlot[];
+  recommendations: NbaRecommendation[];
+  lineup: { day: string | null; slots: NbaLineupPick[] };
+  bench: NbaBenchPlayer[];
+  warnings: string[];
+  freshness: {
+    box_through: string | null;
+    model_fitted_on: string | null;
+    n_sim: number;
+    advise_seconds: number;
+    box_sources: string[];
+    games_missing_box: string[];
+  };
+}
+
+export interface NbaLockIn {
+  league: string;
+  player_id: string;
+  game_date: string;
+  week?: number | null;
+  points?: number | null;
+}
+
+export interface NbaLockResponse {
+  ok: boolean;
+  lock: { week: number; slot: string; player_id: string; game_date: string; points: number };
+}
+
+export interface NbaUpcomingGame {
+  game_id: string;
+  tipoff: string;
+  opp: string;
+  home: boolean;
+  p_play: number;
+  mean: number;
+  p10: number;
+  p90: number;
+  events: { dd: number; td: number; p40: number; p50: number };
+}
+
+export interface NbaPlayerExtra { upcoming: NbaUpcomingGame[]; ev_lock: number | null; games: number }

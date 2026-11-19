@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useMemo, type ReactNode } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
+import { homePage } from "./pages";
 import { api, type Ctx } from "@/lib/api";
 import type { LeagueSetting, Settings, Sport } from "@/lib/types";
 import { ErrorState } from "@/components/ui/States";
@@ -151,7 +152,11 @@ function Resolved({ sports, settings, children }: { sports: Sport[]; settings: S
         lsSet(LS_SCORING, JSON.stringify(s));
         patch(s.kind === "league" ? { league: s.value, scoring: null } : { scoring: s.value, league: null });
       },
-      setSport: (id) => { lsSet(LS_SPORT, id); navigate(href(`/${id}/today`, { league: null, scoring: null })); },
+      setSport: (id) => {
+        lsSet(LS_SPORT, id);
+        const target = sports.find((x) => x.id === id);
+        navigate(href(`/${id}/${(target && homePage(target.features)?.path) ?? "today"}`, { league: null, scoring: null }));
+      },
       href,
       sportHref: (rel, extra) => href(`/${sport.id}/${rel}`, extra),
       color: (pos) => (pos && sport.position_colors[pos]) || "#94a3b8",

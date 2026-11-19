@@ -1,7 +1,7 @@
 import { lazy, type ComponentType, type LazyExoticComponent } from "react";
 import {
-  ArrowLeftRight, BarChart3, ClipboardCheck, CalendarRange, FlaskConical, Gem, History, Link2, ListChecks, Scale, Swords, Table2, Trophy, UserPlus,
-  UserRound, Wand2, type LucideIcon,
+  ArrowLeftRight, BarChart3, Lock, ClipboardCheck, CalendarRange, FlaskConical, Gem, History, Link2, ListChecks, Scale, Swords, Table2, Trophy, UserPlus,
+  UserRound, Wand2, createLucideIcon, type LucideIcon,
 } from "lucide-react";
 
 /**
@@ -31,6 +31,11 @@ export interface PageDef {
 }
 
 export const PAGES: PageDef[] = [
+  {
+    id: "lockin", path: "lockin", label: "Lock-In", icon: Lock, section: "Overview",
+    feature: "lockin", scope: "sport", context: "full",
+    description: "Which scores to lock this week, and when", component: lazy(() => import("@/pages/LockIn")),
+  },
   {
     id: "today", path: "today", label: "Today", icon: ListChecks, section: "Overview",
     feature: "today", scope: "sport", context: "full",
@@ -109,7 +114,17 @@ export const PAGES: PageDef[] = [
 ];
 
 export const BRAND_ICON: LucideIcon = BarChart3;
-export const SPORT_ICONS: Record<string, LucideIcon> = { trophy: Trophy };
+/** lucide 1.x dropped its brand icons (no "dribbble"), so the basketball is drawn here in lucide's own stroke style. */
+const Basketball = createLucideIcon("basketball", [
+  ["circle", { cx: "12", cy: "12", r: "10", key: "ring" }],
+  ["path", { d: "M12 2v20", key: "v" }],
+  ["path", { d: "M2 12h20", key: "h" }],
+  ["path", { d: "M4.9 4.9c3.4 3 3.4 11.2 0 14.2", key: "l" }],
+  ["path", { d: "M19.1 4.9c-3.4 3-3.4 11.2 0 14.2", key: "r" }],
+]);
+
+/** Keyed by the sport's `icon` name from GET /api/sports. */
+export const SPORT_ICONS: Record<string, LucideIcon> = { trophy: Trophy, dribbble: Basketball };
 
 export function pagePath(p: PageDef, sportId: string): string {
   return p.scope === "global" ? `/${p.path}` : `/${sportId}/${p.path}`;
@@ -118,6 +133,11 @@ export function pagePath(p: PageDef, sportId: string): string {
 /** Pages visible for a sport (feature-gated; global pages are always visible). */
 export function pagesFor(features: string[]): PageDef[] {
   return PAGES.filter((p) => p.scope === "global" || features.includes(p.feature));
+}
+
+/** First page in a sport's nav: where the sport switcher and the home route land (Today for football, Lock-In for basketball). */
+export function homePage(features: string[]): PageDef | undefined {
+  return pagesFor(features).find((p) => p.scope === "sport" && p.nav !== false);
 }
 
 /** Nav sections in registry order. */
