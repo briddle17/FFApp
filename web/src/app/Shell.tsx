@@ -133,7 +133,9 @@ function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
         ))}
       </nav>
       <div className="rounded-xl border border-line bg-surface-2 p-3 text-[12px] text-muted">
-        Data: nflverse + Vegas lines. Projections refresh every 15 minutes.
+        {sport.id === "nba"
+          ? "Data: ESPN box scores (sportsdataverse) + Sleeper. Projections refresh every 15 minutes."
+          : "Data: nflverse + Vegas lines. Projections refresh every 15 minutes."}
         <div className="mt-1.5 text-subtle" title="App version (alpha: features and numbers may still change)">v{__APP_VERSION__}</div>
       </div>
     </div>

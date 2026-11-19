@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useMemo, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, type ReactNode } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { homePage } from "./pages";
@@ -87,7 +87,13 @@ function Resolved({ sports, settings, children }: { sports: Sport[]; settings: S
   const [params, setParams] = useSearchParams();
 
   const first = location.pathname.split("/")[1];
-  const sport = sports.find((s) => s.id === first) ?? sports.find((s) => s.id === ls(LS_SPORT)) ?? sports[0];
+  // Global pages (/leagues) have no sport in the path: ?sport=, then the last sport page visited, then the only
+  // sport that has saved leagues, then the first sport.
+  const withLeagues = [...new Set(settings.leagues.map((l) => l.sport))];
+  const sport =
+    sports.find((s) => s.id === first) ?? sports.find((s) => s.id === params.get("sport")) ?? sports.find((s) => s.id === ls(LS_SPORT)) ??
+    (withLeagues.length === 1 ? sports.find((s) => s.id === withLeagues[0]) : undefined) ?? sports[0];
+  useEffect(() => { if (sports.some((s) => s.id === first)) lsSet(LS_SPORT, first); }, [sports, first]);
   const leagues = useMemo(() => settings.leagues.filter((l) => l.sport === sport.id), [settings, sport.id]);
   const defaultLeague = leagues.find((l) => l.key === settings.default) ?? null;
 

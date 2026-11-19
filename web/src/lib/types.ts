@@ -1463,6 +1463,8 @@ export interface NbaSlot {
   locked_game: NbaLockedGame | null;
   games: NbaGame[];
   notes: string[];
+  /** Set when Sleeper still shows an earlier score but a lock cannot be concluded yet. */
+  lock_question?: string | null;
 }
 
 export interface NbaRecommendation {
@@ -1483,6 +1485,9 @@ export interface NbaRecommendation {
   /** His next tipoff; null when no game is left (locking only secures the slot). */
   deadline: string | null;
   reason: string;
+  /** Optional (backend may add): true when the "did you already lock it?" prompt applies to this card. */
+  ask_lock?: boolean;
+  lock_question?: string | null;
 }
 
 export interface NbaTotal { mean: number; sd: number; q05: number; q25: number; q50: number; q75: number; q95: number }

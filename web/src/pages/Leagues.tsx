@@ -1,4 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
+import { useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Check, KeyRound, Link2, Search, Star, Trash2, UserRound } from "lucide-react";
 import { api } from "@/lib/api";
@@ -111,7 +112,7 @@ function SleeperAdd() {
 
   return (
     <Card>
-      <SectionTitle title={`Add a Sleeper ${sport.name.toLowerCase()} league`} hint={`Public API, no password needed. Your username also identifies which team is yours. Leagues are saved as ${sport.name.toLowerCase()} leagues; switch sport in the sidebar to add another kind.`} />
+      <SectionTitle title={`Add a Sleeper ${sport.name.toLowerCase()} league`} hint={`Public API, no password needed. Your username also identifies which team is yours. Leagues are saved as ${sport.name.toLowerCase()} leagues; use the sport toggle above to add another kind.`} />
       <form onSubmit={submit} className="flex flex-wrap items-end gap-2">
         <Field label="Sleeper username" className="min-w-0 flex-1 basis-56">
           <TextInput label="Sleeper username" icon={<UserRound className="size-4" aria-hidden />} value={username} onChange={(e) => setUsername(e.target.value)} placeholder="e.g. Briddle17" autoComplete="off" />
@@ -194,7 +195,8 @@ function EspnAdd() {
 
 export default function Leagues() {
   useTitle("Leagues");
-  const { settings, sport } = useApp();
+  const { settings, sport, sports } = useApp();
+  const [, setParams] = useSearchParams();
   const [pick, setTab] = useState<"sleeper" | "espn">("sleeper");
   // ESPN support is football only; the basketball engine reads Sleeper leagues.
   const tab = sport.id === "nfl" ? pick : "sleeper";
@@ -207,6 +209,20 @@ export default function Leagues() {
         description="Connect the leagues you play in. Scoring rules and rosters sync automatically."
         meta={settings.sleeper_username ? <Badge><UserRound className="size-3" aria-hidden />Sleeper: {settings.sleeper_username}</Badge> : undefined}
       />
+      {sports.length > 1 && (
+        <div className="mb-4 flex flex-wrap items-center gap-2">
+          <span className="text-[13px] text-muted">Adding leagues for</span>
+          <Segmented
+            label="Sport"
+            value={sport.id}
+            onChange={(id) => {
+              try { localStorage.setItem("ff.sport", id); } catch { /* storage unavailable */ }
+              setParams((p) => { const n = new URLSearchParams(p); n.set("sport", id); return n; }, { replace: true });
+            }}
+            options={sports.map((s) => ({ value: s.id, label: s.name }))}
+          />
+        </div>
+      )}
       {q.isError && <ErrorState error={q.error} onRetry={() => q.refetch()} />}
       <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]">
         <SavedLeagues />

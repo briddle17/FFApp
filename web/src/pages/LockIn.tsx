@@ -94,6 +94,7 @@ function Choice({ label, win, ev, picked }: { label: string; win: number; ev: nu
       <div className={cn("text-[11px] font-semibold uppercase tracking-wide", picked ? "text-accent" : "text-muted")}>{label}</div>
       <div className="num text-lg font-bold leading-tight">{pct(win, 1)}<span className="ml-1 text-[11px] font-medium text-muted">to win</span></div>
       <div className="num text-[12px] text-muted">{pts(ev)} expected pts</div>
+      {picked && <div className="mt-1 text-[11px] font-semibold text-accent">Recommended plan</div>}
     </div>
   );
 }
@@ -107,7 +108,11 @@ function DecisionCard({ r, slot, now, league, week }: { r: NbaRecommendation; sl
   const left = r.deadline && now !== null ? parse(r.deadline) - now : null;
   const urgent = left !== null && left < 3_600_000;
   const soon = left !== null && left < 3 * 3_600_000;
+  // Marked by the call itself: win chances on a card are for the whole week given the earlier calls, so several
+  // cards can show the same number and a card's chosen option need not equal the headline P(win) exactly.
   const isLock = r.action === "LOCK";
+  const ask = r.ask_lock ?? !!(r.lock_question ?? slot?.lock_question);
+  const question = r.lock_question ?? slot?.lock_question ?? "Sleeper still shows an earlier score for this slot. Did you already lock it?";
   const evDiffers = r.ev_action !== r.action;
 
   return (
@@ -135,10 +140,7 @@ function DecisionCard({ r, slot, now, league, week }: { r: NbaRecommendation; sl
         </div>
       </div>
 
-      <p className="mt-3 text-[13px]">
-        Lock if his score is at least <span className="num font-semibold">{pts(r.v_next)}</span>
-        <span className="text-muted"> (what playing on is worth)</span>.
-      </p>
+      <p className="mt-3 text-[14px] leading-relaxed">{r.reason}</p>
 
       <div className="mt-3 grid grid-cols-2 gap-2">
         <Choice label="Lock it" win={r.p_win_lock} ev={r.ev_lock} picked={isLock} />
@@ -156,12 +158,12 @@ function DecisionCard({ r, slot, now, league, week }: { r: NbaRecommendation; sl
         )}
       </div>
 
-      <p className="mt-2 text-[13px] leading-relaxed text-muted">{r.reason}</p>
-
-      <p className="mt-3 text-[12px] text-subtle">
-        Sleeper still shows an earlier score for this slot. Did you already lock it? If so, tell us below so we stop advising on it.
+      <p className="num mt-2 text-[12px] text-subtle">
+        Lock if his score is at least {pts(r.v_next)} (what playing on is worth). Win chances are for the whole week, given the earlier calls.
       </p>
-      <div className="mt-2 flex flex-wrap items-center gap-3 border-t border-line pt-3">
+
+      {ask && <p className="mt-3 rounded-md bg-warn-soft px-2.5 py-1.5 text-[12px] text-warn">{question}</p>}
+      <div className="mt-3 flex flex-wrap items-center gap-3 border-t border-line pt-3">
         <Button size="sm" icon={<CheckCircle2 className="size-3.5" aria-hidden />} loading={lock.isPending} onClick={() => lock.mutate()}>
           I already locked this
         </Button>
