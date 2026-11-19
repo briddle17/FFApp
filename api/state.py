@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import threading
 import time
+from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable
 
 import numpy as np
@@ -17,34 +19,178 @@ from ffproj.data import (load_games, load_history, load_player_ids, load_player_
 from ffproj.live import load_variance, player_pool, project_week
 from ffproj.scoring import Scoring, preset
 
-_lock = threading.RLock()
-_cache: dict[tuple, tuple[float, Any]] = {}
+# ---------------------------------------------------------------------------- the cache
+#
+# Built to be safe under concurrent requests (the old one held ONE lock while computing, so a 25 s season context
+# froze every other request, even warm hits; docs/DECISIONS.md "Cache: per-key single-flight + SWR"):
+#   * the dict lock is held for microseconds, never while a build runs;
+#   * each key has its own lock, so two requests for the same cold key compute it once and other keys never wait;
+#   * stale-while-revalidate (`stale_for`): past its ttl an entry is still served, instantly, while ONE background
+#     thread rebuilds it; only an entry older than ttl + stale_for makes a request wait for a build;
+#   * bounded: an LRU cap per size class (heavy objects get a smaller one) plus an age sweep; the loaded history is
+#     pinned (everything needs it).
+_lock = threading.Lock()                                   # guards the dicts below, never held while building
+_cache: "OrderedDict[tuple, tuple[float, float, Any]]" = OrderedDict()   # key -> (built at, expires at, value)
+_slots: dict[tuple, list] = {}                             # key -> [RLock, waiters] while someone builds it
+_refreshing: set[tuple] = set()                            # keys with a background rebuild in flight
+_failed: dict[tuple, float] = {}                           # key -> when its background rebuild last failed
+_epoch = 0                                                 # bumped by clear(): older builds must not store
+_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="swr")
+_stats = {"hits": 0, "stale": 0, "misses": 0, "evicted": 0}
+
+MAX_ENTRIES = 600
+MAX_HEAVY = 60
+RETRY_AFTER = 30.0          # seconds before a failed background rebuild is tried again (the stale value keeps serving)
+PINNED = frozenset({"history", "variance", "usage", "draft_info"})
+HEAVY = frozenset({"season_ctx", "needs", "trade_find", "analysis", "receipts_past", "proj_blend"})
+HEAVY_SUB = frozenset({("league", "nba", "bundle"), ("proj", "nba")})   # simulation samples live in these
+
+_version: tuple[float, float] = (0.0, 0.0)
 
 
 def code_version() -> float:
-    return max(f.stat().st_mtime for f in (ROOT / "ffproj").rglob("*.py"))
+    """Newest mtime of the engine's code. Walking the tree on every cache call cost ~0.4 s a request, so the answer
+    is reused for 2 seconds (an edit still invalidates every key within that)."""
+    global _version
+    now = time.time()
+    if now - _version[0] > 2.0:
+        _version = (now, max(f.stat().st_mtime for f in (ROOT / "ffproj").rglob("*.py")))
+    return _version[1]
 
 
-def cached(key: tuple, ttl: float, fn: Callable[[], Any]) -> Any:
-    key = key + (code_version(),)
+def _size_class(key: tuple) -> str:
+    if key[0] in PINNED:
+        return "pinned"
+    if key[0] in HEAVY or tuple(key[:3]) in HEAVY_SUB or tuple(key[:2]) in HEAVY_SUB:
+        return "heavy"
+    return "normal"
+
+
+def _store(fk: tuple, val: Any, ttl: float, stale_for: float, epoch: int) -> None:
     now = time.time()
     with _lock:
-        hit = _cache.get(key)
-        if hit and now - hit[0] < ttl:
-            return hit[1]
-        val = fn()
-        _cache[key] = (now, val)
-        return val
+        if epoch != _epoch:
+            return                      # clear() ran while this was building: the answer may be the old one
+        _cache[fk] = (now, now + (ttl + stale_for if ttl > 0 else 600), val)
+        _cache.move_to_end(fk)
+        _evict_locked(fk, now)
 
 
-def clear(prefix: str | None = None) -> None:
+def _evict_locked(fk: tuple, now: float) -> None:
+    """Drop expired entries, then the least recently used ones of this key's size class above its cap."""
+    cls = _size_class(fk)
+    if cls == "pinned":
+        return
+    for k in [k for k, (_, exp, _) in _cache.items() if exp and exp < now and _size_class(k) != "pinned"]:
+        _cache.pop(k, None)
+        _stats["evicted"] += 1
+    same = [k for k in _cache if _size_class(k) == cls]
+    for k in same[: max(0, len(same) - (MAX_HEAVY if cls == "heavy" else MAX_ENTRIES))]:
+        _cache.pop(k, None)
+        _stats["evicted"] += 1
+
+
+def _build(fk: tuple, ttl: float, stale_for: float, fn: Callable[[], Any]) -> Any:
+    """Compute `fk` under its own lock (single-flight): whoever waited reuses the first builder's answer."""
     with _lock:
-        for k in [k for k in _cache if prefix is None or k[0] == prefix]:
+        slot = _slots.setdefault(fk, [threading.RLock(), 0])   # RLock: a build asking for its own key must not deadlock
+        slot[1] += 1
+        epoch = _epoch
+    try:
+        with slot[0]:
+            with _lock:
+                hit = _cache.get(fk)
+            if hit and time.time() - hit[0] < ttl:
+                return hit[2]                                    # finished while we waited
+            _stats["misses"] += 1
+            val = fn()                                           # outside the dict lock: other keys keep flowing
+            _store(fk, val, ttl, stale_for, epoch)
+            return val
+    finally:
+        with _lock:
+            slot[1] -= 1
+            if slot[1] == 0:
+                _slots.pop(fk, None)
+
+
+def _refresh(fk: tuple, ttl: float, stale_for: float, fn: Callable[[], Any]) -> None:
+    """Rebuild a stale key on a worker thread (at most one per key). A failure keeps the stale value and retries
+    after RETRY_AFTER seconds."""
+    with _lock:
+        if fk in _refreshing or time.time() - _failed.get(fk, 0.0) < RETRY_AFTER:
+            return
+        _refreshing.add(fk)
+
+    def run():
+        try:
+            _build(fk, ttl, stale_for, fn)
+            _failed.pop(fk, None)
+        except Exception:
+            _failed[fk] = time.time()
+        finally:
+            with _lock:
+                _refreshing.discard(fk)
+    try:
+        _pool.submit(run)
+    except RuntimeError:                # interpreter shutting down
+        with _lock:
+            _refreshing.discard(fk)
+
+
+def cached(key: tuple, ttl: float, fn: Callable[[], Any], stale_for: float = 0.0) -> Any:
+    """`fn()` memoised for `ttl` seconds under `key` (plus the engine's code version). With `stale_for`, an entry
+    up to ttl + stale_for old is still returned immediately while a background thread rebuilds it; use it for the
+    expensive keys, where a slightly old answer beats a 20 s wait."""
+    fk = key + (code_version(),)
+    now = time.time()
+    with _lock:
+        hit = _cache.get(fk)
+        if hit and ttl > 0 and now - hit[0] < ttl:
+            _cache.move_to_end(fk)
+            _stats["hits"] += 1
+            return hit[2]
+        serve_stale = bool(hit and ttl > 0 and stale_for > 0 and now - hit[0] < ttl + stale_for)
+        if serve_stale:
+            _cache.move_to_end(fk)
+            _stats["stale"] += 1
+    if serve_stale:
+        _refresh(fk, ttl, stale_for, fn)
+        return hit[2]
+    return _build(fk, ttl, stale_for, fn)
+
+
+def clear(prefix: str | tuple | None = None) -> None:
+    """Drop cached entries: all, or those whose key starts with `prefix` (a namespace, or a tuple of leading parts)."""
+    global _epoch
+    pre = (prefix,) if isinstance(prefix, str) else prefix
+    with _lock:
+        _epoch += 1
+        for k in [k for k in _cache if pre is None or tuple(k[:len(pre)]) == pre]:
             _cache.pop(k, None)
+            _failed.pop(k, None)
+
+
+def stats() -> dict:
+    with _lock:
+        return {"entries": len(_cache), **_stats, "refreshing": len(_refreshing)}
+
+
+_fresh_at: dict[Any, float] = {}
+
+
+def fresh_ok(name: Any, min_gap: float = 30.0) -> bool:
+    """Throttle for `fresh=true` / Refresh: True (and starts the gap) if `name` was not forced within `min_gap`
+    seconds. A burst of taps then costs one rebuild, not one each."""
+    now = time.time()
+    with _lock:
+        if now - _fresh_at.get(name, 0.0) < min_gap:
+            return False
+        _fresh_at[name] = now
+        return True
 
 
 def history():
-    return cached(("history",), 3600, load_history)
+    return cached(("history",), 3600, load_history, stale_for=6 * 3600)
 
 
 def variance():
@@ -60,7 +206,7 @@ def usage(season: int) -> usage_mod.Usage:
         snaps = pd.concat([load_snap_counts(s) for s in seasons], ignore_index=True)
         rosters = pd.concat([load_roster_weekly(s) for s in seasons], ignore_index=True)
         return usage_mod.Usage(usage_mod.game_table(players[players.season.isin(seasons)], snaps, rosters))
-    return cached(("usage", season), 3600, build)
+    return cached(("usage", season), 3600, build, stale_for=6 * 3600)
 
 
 def draft_info() -> dict[str, tuple[float | None, float | None]]:
@@ -74,7 +220,7 @@ def draft_info() -> dict[str, tuple[float | None, float | None]]:
 
 def pool(season: int, week: int) -> pd.DataFrame:
     players, _, _ = history()
-    return cached(("pool", season, week), 3600, lambda: player_pool(season, week, players))
+    return cached(("pool", season, week), 3600, lambda: player_pool(season, week, players), stale_for=6 * 3600)
 
 
 def weekly_ecr(season: int, week: int):
@@ -125,7 +271,7 @@ def availability(season: int, week: int):
         weeks = list(range(week, ros.LAST_WEEK + 1))
         return injuries.build(season, week, weeks, pool(season, week), stats, load_games(), load_player_ids(),
                               sleeper=sleeper)
-    return cached(("availability", season, week), injuries.FEED_TTL, build)
+    return cached(("availability", season, week), injuries.FEED_TTL, build, stale_for=3600)
 
 
 def projections(season: int, week: int, scoring: Scoring, blend: bool = True) -> pd.DataFrame:
@@ -145,7 +291,7 @@ def projections(season: int, week: int, scoring: Scoring, blend: bool = True) ->
     tt = hash((tuple(sorted((out or {}).items())), tuple(sorted((live or {}).items()))))
     raw = cached(("proj", season, week, key, tt), 900,
                  lambda: project_week(players, teams, season, week, scoring, vm=variance(), out_through=out,
-                                      live=live))
+                                      live=live), stale_for=3600)
     if not blend:
         return raw
 
@@ -157,7 +303,7 @@ def projections(season: int, week: int, scoring: Scoring, blend: bool = True) ->
             except Exception:
                 pass  # a full disk or locked file must not cost the user their projections
         return out
-    return cached(("proj_blend", season, week, key, tt), 900, blended)
+    return cached(("proj_blend", season, week, key, tt), 900, blended, stale_for=3600)
 
 
 def scoring_from(name: str | None, league=None) -> Scoring:

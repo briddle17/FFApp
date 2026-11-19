@@ -149,3 +149,21 @@ def test_upcoming_rows_and_absence():
                           "sr": [5.0, 5.0]})
     out = M.apply_absence(feats)
     assert out["cm"].tolist() == [0, 2] and out["miss_short"].tolist() == [0.0, 1.0] and out["pe6"].iloc[1] < out["pe6"].iloc[0]
+
+
+def test_lockin_and_matchup_do_not_write_the_points_log(client, tmp_path):
+    """The background poller (ffproj.nba.pointsjob) is the log's only writer: opening the pages adds no rows."""
+    log = tmp_path / "journal" / "nba_points_log.jsonl"
+    for path in ("/api/nba/lockin", "/api/nba/matchup"):
+        assert client.get(path, params={"league": KEY, "sims": 200}).status_code == 200
+    assert not log.exists() or log.read_text(encoding="utf-8") == ""
+
+
+def test_fresh_is_throttled_per_league(client, monkeypatch):
+    state._fresh_at.clear()
+    calls = []
+    real = S.build_bundle
+    monkeypatch.setattr(S, "build_bundle", lambda *a, **k: calls.append(1) or real(*a, **k))
+    for _ in range(3):
+        assert client.get("/api/nba/lockin", params={"league": KEY, "sims": 200, "fresh": "true"}).status_code == 200
+    assert len(calls) == 1          # the 2nd and 3rd taps within 30 s reuse the first forced rebuild

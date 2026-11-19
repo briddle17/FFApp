@@ -186,9 +186,8 @@ def build_bundle(league_id: str, inp: Inputs, roster: str | None = None, week: i
     proj = proj or project_week(inp, week, n_sim)
     samples = W.Samples(proj, league.scoring)
     manual = locks_mod.load_locks(week)
-    try:     # every advisor call is also a snapshot of what Sleeper credits (min 60 s apart)
-        pointslog.record(week, league.matchups, now.timestamp(), min_gap=60)
-        snaplog = pointslog.load(week)
+    try:     # read-only: the background poller (ffproj.nba.pointsjob) is the log's only writer, so opening the page
+        snaplog = pointslog.load(week)   # on several devices cannot add rows
     except OSError:
         snaplog = None
     me = W.build_team_week(league.teams[rid], mine, league, week, now, inp.calendar, results, samples, inp.mapping,

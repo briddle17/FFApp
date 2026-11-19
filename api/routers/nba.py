@@ -48,7 +48,7 @@ def _entry(key: str) -> dict:
 
 def _inputs() -> S.Inputs:
     try:
-        return state.cached(("pool", "nba", "inputs"), 900, S.load_inputs)
+        return state.cached(("pool", "nba", "inputs"), 900, S.load_inputs, stale_for=6 * 3600)
     except Exception as err:
         raise HTTPException(502, f"could not load NBA data: {err}")
 
@@ -78,7 +78,7 @@ def _projection(week: int, n_sim: int = S.N_SIM) -> M.Projection | None:
             return S.project_week(inp, week, n_sim)
         except ValueError:
             return None
-    return state.cached(("proj", "nba", week, n_sim), 900, build)
+    return state.cached(("proj", "nba", week, n_sim), 900, build, stale_for=3600)
 
 
 def _table(week: int, scoring, name: str) -> pd.DataFrame:
@@ -189,18 +189,20 @@ def _bundle(league: str, roster: str | None, week: int, sims: int, policy: str, 
     """The week computed once per (league, roster, week, sims, policy): /lockin, /matchup and /waivers all read this
     same object, so their numbers agree (cached 2 minutes; a recorded lock changes the key)."""
     e = _entry(league)
-    inp = _inputs()
-    lg = _league(league, week, ttl=0 if fresh else 120)
 
     def build():
+        inp = _inputs()
+        lg = _league(league, week, ttl=0 if fresh else 120)   # inside: a background rebuild must re-sync Sleeper too
         try:
             return S.build_bundle(e["league_id"], inp, roster, week, n_sim=sims, policy=policy, league=lg)
         except ValueError as err:
             raise HTTPException(400, str(err))
     key = ("league", "nba", "bundle", league, roster, week, sims, policy, len(locks_mod.load_locks(week)))
-    if fresh:
-        state.clear("league")
-    return state.cached(key, 120, build)
+    if fresh and state.fresh_ok(("nba", "fresh", league)):   # Refresh taps: one forced rebuild per 30 s per league
+        state.clear(("league", "nba"))
+    else:
+        fresh = False
+    return state.cached(key, 120, build, stale_for=900)
 
 
 def _memo(b: S.WeekBundle, name: str, fn):

@@ -11,6 +11,26 @@ Entry format: date, title, then **Decision**, **Why**, **Trade-offs**, **Where**
 
 ---
 
+## 2026-11-19 · Cache: per-key single-flight, stale-while-revalidate, startup prewarm
+
+**Decision:** `api.state.cached` no longer holds one lock while computing. Each key has its own lock (one build
+per key, other keys never wait), entries are bounded (LRU per size class plus an age sweep, history pinned), and
+the expensive keys take `stale_for`: past their ttl they are served at once while one worker thread rebuilds
+them; only an entry older than ttl + stale_for makes a request wait. A background pass (`api/prewarm.py`)
+builds each saved league's slow pages at startup and repeats every 10 minutes on game days (3 hours
+otherwise). `fresh=true` and `POST /api/refresh` rebuild at most once per 30 s (per league for basketball, and
+`fresh` now clears only basketball's league keys, not football's). Only the background poller writes the
+basketball points log; opening Lock-In or Matchup no longer adds rows.
+**Why:** One cold Today (28 s) froze every other request, warm hits included (13.9 s measured), and the first
+visitor paid for every simulation. Repeated Refresh taps repeated full rebuilds, and every open device appended
+to the points log.
+**Trade-offs:** The old cache was the simplest thing that could not race; this one has more moving parts and a
+worker pool of 4. A stale answer can be up to ttl + stale_for old (Today 30 + 5 minutes at most; the Lock-In
+bundle 2 + 15) until the rebuild lands. Startup now does background work (turn it off with FFAPP_NO_PREWARM=1 or
+FFAPP_NO_ALERTS=1). Build D's user scoping is not part of this (single user).
+**Where:** `api/state.py` (`cached`, `clear`, `fresh_ok`), `api/prewarm.py`, `api/main.py` lifespan,
+`api/routers/nba.py::_bundle`, `ffproj/nba/service.py::build_bundle`, `tests/test_cache.py`.
+
 ## 2026-11-19 · Basketball: matchup view and waiver wire share the lock-in computation; waiver value is points, never prices
 
 **Decision:** `/api/nba/matchup` (both teams side by side, a by-day timeline) and `/api/nba/waivers` (free agents ranked for my

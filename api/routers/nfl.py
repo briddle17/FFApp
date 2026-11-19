@@ -372,7 +372,7 @@ def waivers(key: str, team_id: str | None = None, season: int | None = None, wee
                 "waiver_type": (wi or {}).get("type"), "faab_budget": (wi or {}).get("budget"),
                 "faab_left": mine.get("faab_left"), "waiver_priority": mine.get("priority"),
                 "roster_size": lg.roster_size, "faab": faab, **res}
-    return state.clean(state.cached(("waivers", key, team_id, season, week, drop), 600, build))
+    return state.clean(state.cached(("waivers", key, team_id, season, week, drop), 600, build, stale_for=3600))
 
 
 def _faab(key: str, lg, team_id: str, season: int, week: int, rows: list[dict], wi: dict, ids: dict) -> dict:
@@ -475,7 +475,7 @@ def _season_ctx(key: str, season: int, week: int) -> dict:
         vals = values_mod.market_values(values_mod.our_values(lg, injuries.expected_projs(projs, avail), po), ecr, fc)
         return {"lg": lg, "info": info, "base": season_mod.standings(lg, info), "projs": projs, "ecr": ecr,
                 "fc": fc, "values": vals, "factors": factors, "avail": avail}
-    return state.cached(("season_ctx", key, season, week), 600, build)
+    return state.cached(("season_ctx", key, season, week), 600, build, stale_for=6 * 3600)
 
 
 def _vm():
@@ -521,7 +521,7 @@ def analysis(key: str, season: int | None = None, week: int | None = None, sims:
                 "has_max_pf": bool(info.week_points), "n_sims": sims, "weeks_played": int(res.week.nunique()),
                 "teams": teams, "weekly": weekly,
                 "schedule": {str(w): v for w, v in info.schedule.items()}}
-    return state.clean(state.cached(("analysis", key, season, week, sims), 600, build))
+    return state.clean(state.cached(("analysis", key, season, week, sims), 600, build, stale_for=3600))
 
 
 VALUE_COLS = ["player_id", "name", "position", "team", "injury", "headshot", "owner", "ros_pts", "ros_ppg", "games",
@@ -896,7 +896,7 @@ def today(key: str, team_id: str | None = None, season: int | None = None, week:
             "waiver_type": None if wv is None else wv.get("waiver_type"),
             "faab_left": None if wv is None else wv.get("faab_left"),
             "moves": ranked, "done": done, "changes": changes, "notes": notes})
-    return state.cached(("today", key, team_id, season, week, sims), 300, build)
+    return state.cached(("today", key, team_id, season, week, sims), 300, build, stale_for=1800)
 
 
 def _pickup_move(r: dict, drop: dict | None, bid: dict | None, wv: dict) -> dict:
