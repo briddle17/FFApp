@@ -239,10 +239,13 @@ function DecideNow({ recs, now, onJump }: { recs: NbaRecommendation[]; now: numb
   );
 }
 
+const sortedRecs = (rs: NbaRecommendation[]) =>
+  [...rs].sort((a, b) => (a.deadline ?? "9999").localeCompare(b.deadline ?? "9999") || a.slot_index - b.slot_index);
+
 /** Cards grouped by deadline; groups more than ~6 hours away start collapsed. */
-function Decisions({ d, now, onLock, lockingKey, errorKey, lockError, open, setOpen, onJump }: {
+function Decisions({ d, now, onLock, lockingKey, errorKey, lockError, open, setOpen }: {
   d: NbaLockinResponse; now: number | null; onLock: (r: NbaRecommendation) => void; lockingKey: string | null;
-  errorKey: string | null; lockError: string | null; open: Record<string, boolean>; setOpen: (k: string, v: boolean) => void; onJump: (id: string) => void;
+  errorKey: string | null; lockError: string | null; open: Record<string, boolean>; setOpen: (k: string, v: boolean) => void;
 }) {
   const recs = useMemo(
     () => [...d.recommendations].sort((a, b) => (a.deadline ?? "9999").localeCompare(b.deadline ?? "9999") || a.slot_index - b.slot_index),
@@ -256,7 +259,6 @@ function Decisions({ d, now, onLock, lockingKey, errorKey, lockError, open, setO
   const key = (r: NbaRecommendation) => `${r.player_id}-${r.slot_index}`;
   return (
     <section className="mb-6" aria-labelledby="decisions-h">
-      <DecideNow recs={recs} now={now} onJump={onJump} />
       <SectionTitle
         title={<span id="decisions-h">Lock decisions</span>}
         hint={recs.length ? "Grouped by deadline, most urgent first. Act on them in this order: each call assumes the earlier ones." : undefined}
@@ -644,11 +646,12 @@ export default function LockIn() {
       {q.data && (
         <>
           <UnmatchedNotice unmatched={q.data.unmatched} className="mb-4" />
+          <DecideNow recs={sortedRecs(q.data.recommendations)} now={now} onJump={jump} />
           <Header d={q.data} />
           <Decisions
             d={q.data} now={now} onLock={(r) => lock.mutate(r)} lockingKey={lock.isPending && lock.variables ? keyOf(lock.variables) : null}
             errorKey={lock.isError && lock.variables ? keyOf(lock.variables) : null} lockError={lock.isError ? (lock.error as Error).message : null}
-            open={open} setOpen={setOpen} onJump={jump}
+            open={open} setOpen={setOpen}
           />
           <Lineup d={q.data} onJump={jump} onUndo={(r) => undo.mutate(r)} undoing={undo.isPending} />
           <Upcoming d={q.data} />
