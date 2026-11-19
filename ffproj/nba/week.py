@@ -40,6 +40,8 @@ import pandas as pd
 import requests
 
 from . import espn, lockin
+from . import model as M
+from .model import fantasy
 from . import locks as locks_mod
 from .calendar import Game as CalGame, Schedule, to_eastern, week_range
 from .lockin import Game, Player, WeekState
@@ -62,6 +64,7 @@ class Results:
     have: set = field(default_factory=set)        # games with a final box score (hoopR or ESPN)
     live: set = field(default_factory=set)        # games ESPN says are in progress
     source: dict = field(default_factory=dict)    # game_id -> "hoopR" | "espn"
+    frac_left: dict = field(default_factory=dict)  # live game_id -> share of the game still to play (ESPN clock)
     missing: set = field(default_factory=set)     # tipped off, no box score anywhere
     warnings: list = field(default_factory=list)
 
@@ -97,9 +100,11 @@ def load_results(box: pd.DataFrame, games: list[CalGame], now: dt.datetime, scor
         live = not got["completed"]
         for r in got["rows"]:
             res.lines[(r["athlete_id"], g)] = {"points": float(score_line(r, scoring)),
-                                               "played": not r["dnp"], "live": live}
+                                               "played": not r["dnp"], "live": live, "row": r}
         if live:
             res.live.add(g)
+            if got.get("frac_left") is not None:
+                res.frac_left[g] = float(got["frac_left"])
         else:
             res.have.add(g)
             res.source[g] = "espn"
@@ -109,17 +114,67 @@ def load_results(box: pd.DataFrame, games: list[CalGame], now: dt.datetime, scor
     return res
 
 
+def condition_live(x: np.ndarray, current: dict, frac_left: float | None, seed: int = 0) -> np.ndarray:
+    """Final-game stat samples [sims, stats] for a game in progress, conditioned on what has happened.
+
+    `x`: the model's full-game samples (stats as model.STATS). `current`: the running line (keys minutes pts reb ast stl
+    blk tov tpm fgm fga ftm fta). `frac_left`: share of the game still to play from the game clock; None falls back to
+    1 - minutes played / projected minutes, floored at 0. He has played, so sims in which the model had him
+    sit out are replaced by ones where he played. The rest of the game is each counting stat THINNED:
+    Binomial(sampled full-game count, frac_left) (makes and attempts separately, points rebuilt from them), so
+    final >= current for every counting stat, the remainder keeps the model's correlations and its fat tails, and
+    DD / TD / 40+ / 50+ come out right from current + remaining. E[final] = current + frac_left x E[full game]."""
+    rng = np.random.default_rng(seed)
+    x = np.asarray(x, np.float32)
+    mn = x[:, M.S_IDX["min"]]
+    ok = np.flatnonzero(mn > 0)
+    if len(ok) and len(ok) < len(x):
+        pick = np.arange(len(x))
+        bad = np.flatnonzero(mn <= 0)
+        pick[bad] = ok[np.arange(len(bad)) % len(ok)]
+        x = x[pick]
+        mn = x[:, M.S_IDX["min"]]
+    proj_min = float(mn[mn > 0].mean()) if (mn > 0).any() else 30.0
+    r = frac_left if frac_left is not None else max(0.0, 1.0 - float(current.get("minutes", 0.0)) / proj_min)
+    r = float(min(1.0, max(0.0, r)))
+    g = lambda k: x[:, M.S_IDX[k]].astype(np.int64)
+    thin = lambda v: rng.binomial(np.maximum(v, 0), r)
+    out = np.zeros_like(x)
+    ftm = thin(g("ftm"))
+    # three-pointers are a subset of the field goals: thin the 3s and the 2s apart so points = 2 x 2s + 3 x 3s + ft
+    m3 = thin(g("tpm"))
+    m2 = thin(np.maximum(g("fgm") - g("tpm"), 0))
+    cur = lambda k: float(current.get(k, 0.0))
+    out[:, M.S_IDX["min"]] = cur("minutes") + r * x[:, M.S_IDX["min"]]
+    out[:, M.S_IDX["tpm"]] = cur("tpm") + m3
+    out[:, M.S_IDX["fgm"]] = cur("fgm") + m2 + m3
+    out[:, M.S_IDX["ftm"]] = cur("ftm") + ftm
+    out[:, M.S_IDX["pts"]] = cur("pts") + 2 * m2 + 3 * m3 + ftm
+    for k in ("reb", "ast", "stl", "blk", "tov", "fga", "fta"):
+        out[:, M.S_IDX[k]] = cur(k) + thin(g(k))
+    return out
+
+
 class Samples:
     """Fantasy-point samples [sims] per (athlete, game) for a scoring, from a model.Projection."""
 
     def __init__(self, proj, scoring: NbaScoring):
         self.proj = proj
         self.fp = proj.fantasy(scoring)
+        self.scoring = scoring
         self.n = self.fp.shape[1]
 
     def get(self, aid: str, gid: str):
         i = self.proj.row(aid, gid)
         return None if i is None else self.fp[i]
+
+    def conditioned(self, aid: str, gid: str, current: dict, frac_left: float | None, seed: int = 0):
+        """Fantasy-point samples of a game IN PROGRESS: what he has already done plus the rest of the game (see
+        `condition_live`). None without a projection."""
+        i = self.proj.row(aid, gid)
+        if i is None:
+            return None
+        return fantasy(condition_live(self.proj.samples[i], current, frac_left, seed), self.scoring)
 
     def p_play(self, aid: str, gid: str):
         i = self.proj.row(aid, gid)
@@ -321,6 +376,12 @@ def build_team_week(team: NbaTeam, matchup: NbaMatchup | None, league: NbaLeague
                            and (sub_ts is None or sub_ts / 1000.0 <= g.tipoff.timestamp()))
             if rec.status in ("live", "no_box", "future"):
                 rec.samples = samples.get(aid, g.game_id) if samples and aid else None
+                row = line.get("row") if line else None
+                if rec.status == "live" and row is not None and samples and aid:
+                    cond = samples.conditioned(aid, g.game_id, {**row, "minutes": row["minutes"]},
+                                               results.frac_left.get(g.game_id))
+                    if cond is not None:
+                        rec.samples = cond
                 rec.p_play = samples.p_play(aid, g.game_id) if samples and aid else None
                 if rec.samples is None:
                     rec.samples = np.zeros(n_sims)

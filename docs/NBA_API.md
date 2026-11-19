@@ -408,9 +408,10 @@ Cached 2 minutes with the lock-in (a few ms once `/lockin` or `/waivers` has run
 * `opponent.pending[]`: the opponent's lockable players and what the base policy expects of them: `score`, `v_next` (his
   value if he plays on), `expected_action` `LOCK | WAIT` (deterministic: the score is known), `deadline`, `reason`.
   Opponent locks are inferred exactly like ours (snapshot log); manual locks only apply to the saved user's roster.
-* `timeline[]`: row 0 `now` (Sleeper's current points), row 1 `start` (the model's expectation before the next game
-  day: games in progress counted at their sampled final scores, unsettled locks treated as unlocked, so it can differ from
-  Sleeper's number), then one row per game day with games left. Each row: `me` / `opp` `{banked_mean, games_today
+* `timeline[]`: row 0 `now` (Sleeper's current points), a row `start` ONLY when the model's expectation before the next game
+  day differs from Sleeper's number by more than 2 points (games in progress are played out from their running line and
+  clock, so a live game never ends below what he has done; what is left is a slot where Sleeper still credits an
+  OLDER game higher than the live one, or an unsettled lock modeled as unlocked), then one row per game day with games left. Each row: `me` / `opp` `{banked_mean, games_today
   {starters, bench}, games_left (after that day)}`, `p_ahead` (P(my score is higher at the end of that day), ties half)
   and `p_win_if_ahead` / `p_win_if_behind` (P(I win the week | I lead / trail after that day); null under 20 sims).
   `banked_mean` is the score if the week ended after that day (locked + pending scores, plus free players' last started
@@ -871,11 +872,12 @@ Free agents ranked for this roster (default: the saved username's), each with th
 `/lockin`, tens of ms cached. No FAAB price is estimated (it would be an outcome claim needing validation in `research/` first).
 
 * `rules`: the league's waiver settings (`waiver_type`, `daily_waivers`, `waiver_clear_days`, `waiver_after_game_start`), the
-  nightly run (`03:09 ET`) and `faab: null`. `me.waiver_position` is the roster's waiver priority.
+  nightly run (`03:09 ET`) and `faab: null`. `me.waiver_position` / `me.claim_priority` is the roster's waiver priority ("5 of 10", 1 = first claim); `rules.waiver_type_note` says what `waiver_type` means (Sleeper does not document it; this league behaves as priority waivers).
 * `baseline`: `p_win` (= `/lockin`) and expected week points before any move. `considered` free agents were pre-scored with
   a cheap lineup model and the best `simulated` (25) were simulated. `not_droppable[]`: my players who cannot be cut and why
   (locked; lock unsettled; game in progress; already played a game this week from a starting slot, so a cut would forfeit
-  his banked / lockable score). `open_roster_spot`: when true a drop is optional (`drops[].player` can be null).
+  his banked / lockable score; `protected: true` = keeper value: his rest-of-season value once healthy is in about the top 30%
+  of your roster, e.g. a long-term-injured star, so he is never auto-suggested). `open_roster_spot`: when true a drop is optional (`drops[].player` can be null).
 * `candidates[]` (best first, `rank`): `player` (`id` Sleeper id, `team`, `positions`, `injury`, `injury_note`),
   `availability` {`state` `free_agent | waivers`, `active_from` (first moment his games count for me), `reason`},
   `trending_adds` (Sleeper's 24-hour add count across all leagues, null if not trending / unavailable), `games_left` and

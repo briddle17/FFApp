@@ -313,11 +313,18 @@ def build_waivers(b: WeekBundle, inp: Inputs, ros_proj: M.Projection | None, tx_
         warn.append("no games scheduled in the next weeks: rest-of-season value is zero")
     return {"league": league.name, "season": league.season, "week": b.week,
             "now": cal.to_eastern(b.now).replace(tzinfo=None).isoformat(timespec="minutes"),
-            "me": {"roster_id": b.me.team_id, "name": b.me.name, "waiver_position": mine.waiver_position},
+            "me": {"roster_id": b.me.team_id, "name": b.me.name, "waiver_position": mine.waiver_position,
+                   "claim_priority": f"{mine.waiver_position} of {len(league.teams)} (1 = first claim)"
+                   if mine.waiver_position else None},
             "rules": {"waiver_type": league.settings.get("waiver_type"),
                       "daily_waivers": bool(league.settings.get("daily_waivers")),
                       "waiver_clear_days": clear, "waiver_after_game_start": bool(league.settings.get("waiver_after_game_start")),
                       "nightly_run": "03:09 ET",
+                      "waiver_type_note": ("Sleeper does not document waiver_type (docs.sleeper.com lists no values). Its "
+                                           "transactions doc says a FAAB claim carries settings.waiver_bid; this league's "
+                                           "waiver transactions carry only settings.seq, so it behaves as a priority "
+                                           "(rolling) system, claim order = waiver_position; 0 = rolling, 1 = reverse "
+                                           "standings, 2 = FAAB is the commonly reported mapping, unverified."),
                       "faab": None,
                       "note": ("Free agents are added instantly until their team's game tips off; after that, and for "
                                "players dropped in the last waiver_clear_days days, a claim runs at the next 3:09 am "

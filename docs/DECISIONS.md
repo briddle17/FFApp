@@ -34,7 +34,9 @@ value for basketball: a long-term-injured star can look like a free drop (the re
 model, so a candidate whose value is only in the simulated week could be missed outside the top 80 by it. The opponent is
 simulated under the base policy only. Unsettled locks are modeled as unlocked and the matchup timeline shows that jump
 (`now` vs `start`).
-**Where:** `ffproj/nba/{matchup,waivers,service,lockin}.py`, `api/routers/nba.py`, `docs/NBA_API.md`, `docs/METHODOLOGY.md` 14.4,
+Follow-up the same day: games in progress are conditioned on ESPN's running line and clock (thinned remainder, never below
+the line); keeper protection (top ~30 percent of the roster by value once healthy is never a suggested drop); claim priority
+shown. **Where:** `ffproj/nba/{matchup,waivers,service,lockin,week,espn}.py`, `api/routers/nba.py`, `docs/NBA_API.md`, `docs/METHODOLOGY.md` 14.4,
 `tests/test_nba_ui.py`.
 
 ---

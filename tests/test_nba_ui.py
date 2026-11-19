@@ -55,7 +55,7 @@ def this_week(n):
 def ros_projection(n=50):
     d1, d2 = dt.datetime(2026, 11, 24, 19), dt.datetime(2026, 11, 26, 19)
     spec = []
-    for aid, team, pts in (("a1", "LAL", 24), ("a2", "BOS", 24), ("a5", "LAL", 24), ("a10", "BOS", 60),
+    for aid, team, pts in (("a1", "LAL", 24), ("a2", "BOS", 24), ("a5", "LAL", 8), ("a10", "BOS", 60),
                            ("a11", "LAL", 6), ("a12", "BOS", 50)):
         spec += [(aid, "w6a", pts, team, d1), (aid, "w6b", pts, team, d2)]
     return build_projection(spec, n)
@@ -195,3 +195,86 @@ def test_lineup_value_respects_eligibility():
     slots = ("PG", "SG", "G", "UTIL")
     e = [WV.elig_row(("PG",), slots), WV.elig_row(("C",), slots), WV.elig_row(("C",), slots)]
     assert WV.lineup_value([10, 20, 30], e, slots) == 40          # the centers can only use UTIL: one scores
+
+
+# ------------------------------------------------------------------- live games conditioned on the running line
+
+def _full_game_samples(n=4000, seed=1):
+    rng = np.random.default_rng(seed)
+    x = np.zeros((n, len(M.STATS)), np.float32)
+    S = M.S_IDX
+    x[:, S["min"]] = rng.normal(32, 4, n).clip(8)
+    x[:, S["fga"]] = rng.poisson(16, n)
+    x[:, S["fgm"]] = rng.binomial(x[:, S["fga"]].astype(int), 0.47)
+    x[:, S["tpm"]] = rng.binomial(x[:, S["fgm"]].astype(int), 0.3)
+    x[:, S["fta"]] = rng.poisson(5, n)
+    x[:, S["ftm"]] = rng.binomial(x[:, S["fta"]].astype(int), 0.8)
+    x[:, S["pts"]] = 2 * (x[:, S["fgm"]] - x[:, S["tpm"]]) + 3 * x[:, S["tpm"]] + x[:, S["ftm"]]
+    for k, lam in (("reb", 6), ("ast", 5), ("stl", 1.2), ("blk", 0.8), ("tov", 2.5)):
+        x[:, S[k]] = rng.poisson(lam, n)
+    return x
+
+
+CUR = {"minutes": 20.0, "pts": 18.0, "reb": 9.0, "ast": 4.0, "stl": 1.0, "blk": 0.0, "tov": 2.0, "tpm": 2.0,
+       "fgm": 7.0, "fga": 14.0, "ftm": 2.0, "fta": 3.0}
+
+
+def test_live_partial_final_never_below_the_running_line():
+    from ffproj.nba.week import condition_live
+    x = _full_game_samples()
+    for frac in (0.5, 0.2, 0.0, None):
+        out = condition_live(x, CUR, frac)
+        for k, v in CUR.items():
+            col = out[:, M.S_IDX["min" if k == "minutes" else k]]
+            assert (col >= v - 1e-6).all(), (k, frac)
+    # nothing left: exactly the running line
+    done = condition_live(x, CUR, 0.0)
+    assert (done[:, M.S_IDX["pts"]] == 18).all() and (done[:, M.S_IDX["reb"]] == 9).all()
+    # he played, so sims where the model had him out are not used
+    x0 = x.copy()
+    x0[:500] = 0
+    assert (condition_live(x0, CUR, 0.5)[:, M.S_IDX["min"]] > 0).all()
+
+
+def test_live_partial_conditional_mean_is_between_the_line_and_line_plus_full_game():
+    from ffproj.nba.week import condition_live
+    from ffproj.nba.scoring import NbaScoring, translate_scoring
+    sc = translate_scoring(F.SS)
+    x = _full_game_samples()
+    full = float(M.fantasy(x, sc).mean())
+    cur = np.zeros((1, len(M.STATS)), np.float32)
+    for k, v in CUR.items():
+        cur[0, M.S_IDX["min" if k == "minutes" else k]] = v
+    now = float(M.fantasy(cur, sc)[0])
+    got = float(M.fantasy(condition_live(x, CUR, 0.4), sc).mean())
+    assert now < got < now + full
+    assert got == pytest.approx(now + 0.4 * full, abs=1.5)         # thinning: E[final] = line + frac x E[full game]
+    # a double-double within reach: 9 rebounds now, so the rest of the game makes it likely
+    out = condition_live(x, CUR, 0.5)
+    assert (out[:, M.S_IDX["reb"]] >= 10).mean() > 0.9
+
+
+def test_espn_clock_fraction():
+    from ffproj.nba import espn
+    f = espn._frac_left
+    assert f({"period": 1, "clock": 720.0}, "in") == pytest.approx(1.0)
+    assert f({"period": 3, "clock": 360.0}, "in") == pytest.approx(0.375)
+    assert f({"period": 4, "displayClock": "0:00"}, "in") == 0.0
+    assert f({"period": 5, "clock": 150.0}, "in") == pytest.approx(150 / 2880)
+    assert f({"period": 2, "clock": 1.0}, "post") is None and f({}, "in") is None
+
+
+def test_keeper_value_protects_a_player_from_being_suggested(client, monkeypatch):
+    # make the bench player the roster's best long-run value: protected, so nobody can be dropped
+    def ros(i, week, weeks=4, n_sim=200):
+        d1, d2 = dt.datetime(2026, 11, 24, 19), dt.datetime(2026, 11, 26, 19)
+        spec = []
+        for aid, team, pts in (("a1", "LAL", 4), ("a2", "BOS", 4), ("a5", "LAL", 40), ("a10", "BOS", 60)):
+            spec += [(aid, "w6a", pts, team, d1), (aid, "w6b", pts, team, d2)]
+        return build_projection(spec, n_sim)
+    monkeypatch.setattr(S, "project_ros", ros)
+    w = get(client, "/api/nba/waivers")
+    prot = [x for x in w["not_droppable"] if x.get("protected")]
+    assert [x["player_id"] for x in prot] == ["p5"] and "keeper value" in prot[0]["reason"]
+    assert all(c["drops"] == [] for c in w["candidates"]) or not w["candidates"]
+    assert w["me"]["claim_priority"] is None or "of" in w["me"]["claim_priority"]

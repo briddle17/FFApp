@@ -24,6 +24,7 @@ from .calendar import to_eastern
 from .lockin import win_prob
 from .week import _slot_rows
 
+START_GAP = 2.0         # points: a smaller now / start gap is Monte Carlo noise and the start row is left out
 MIN_COND = 20            # fewer sims than this in a branch: report null instead of noise
 
 
@@ -69,9 +70,10 @@ def _timeline(b, n: int) -> list[dict]:
     # the model's starting point: games in progress counted at their sampled final score and any unsettled lock
     # treated as unlocked, so it can differ from Sleeper's number
     mine, theirs = adv.start_me, adv.start_opp
-    out.append(_row(None, "start", mine, theirs, zero, zero, _left(gm, None), _left(go, None),
-                    note="the model's expectation before the next game day: games in progress finished, unsettled "
-                         "locks treated as unlocked"))
+    if max(abs(float(mine.mean()) - b.me.banked), abs(float(theirs.mean()) - b.opp.banked)) > START_GAP:
+        out.append(_row(None, "start", mine, theirs, zero, zero, _left(gm, None), _left(go, None),
+                        note="the model's expectation before the next game day: games in progress played out from "
+                             "their running line, unsettled locks treated as unlocked, so it can differ from Sleeper"))
     for d in days:
         mine = adv.banked_me.get(d, mine)           # a side with no game that day keeps its score
         theirs = adv.banked_opp.get(d, theirs)

@@ -56,7 +56,26 @@ def parse_summary(payload: dict) -> dict:
                              "pts": num("points"), "reb": num("rebounds"), "ast": num("assists"),
                              "stl": num("steals"), "blk": num("blocks"), "tov": num("turnovers"), "tpm": tpm,
                              "fgm": fgm, "fga": fga, "ftm": ftm, "fta": fta})
-    return {"state": st.get("state", "pre"), "completed": bool(st.get("completed")), "rows": rows}
+    return {"state": st.get("state", "pre"), "completed": bool(st.get("completed")), "rows": rows,
+            "frac_left": _frac_left(comp.get("status") or {}, st.get("state"))}
+
+
+def _frac_left(status: dict, state: str | None) -> float | None:
+    """Share of a 48-minute game still to play from ESPN's period and clock (None when not in progress or the
+    clock is missing). Overtime counts only the clock left in that period (5 minutes = 0.104 of a game)."""
+    if state != "in":
+        return None
+    try:
+        period = int(status.get("period"))
+        clock = status.get("clock")
+        if clock is None:
+            m, sec = str(status.get("displayClock")).split(":")
+            clock = int(m) * 60 + float(sec)
+        clock = float(clock)
+    except (TypeError, ValueError):
+        return None
+    left = (4 - period) * 720 + clock if period <= 4 else clock
+    return max(0.0, min(1.0, left / 2880.0))
 
 
 def fetch_box(game_id: str, force: bool = False) -> dict:

@@ -39,6 +39,8 @@ ROS_WEEKS = 4
 MAX_CANDIDATES = 25           # simulated candidates (cheap pre-score picks them)
 PRE_POOL = 80                 # candidates the cheap lineup pre-score looks at
 N_DROPS = 3
+PROTECT_TOL = 0.95          # ... within 5 percent of the value of the roster's 30th-percentile player counts as top
+PROTECT_SHARE = 0.30        # keeper league: top share of my roster (by value once healthy) is never offered as a drop
 POSITIONS = ("PG", "SG", "SF", "PF", "C")
 EXPAND = {"G": ("PG", "SG"), "F": ("SF", "PF")}
 BIG_NEG = -1e6
@@ -92,18 +94,29 @@ def lineup_value(weights, elig: list, slots) -> float:
 
 
 def weekly_ev(proj, scoring, week_of) -> dict:
-    """{athlete_id: {week: (games, ev_lock, mean per game)}} from a model.Projection: ev_lock = value of one
-    starting slot over that week's games (optimal locking)."""
+    """{athlete_id: {week: (games, ev_lock, mean per game, ev_lock if healthy)}} from a model.Projection: ev_lock =
+    value of one starting slot over that week's games (optimal locking); the last field uses only the sims in which
+    he plays (P(play) = 1), i.e. what he is worth once he is back (keeper value of an injured player)."""
+    from .model import S_IDX
     fp = proj.fantasy(scoring)
+    played = proj.samples[..., S_IDX["min"]] > 0
     rows = proj.rows
     out = {}
     for aid, idx in rows.groupby("athlete_id").indices.items():
         by_week = {}
         for i in sorted(idx, key=lambda i: rows["tipoff"].iloc[i]):
-            by_week.setdefault(week_of(rows["tipoff"].iloc[i]), []).append(fp[i])
-        out[aid] = {w: (len(x), float(backward_induction(x)[0]), float(np.mean([v.mean() for v in x])))
+            h = fp[i][played[i]] if played[i].sum() >= 5 else fp[i]
+            by_week.setdefault(week_of(rows["tipoff"].iloc[i]), []).append((fp[i], h))
+        out[aid] = {w: (len(x), float(backward_induction([a for a, _ in x])[0]),
+                        float(np.mean([a.mean() for a, _ in x])), _healthy_ev([h for _, h in x]))
                     for w, x in by_week.items()}
     return out
+
+
+def _healthy_ev(xs: list) -> float:
+    """ev_lock over samples of different lengths (each game's played sims): resample to a common length."""
+    m = min(len(x) for x in xs)
+    return float(backward_induction([np.asarray(x)[:m] for x in xs])[0])
 
 
 # ------------------------------------------------------------------------------------------- the report
@@ -160,6 +173,19 @@ def evaluate(b, meta: dict, aid_of: dict, schedule, rostered: set, week_of, ros:
     # ---- my roster, per horizon
     mine = list(me.players.values())
     ok_drop, no_drop = droppable(me)
+    # keeper league: never auto-suggest cutting someone whose rest-of-season value once healthy is in the top
+    # PROTECT_SHARE of my roster (a long-term-injured star)
+    healthy = {pw.pid: sum((ros.get(pw.aid) or {}).get(w, (0, 0.0, 0.0, 0.0))[3] for w in weeks) for pw in mine}
+    ranked = sorted(healthy.values(), reverse=True)
+    cut = ranked[max(0, int(np.ceil(PROTECT_SHARE * len(mine))) - 1)] if ranked else 0.0
+    keep_pids = {pw.pid for pw in ok_drop if healthy[pw.pid] > 0 and healthy[pw.pid] >= PROTECT_TOL * cut}
+    for pw in [p for p in ok_drop if p.pid in keep_pids]:
+        sick = pw.injury in ("Out", "IR", "Sus", "PUP", "DNR", "NA")
+        no_drop.append({"player_id": pw.pid, "name": pw.name, "protected": True,
+                        "reason": ("protected (long-term injury, keeper value): " if sick else "protected (keeper "
+                                   "value): ") + f"worth {healthy[pw.pid]:.0f} points over the next {ROS_WEEKS} weeks "
+                                   f"once healthy, top {PROTECT_SHARE:.0%} of your roster"})
+    ok_drop = [p for p in ok_drop if p.pid not in keep_pids]
     elig = {pw.pid: elig_row(pw.positions, slots) for pw in mine}
 
     def banked_or_ev(pw):
@@ -171,7 +197,7 @@ def evaluate(b, meta: dict, aid_of: dict, schedule, rostered: set, week_of, ros:
         return max(v, float(st[-1].points)) if st else v
 
     w_now = {pw.pid: banked_or_ev(pw) for pw in mine}
-    w_ros = {pw.pid: [(ros.get(pw.aid) or {}).get(w, (0, 0.0, 0.0))[1] for w in weeks] for pw in mine}
+    w_ros = {pw.pid: [(ros.get(pw.aid) or {}).get(w, (0, 0.0, 0.0, 0.0))[1] for w in weeks] for pw in mine}
 
     def roster_value(horizon, add=None, drop=None):
         """Lineup value of the roster in horizon 0 (this week) or 1..ROS_WEEKS, with `add` = (weight vector
@@ -203,7 +229,7 @@ def evaluate(b, meta: dict, aid_of: dict, schedule, rostered: set, week_of, ros:
         act, why = activation(team, now, tips_cache[team], tx_drops.get(pid), clear_days)
         games = [(t, i) for t, i in by_aid.get(aid, []) if t > act]
         ev_now = float(backward_induction([fp[i] for _, i in games])[0]) if games else 0.0
-        wk = [(ros.get(aid) or {}).get(w, (0, 0.0, 0.0)) for w in weeks]
+        wk = [(ros.get(aid) or {}).get(w, (0, 0.0, 0.0, 0.0)) for w in weeks]
         wvec = [ev_now] + [x[1] for x in wk]
         if sum(wvec) <= 0:
             continue

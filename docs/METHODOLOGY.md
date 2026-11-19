@@ -629,8 +629,14 @@ failure mode, and the API reports each one in `warnings`.
    26.0 on every read for 40 more minutes. A short run of old scores is therefore not evidence of a lock, and a single fresh
    read is proof of no lock. A player who showed the old score on all 21 reads over 46 minutes (Fears, 28.0 against a
    Monday box of 30) is inferred locked: unconfirmed, ask the user.
-4. **Future games** are sampled from section 14.1 (unconditional: a game in progress is not conditioned on its
-   running total). The opponent gets exactly the same treatment from its roster in this week's matchup.
+4. **Future games** are sampled from section 14.1. **A game in progress is conditioned on what has happened**: ESPN's
+   partial box gives the running line and the clock (`espn._frac_left`: share of the 48 minutes left; minutes played vs
+   projected minutes when there is no clock), the rest of the game is the model's full-game sample THINNED
+   (Binomial(count, share left) for makes and attempts separately, points rebuilt from them; sims where the model had him
+   sit out are replaced by ones where he plays), and the final is running line + remainder (`week.condition_live`). So
+   every counting stat finishes at least at its running value, E[final] = line + share left x E[full game], and DD / TD /
+   40+ / 50+ come out of current + remaining. Without a partial box (ESPN down) the game is sampled unconditionally. The
+   opponent gets exactly the same treatment from its roster in this week's matchup.
 5. **Checks.** Ground truth from the user: Coward (credited 26.0 = his Monday game while Wednesday's game was live) was
    NOT locked, which a single read cannot tell and the snapshot rule handles as "not enough reads" (his later reads follow
    the live total, 5.0). On the finished weeks 1-4 (lag irrelevant) 172 starter-weeks have credited equal to an earlier
@@ -694,6 +700,15 @@ is "what he is worth to MY lineup", so most free agents score 0 on a deep roster
 cut would forfeit a banked or lockable score, rule 6), and IR players are not roster spots. Injured players are valued only
 on the games the model expects them to play, and there is no trade-market value for basketball, so a long-term-injured
 star can look like a free cut; the reason line says so.
+
+**Keeper league (`max_keepers` 1).** A player whose value once healthy (ev_lock over the next four weeks with sims
+where he does not play removed) is within 5 percent of the roster's 30th-percentile player is never offered as a drop and is
+listed in `not_droppable` as `protected` ("long-term injury, keeper value" when he is Out / IR). The check uses the player's
+health-adjusted value, so an injured star is protected even though the model projects him to miss games.
+**`waiver_type`:** docs.sleeper.com does not define it (the league `settings` object is a placeholder there). Its
+transactions doc says a FAAB claim carries `settings.waiver_bid`; this league's waiver transactions carry only
+`settings.seq`, so claims are ordered by priority (`waiver_position`, exposed in `/waivers`). 0 = rolling,
+1 = reverse standings, 2 = FAAB is the mapping commonly reported by third-party libraries; unverified here.
 
 **Open / not validated:** the waiver and trending signals have not been scored against outcomes; the engine's start rule is greedy
 (above); `d_p_win` carries Monte Carlo noise of about 0.5-1 point of win chance at 500 sims.
