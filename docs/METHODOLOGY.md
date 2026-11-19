@@ -514,11 +514,11 @@ distribution for every player, and a lock-in decision engine on top of it.
   including inactive / DNP rows, and the schedule. Refreshed about daily, so tonight's games are missing until
   tomorrow (the lock-in builder falls back to ESPN's box score endpoint, section 14.3).
 - **P(play):** logistic on availability averages (half-lives 6 and 20 games), recent minutes, starter share,
-  back-to-back, rest, current absence streak. Sleeper `injury_status` overrides it (`data.injury_p_play`; judgment
-  calls, not fitted). "Out" is 0 for the player's NEXT game only, unless the injury is major: a long-term status
-  (IR, Sus, NA, PUP, DNR), or Out with `injury_start_date` at least 14 days old, or a body part / note naming surgery,
-  a fracture, a tear or rupture, ACL, Achilles, a season-ending injury (Sleeper's NBA feed carries no
-  `injury_start_date` today, 0 of 92 Out, so the status and the keywords do the work). Major injuries are 0 for every
+  back-to-back, rest, current absence streak. Injury news overrides it (`data.injury_p_play`; judgment
+  calls, not fitted; section 14.5 says where the news comes from). "Out" is 0 for the player's NEXT game only, unless
+  the injury is major: a long-term status (IR, Sus, NA, PUP, DNR), or Out with an ESPN return date after the last
+  day of the week (or `injury_start_date` at least 14 days old, which Sleeper never fills), or a body part / detail
+  naming surgery, a fracture, a tear or rupture, ACL, Achilles, a season-ending injury. Major injuries are 0 for every
   game of the week. For a short-term Out player's later games the model's own P(play) is used (its absence-streak
   features already know that a player who keeps missing games keeps missing them). Doubtful 0.10, Questionable /
   DTD 0.55-0.60, GTD 0.50, Probable 0.90, all next game only. Players missing from the latest box score (the mirror lists only part of the
@@ -562,6 +562,36 @@ backtested; the daily hoopR mirror can lag or be down (a stale cache is used).
 `data_cache/nba_model_<season>.pkl` for a week; projecting a week for every player (about 1,250 player-games x 500
 sims) takes about 1 s, because the state pass only needs the last two seasons. Cold start including downloads:
 about 14 s; warm: 0.2 s.
+
+### 14.5 Injury news (`injuries.py`, `officialreport.py`)
+
+- **Sources, in order:** (1) the official NBA injury report for tonight's game, only on game days, only until that game
+  tips, as the tie-breaker; (2) ESPN's NBA injuries feed (`site.api.espn.com/.../basketball/nba/injuries`: status, body
+  part, return date, a RotoWire-style headline), keyed by ESPN athlete id, the id the model already uses; (3) Sleeper's
+  `injury_status` (cached a day) for players ESPN does not list (suspensions, NA, IR). Each yields a status in Sleeper's
+  vocabulary, so `data.injury_p_play` stays the one place with the P(play) constants.
+- **Cadence:** the feed is cached on disk for 12 minutes, 4 minutes from 45 minutes before to 15 minutes after any tipoff
+  today; a failed fetch keeps the last good copy (flagged stale). The official PDF is fetched at most every 15 minutes, only
+  on a game day from 6 hours before the first tip, with a normal browser User-Agent (Akamai refuses a default client).
+  The background poller (`pointsjob`) does the refreshing and writes the status log; GETs only read the caches.
+- **ESPN's coarse status** ("Out" / "Day-To-Day") is refined by the news sentence while it is under 30 hours old:
+  "ruled out / is out / won't play" makes a Day-To-Day player Out for his next game, but only when the return date is
+  after that game (otherwise he is expected back and the old ruling is ignored); "questionable / doubtful / probable /
+  available" set that tier. A player leaving a game ("won't return") is not a ruling about the next one. Without a
+  usable sentence a Day-To-Day player is a game-time decision (0.50).
+- **Official report:** Out / Doubtful / Questionable / Probable / Available replace ESPN's tier for that game ("Available"
+  is 0.95, a judgment call); reasons (injury, "Management" rest, G League, not with team) are kept for the log. A team that
+  has not filed reads "NOT YET SUBMITTED" and means unknown. The PDF is parsed from word positions (pdfplumber's table
+  extractor returns only the header on this layout; `pdfplumber` is an optional dependency).
+- **Minutes cap:** a regex over the news text ("minutes restriction / limit", "limited to about 20 minutes", "on a
+  limit", a return from injury together with a limit word) caps the first 2 games (1 for the return pattern) at 24 minutes
+  (28 for the return pattern, or the number in the text, 12 to 32): draws above the cap are cut to it and the other counting
+  stats scaled by the same ratio. A sentence has to be about the player (his last name, or "He / His"). Validated by
+  running it over every headline and long note of the live feed read on 2026-11-19 (104 entries): zero hits, and over
+  typical restriction phrasings (written to the patterns: none was in the feed that day). Expect misses.
+- **Calibration:** every pre-game status is logged (`journal/nba_injury_log.jsonl`, one row per player-game when the
+  status changes). `scripts/nba_injury_rates.py` joins the last row before each tipoff with the box score and prints the
+  play rate per status with an 80 percent interval, to replace the guessed constants once there are enough games.
 
 ### 14.2 Lock-in decision engine (`lockin.py`)
 
