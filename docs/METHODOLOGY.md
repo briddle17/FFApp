@@ -430,9 +430,35 @@ Instead (`ffproj/simcore.py`):
 Limitation: a random new injury in the simulation doesn't move volume to the backup. Only known injuries do, through
 the projections.
 
+### Chance to play for Questionable players (`scripts/play_model.py`, `injuries.play_prob`)
+Until now a Questionable player was projected as if he were certain to play. History says otherwise.
+* **Sample:** fantasy-relevant QB/RB/WR/TE (7+ half-PPR points per game over at least two earlier games that season) listed
+  Questionable or Doubtful for a game his team played, 2016-2026: 1,968 player-games. "Played" means he has a stat line.
+* **Key:** report status x last practice of the week (DNP / Limited / Full) x position. nflverse keeps one row per player-week,
+  so the practice status is the last one reported, not the Wed/Thu/Fri sequence. Cells are shrunk toward status x practice
+  (12 pseudo-games), then toward the status rate.
+* **Fitted rates (all seasons):** Questionable Full 90%, Limited 70%, DNP 53%; Doubtful about 0.3%.
+* **Held-out test (fit 2016-2023, scored on 2024-2026, 340 Questionable games):** Brier 0.200 fitted vs 0.329 for treating
+  Questionable as playing (status rate alone 0.223; every season improves: 2024 0.166 vs 0.275, 2025 0.177 vs 0.293, 2026 0.207
+  vs 0.338). Calibration is good from 30% to 90% (0.70-0.80 bucket: predicted 0.747, actual 0.725, n=200); the 0.50-0.60 bucket
+  is too optimistic (0.547 vs 0.403) because it is mostly QBs, who sat far more than predicted. Doubtful: 0 of 43 played, so
+  Doubtful stays "out".
+* **Use:** this week only. Projection = P(play) x points-if-he-plays; range = mixture with a (1 - p) mass at 0; simulations
+  draw him as a coin flip (0 when he sits). The expert blend works on the if-he-plays number. No artifact, no change.
+* **Limits:** a sitting Questionable player's volume does not move to teammates; Wed/Thu Questionable designations (before
+  the Friday report) are priced with the same final-report rates, a little pessimistic for a Wednesday DNP.
+
+### Game-day inactives and the feed's size
+The ESPN feed is the only source that flips a player to INACTIVE about 90 minutes before kickoff. `injuries.set_windows`
+(called by the alert job with the week's kickoffs) opens a window from 90 minutes before each kickoff through kickoff in
+which the alert job checks every 4 minutes and `injuries.FEED_TTL` (a float that reads the clock) is 4 minutes instead of 15, so
+every consumer of the feed speeds up. INACTIVE is in `injuries.OUT_NOW`, so `Availability.live_status` sits him. Tested with a
+stubbed entry; not yet seen on a real game day. The cached ESPN payload is filtered to non-Active entries, entries with a
+game designation, and the user's rostered players (registered by the alert job), about 0.2 MB instead of 8.8 MB.
+
 ### Pre-kickoff lineup alerts (`ffproj/alerts.py`, `api/alerts_job.py`)
 A background job in the API server re-syncs your actual lineup from Sleeper or ESPN in every saved league. It runs
-every 15 minutes, and every 5 minutes inside the 2 hours before a kickoff (inactives come out about 90 minutes
+every 15 minutes, and every 4 minutes from 90 minutes before each kickoff through kickoff (inactives come out about 90 minutes
 before each game). It also refreshes the ESPN injury feed.
 
 **What gets flagged** (starters whose game hasn't started):
