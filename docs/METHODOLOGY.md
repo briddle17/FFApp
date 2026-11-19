@@ -612,9 +612,9 @@ failure mode, and the API reports each one in `warnings`.
    game is on or within an hour of tipoff and every 30 minutes otherwise, and each advisor call adds a read too; only
    changes are stored. For a starter whose credited score equals an earlier banked game G_old while a newer started
    game G_new has tipped:
-   * **unlocked** if at least 2 reads spanning 10 minutes or more after G_new tipped show credited following G_new
+   * **unlocked** if at least one read after G_new tipped shows credited following G_new
      (its final score, or at most its running total and not G_old's score) while he has points in G_new;
-   * **locked on G_old** if at least 3 reads spanning 20 minutes or more after G_new tipped ALL show G_old's score
+   * **locked on G_old** if at least 6 reads spanning 45 minutes or more after G_new tipped ALL show G_old's score
      while his G_new points differ from it by more than the tolerance (4 points: technicals);
    * otherwise **unknown**, treated as unlocked. Before G_new tips nothing is inferred and the card stays open until the
      deadline (correct behaviour: nothing can be known yet). Once G_new has tipped (the lock deadline for G_old has
@@ -623,7 +623,12 @@ failure mode, and the API reports each one in `warnings`.
    A finished week has no lag, so the earlier-game-match rule is applied to the consensus of the last 5 reads (one
    read if there is no log). Manual locks (`POST /api/nba/lockin/lock`) override inference. Failures: with no log (the
    app was not running during the game) everything is unknown; a lock on the LATEST game cannot be told from "not
-   locked yet"; the thresholds (2 reads / 10 min, 3 reads / 20 min) are judgment calls.
+   locked yet"; the thresholds (one fresh read proves unlocked; 6 reads over 45 minutes with no fresh read for locked) are judgment
+   calls set from live data. Sleeper flip-flops for UNLOCKED players: Wiggins alternated 24.0 / 2.0 every few minutes
+   for 45 minutes, Lendeborg 28.0 / 5.5 / 8.5, and user-confirmed unlocked Coward read 5.0 once and then showed his old
+   26.0 on every read for 40 more minutes. A short run of old scores is therefore not evidence of a lock, and a single fresh
+   read is proof of no lock. A player who showed the old score on all 21 reads over 46 minutes (Fears, 28.0 against a
+   Monday box of 30) is inferred locked: unconfirmed, ask the user.
 4. **Future games** are sampled from section 14.1 (unconditional: a game in progress is not conditioned on its
    running total). The opponent gets exactly the same treatment from its roster in this week's matchup.
 5. **Checks.** Ground truth from the user: Coward (credited 26.0 = his Monday game while Wednesday's game was live) was

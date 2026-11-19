@@ -18,7 +18,7 @@ inferences (and how they fail) are listed in docs/METHODOLOGY.md "Basketball"; t
   locks           inferred from a SERIES of reads of `players_points` (ffproj.nba.pointslog; one read proves
                   nothing: Sleeper shows the previous game for a while after a new one starts, and single reads can
                   be stale copies). With an older banked game and a newer started game that has tipped: credited
-                  following the new game over >= 2 reads / 10 min -> unlocked; >= 3 reads / 20 min ALL still showing
+                  following the new game over >= 2 reads / 10 min -> unlocked; >= 6 reads / 45 min ALL still showing
                   the old score while the new game's points differ -> locked; else unknown (treated as unlocked).
                   Before the newer game tips nothing is inferred (the card is open until the deadline); once it
                   has tipped and the answer is still unknown the slot carries `lock_question` ("Did you lock X's
@@ -186,8 +186,8 @@ def _match(points: float | None, credited: float) -> int:
     return 1 if -TOL_DOWN <= d <= TOL_UP else 0
 
 
-UNLOCK_SNAPS, UNLOCK_SPAN = 2, 600    # snapshots, seconds they must span: "he is tracking his new game"
-LOCK_SNAPS, LOCK_SPAN = 3, 1200       # ... "he still shows the old score during the new game"
+UNLOCK_SNAPS, UNLOCK_SPAN = 1, 0      # one read of his new game's score is proof: a locked slot never shows it
+LOCK_SNAPS, LOCK_SPAN = 6, 2700       # ... "he still shows the old score during the new game" (45 min)
 CONSENSUS = 5                         # finished week: the last few reads, not one
 
 
@@ -207,9 +207,9 @@ def infer_lock(credited: float | None, started: list[GameRec], now_ts: float | N
     Sleeper shows the previous game's score for an unlocked player for a while after a new game starts, and single
     reads of the matchups endpoint can be stale copies, so ONE read proves nothing. With an older banked game G_old
     (credited equals it) and a newer started game G_new that has tipped:
-      * UNLOCKED if at least 2 snapshots spanning >= 10 minutes after G_new tipped show credited following G_new (its
+      * UNLOCKED if at least 1 snapshot after G_new tipped shows credited following G_new (its
         final score, or <= its running total and not G_old's score) while he has points in G_new;
-      * LOCKED on G_old if at least 3 snapshots spanning >= 20 minutes after G_new tipped ALL show credited == G_old
+      * LOCKED on G_old if at least 6 snapshots spanning >= 45 minutes after G_new tipped ALL show credited == G_old
         (none shows anything else) while his G_new points differ from G_old by more than the tolerance;
       * otherwise UNKNOWN (treated as unlocked). Before G_new tips nothing can be inferred and the card is simply
         open until the deadline.

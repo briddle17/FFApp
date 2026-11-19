@@ -73,14 +73,26 @@ def test_unlocked_player_tracking_the_new_game_is_unlocked():
     assert W.infer_lock(21.0, [old, new_f], reads[-1][0], reads)["state"] == "unlocked"
 
 
+def test_live_flip_flopping_reads_are_unlocked():
+    # the real Coward / Wiggins pattern: one fresh read (or many) among stale copies of the old score
+    old, new = rec(16, 26.0), rec(18, None, "live", partial=15.0)
+    coward = snaps_for(new, [6], 5.0) + snaps_for(new, [9, 12, 20, 30, 40, 50], 26.0)
+    assert W.infer_lock(26.0, [old, new], coward[-1][0], sorted(coward))["state"] == "unlocked"
+    wig = [(W._tip_ts(new) + 60 * m, c) for m, c in zip(range(5, 60, 5), [26, 2, 26, 3, 26, 5, 26, 6, 26, 9, 26])]
+    assert W.infer_lock(26.0, [old, new], wig[-1][0], wig)["state"] == "unlocked"
+    # no fresh read among 21 reads over 46 minutes (the real Fears pattern): locked
+    fears = snaps_for(new, list(range(3, 52, 2)), 26.0)
+    assert W.infer_lock(26.0, [old, new], fears[-1][0], fears)["state"] == "locked"
+
+
 def test_consistent_old_score_during_the_new_game_is_a_lock():
     old, new = rec(16, 26.0), rec(18, None, "live", partial=14.0)
-    reads = snaps_for(new, [5, 15, 30, 45], 26.0)
+    reads = snaps_for(new, [5, 15, 25, 35, 45, 55], 26.0)
     r = W.infer_lock(26.0, [old, new], reads[-1][0], reads)
     assert r["state"] == "locked" and r["rec"].game_id == "g16" and r["confidence"] == "snapshots"
     # too few reads, or reads spanning too short a time: unknown
-    assert W.infer_lock(26.0, [old, new], reads[-1][0], reads[:2])["state"] == "unknown"
-    assert W.infer_lock(26.0, [old, new], reads[-1][0], snaps_for(new, [5, 8, 12], 26.0))["state"] == "unknown"
+    assert W.infer_lock(26.0, [old, new], reads[-1][0], reads[:4])["state"] == "unknown"
+    assert W.infer_lock(26.0, [old, new], reads[-1][0], snaps_for(new, [5, 8, 12, 15, 18, 21], 26.0))["state"] == "unknown"
     # the new game's points still close to the old score (can't separate them): unknown
     close = rec(18, None, "live", partial=25.0)
     assert W.infer_lock(26.0, [old, close], reads[-1][0], reads)["state"] == "unknown"
@@ -92,9 +104,9 @@ def test_flip_flop_stale_read_is_not_a_lock():
     reads = snaps_for(new, [150, 165, 170], 23.0) + snaps_for(new, [210, 225], 28.0)
     r = W.infer_lock(28.0, [old, new], reads[-1][0], sorted(reads))
     assert r["state"] == "unlocked" and r["confidence"] == "snapshots"
-    # only the stale 28s: that is the lock criterion (3 reads / 20 min) - but one 23.0 read among them breaks it
-    mixed = sorted(snaps_for(new, [150, 160, 175], 28.0) + snaps_for(new, [165], 23.0))
-    assert W.infer_lock(28.0, [old, new], mixed[-1][0], mixed)["state"] == "unknown"
+    # a run of stale 28s is the lock pattern - but one fresh 23.0 read among them proves it is not a lock
+    mixed = sorted(snaps_for(new, [150, 160, 175, 185, 195, 205], 28.0) + snaps_for(new, [165], 23.0))
+    assert W.infer_lock(28.0, [old, new], mixed[-1][0], mixed)["state"] == "unlocked"
 
 
 def finished_week(side="1", credited=None, subs=None):
@@ -318,7 +330,7 @@ def test_snapshots_turn_a_pending_slot_into_a_lock():
     res = W.load_results(inp.box, inp.calendar.week_games(5), F.NOW, lg.scoring, fetch=down)
     smp = W.Samples(F.projection(), lg.scoring)
     tue = W._tip_ts(GameRec("x", dt.datetime(2026, 11, 17, 19), "", True, "final"))
-    snaplog = {("1", "p1"): [(tue + 60 * m, 15.0) for m in (30, 60, 90, 120)]}
+    snaplog = {("1", "p1"): [(tue + 60 * m, 15.0) for m in (30, 60, 90, 120, 150, 180)]}
     m = lg.matchups[0]
     tw = W.build_team_week(lg.teams["1"], m, lg, 5, F.NOW, inp.calendar, res, smp, F.AID, hints["substituted"], None,
                            smp.n, snaplog)
@@ -326,7 +338,7 @@ def test_snapshots_turn_a_pending_slot_into_a_lock():
     assert p1.lock and p1.lock["confidence"] == "snapshots" and p1.question is None
     assert tw.state.locks == {0: ("p1", 0)}
     # the same reads following the Tuesday score instead: not locked, no question
-    snaplog = {("1", "p1"): [(tue + 60 * m_, 10.0) for m_ in (30, 60, 90, 120)]}
+    snaplog = {("1", "p1"): [(tue + 60 * m_, 10.0) for m_ in (30, 60, 90, 120, 150, 180)]}
     tw = W.build_team_week(lg.teams["1"], m, lg, 5, F.NOW, inp.calendar, res, smp, F.AID, hints["substituted"], None,
                            smp.n, snaplog)
     assert tw.players["p1"].lock is None and tw.players["p1"].question is None
