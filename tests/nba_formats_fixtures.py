@@ -116,10 +116,11 @@ def projection(n=300, seed=3, injured=(), week=5):
     """Samples for every player's games of `week` (5 = this week, 6 = the rest-of-season stand-in) without a box
     score. Sim k is one world: a shared per-game pace factor."""
     rng = np.random.default_rng(seed)
+    weeks = {week} if isinstance(week, int) else set(week)
     spec, mats = [], []
     pace = {g.game_id: np.exp(0.04 * rng.standard_normal(n)) for g in GAMES}
     for g in GAMES:
-        if g.game_id in FINAL or cal.week_of(tip_et(g).date()) != week:
+        if g.game_id in FINAL or cal.week_of(tip_et(g).date()) not in weeks:
             continue
         for p in PLAYERS:
             if p["team"] not in (g.home, g.away):

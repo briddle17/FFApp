@@ -467,17 +467,21 @@ def bestball_team(league: str, roster: str | None = None, week: int | None = Non
         FS.team_outlook(b, _ros(week))))))
 
 
+def _bb_waivers(b, league: str, week: int) -> dict:
+    """The best-ball waiver payload, rendered once per bundle (the players page reads the same one)."""
+    def build():
+        drops, trend = _tx(league, week)
+        return _mismatch(b, FM.BESTBALL, state.clean(FS.bb_waivers(b, _ros(week), drops, trend)))
+    return _memo(b, "bb_waivers", build)
+
+
 @router.get("/bestball/waivers")
 def bestball_waivers(league: str, roster: str | None = None, week: int | None = None,
                      sims: int = Query(S.N_SIM, ge=100, le=2000), fresh: bool = False):
     """Best ball: free agents by the gain in the roster's expected best-lineup total (this week + next weeks)."""
     _, week = _when(None, week)
     b = _fmt_bundle(league, roster, week, sims, False, fresh)
-
-    def build():
-        drops, trend = _tx(league, week)
-        return _mismatch(b, FM.BESTBALL, state.clean(FS.bb_waivers(b, _ros(week), drops, trend)))
-    return _aged(b, _memo(b, "bb_waivers", build))
+    return _aged(b, _bb_waivers(b, league, week))
 
 
 @router.get("/bestball/players")
@@ -488,8 +492,8 @@ def bestball_players(league: str, roster: str | None = None, week: int | None = 
     b = _fmt_bundle(league, roster, week, sims, False, fresh)
 
     def build():
-        drops, trend = _tx(league, week)
-        return _mismatch(b, FM.BESTBALL, state.clean(FS.bb_players(b, _ros(week), drops, trend)))
+        w = _bb_waivers(b, league, week)
+        return _mismatch(b, FM.BESTBALL, state.clean(FS.bb_players(b, _ros(week), {}, {}, waivers=w)))
     return _aged(b, _memo(b, "bb_players", build))
 
 

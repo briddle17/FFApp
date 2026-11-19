@@ -106,15 +106,30 @@ def test_matchup_win_needs_more_categories():
 # ------------------------------------------------------------------------------- best-lineup engine
 
 def test_best_lineup_respects_slots_and_skips_players_without_a_game():
-    sl_ = BB.slots_for(["PG", "SG", "UTIL"], [("PG",), ("PG",), ("PG",), ("SG",), ("C",)])
+    pos = [("PG",), ("PG",), ("PG",), ("SG",), ("C",)]
     sc = np.array([[30.0, 20.0, 10.0, 5.0, 40.0]])
     has = np.array([True, True, True, True, False])      # the 40 has no game
-    sel = BB.best_lineup(sc, has, sl_)[0]
+    sel = BB.best_lineup(sc, has, ["PG", "SG", "UTIL"], pos)[0]
     # slots PG, SG, UTIL: best is PG 30 + SG 5 + UTIL 20
     assert sel.tolist() == [True, True, False, True, False]
     # a negative score is still placed when a slot would otherwise stay empty
-    sel = BB.best_lineup(np.array([[-3.0]]), np.array([True]), BB.slots_for(["PG"], [("PG",)]))[0]
+    sel = BB.best_lineup(np.array([[-3.0]]), np.array([True]), ["PG"], [("PG",)])[0]
     assert sel.tolist() == [True]
+
+
+def test_fast_best_lineup_matches_the_lock_in_matcher():
+    """The Hall-condition selector must pick exactly what lockin's bipartite matcher picks (same totals)."""
+    rng = np.random.default_rng(4)
+    slots = ["PG", "SG", "G", "SF", "PF", "F", "C", "UTIL", "UTIL"]
+    pos = [tuple(rng.choice(["PG", "SG", "SF", "PF", "C"], size=rng.integers(1, 3), replace=False)) for _ in range(13)]
+    sc = rng.normal(15, 8, (200, 13))
+    has = rng.random((200, 13)) < 0.8
+    fast = BB.best_lineup(sc, has, slots, pos)
+    sl_ = BB.slots_for(slots, pos)
+    W = np.where(has, sc + BB.OFFSET, -np.inf)
+    ref = sl_.select(W, has, np.full(200, (1 << len(slots)) - 1, np.int64)) >= 0
+    assert np.allclose((sc * fast).sum(1), (sc * ref).sum(1))
+    assert fast.sum(1).max() <= len(slots) and not (fast & ~has).any()
 
 
 def test_best_ball_outlook_weekly_and_daily():

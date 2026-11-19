@@ -22,6 +22,7 @@ box line scored with the league weights.
 from __future__ import annotations
 
 import datetime as dt
+from functools import lru_cache
 
 import numpy as np
 
@@ -43,15 +44,59 @@ def slots_for(slots, positions) -> "lockin._Slots":
     return _slot_cache[key]
 
 
-def best_lineup(scores: np.ndarray, has: np.ndarray, sl: "lockin._Slots") -> np.ndarray:
-    """[n, P] period scores, [P] (or [n, P]) has-a-game flags -> selected [n, P] bool: the best valid lineup per sim."""
+_POS = ("PG", "SG", "SF", "PF", "C")
+_TSETS = np.arange(32)                      # every subset T of the five positions, as a bitmask
+
+
+def _pos_mask(pos) -> int:
+    m = 0
+    for p in pos or _POS:
+        if p in _POS:
+            m |= 1 << _POS.index(p)
+    return m or 31
+
+
+@lru_cache(maxsize=None)
+def _inc(pos: tuple) -> np.ndarray:
+    """Which of the 32 position subsets T a player with these positions lies inside (his counter increments)."""
+    m = _pos_mask(pos)
+    return np.array([1 if (m & ~T) == 0 else 0 for T in _TSETS], np.int16)
+
+
+@lru_cache(maxsize=None)
+def _caps(slots: tuple) -> np.ndarray:
+    """cap[T] = number of slots a player whose positions lie inside T could use (slots touching T)."""
+    el = [sum(1 << _POS.index(p) for p in lockin.SLOT_ELIG[s]) for s in slots]
+    return np.array([sum(1 for e in el if e & T) for T in _TSETS])
+
+
+def best_lineup(scores: np.ndarray, has: np.ndarray, slots, positions) -> np.ndarray:
+    """[n, P] period scores, [P] (or [n, P]) has-a-game flags -> selected [n, P] bool: the best valid lineup per sim.
+
+    Exact greedy over a transversal matroid, vectorised across sims. A set of players fits the slots iff Hall's
+    condition holds for every subset T of positions: the players whose positions all lie in T are at most the slots
+    that touch T (32 counters per sim, so a feasibility check is one comparison, no matching)."""
     n, P = scores.shape
     if P == 0:
         return np.zeros((n, 0), bool)
-    cand = np.broadcast_to(np.asarray(has, bool), (n, P)).copy()
+    cand = np.broadcast_to(np.asarray(has, bool), (n, P))
     W = np.where(cand, scores + OFFSET, -np.inf)
-    slot = sl.select(W, cand, np.full(n, (1 << len(sl.order)) - 1, np.int64))
-    return slot >= 0
+    inc = np.stack([_inc(tuple(pos)) for pos in positions])               # [P, 32]
+    cap = _caps(tuple(slots)).astype(np.int16)
+    order = np.argsort(-W, axis=1, kind="stable")
+    rows = np.arange(n)
+    cnt = np.zeros((n, 32), np.int16)
+    sel = np.zeros((n, P), bool)
+    for r in range(P):
+        p = order[:, r]
+        ok = np.isfinite(W[rows, p])
+        if not ok.any():
+            break
+        new = cnt + inc[p]
+        fit = ok & (new <= cap).all(1)
+        cnt = np.where(fit[:, None], new, cnt)
+        sel[rows[fit], p[fit]] = True
+    return sel
 
 
 def _summ(x: np.ndarray) -> dict:
@@ -102,13 +147,13 @@ class Pool:
         ever = np.zeros((self.n, len(cols)), bool)
         if not cols:
             return total, np.zeros(0), days, ever
-        sl = slots_for(self.slots, [self.pos[c] for c in cols])
+        pos = [self.pos[c] for c in cols]
         D, H = self.D[:, :, cols], self.H[:, cols]
         for _, idx in self.periods():
             if not idx:
                 continue
             sc, has = D[idx].sum(0), H[idx].any(0)
-            sel = best_lineup(sc, has, sl)
+            sel = best_lineup(sc, has, self.slots, pos)
             total += (sc * sel).sum(1)
             ever |= sel
             if want_days:

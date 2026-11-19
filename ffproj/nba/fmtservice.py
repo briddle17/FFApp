@@ -226,7 +226,7 @@ def bb_waivers(b: FmtBundle, ros_proj, tx_drops: dict, trending: dict) -> dict:
     nm = len(mine)
 
     def pts(pl):
-        return sum(float(M.fantasy(np.asarray(g.stats, float), b.scoring).mean()) for g in pl.games)
+        return sum(float(M.fantasy(np.asarray(g.stats, float).mean(0, keepdims=True), b.scoring)[0]) for g in pl.games)   # mean line: a cheap pre-score
     # cheap pre-score: expected points over the horizon from the lines (not lineup-aware)
     for c in fa:
         c["pts"] = pts(c["week"]) + sum(pts(x) for x in c["ros"])
@@ -323,10 +323,10 @@ def _drop_reason(pw, v, cost) -> str:
             f"{c} of expected best-lineup points over that stretch.")
 
 
-def bb_players(b: FmtBundle, ros_proj, tx_drops: dict, trending: dict, top: int = 40) -> dict:
+def bb_players(b: FmtBundle, ros_proj, tx_drops: dict, trending: dict, top: int = 40, waivers: dict | None = None) -> dict:
     """/bestball/players: my roster's value (what each player adds to the expected best lineup, i.e. what cutting him
     costs) and the best free agents by what each would add."""
-    w = bb_waivers(b, ros_proj, tx_drops, trending)
+    w = waivers or bb_waivers(b, ros_proj, tx_drops, trending)
     pool = week_pool(b)
     out = BB.outlook(pool)
     cols = list(range(len(b.me)))
