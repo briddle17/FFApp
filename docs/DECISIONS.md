@@ -11,6 +11,34 @@ Entry format: date, title, then **Decision**, **Why**, **Trade-offs**, **Where**
 
 ---
 
+## 2026-11-18 · Basketball: a second sport with a lock-in advisor, built on public data only
+
+**Decision:** Fantasy basketball (sport id `nba`, Sleeper leagues) is added as a second sport with its own engine
+(`ffproj/nba/`), router (`/api/nba`) and registry entry. The engine has two layers: a per-game, sampleable
+stat-line model for every player (hoopR box scores, P(play) + minutes + shrunk per-minute rates, sampler "P"), and
+a lock-in advisor for leagues where each slot scores one game a week and a game can be locked after it is played.
+The advisor reports, per lockable slot, LOCK or WAIT with P(win) both ways, the expected-points threshold,
+the deadline and the reason, plus the recommended next-day lineup. Sleeper does not publish lock state, so the
+week state is inferred from `players_points`, box scores and Sleeper's GraphQL substitution times, with every
+inference listed in the response `warnings`; a lock you record (`POST /api/nba/lockin/lock`) overrides it. Heavy
+results are cached through `api/state.cached`; the fitted model is cached in `data_cache/` (cold start 14 s, warm 0.2 s).
+**Why:** The user's main league is a lock-in league and the decision (lock a 28 now, or gamble on a later game) is
+exactly an optimal-stopping problem the app can do better than a gut call: in simulation the EV threshold beats never
+locking by 46 points and 22 points of win rate a week, and the win-probability rollout adds 3.4 points of win rate
+over the EV threshold. Layering (stat lines, then per-format logic) keeps best ball and categories leagues a
+formatting problem later. Basketball projections are 3.5-4 percent better than the fair trailing-10 baseline.
+**Trade-offs:** Lock state is inferred, not observed (a lock on a player's latest game looks the same as "not
+locked yet", equal scores are ambiguous); the GraphQL fields are undocumented and can change, so the builder
+degrades to "everyone started all week" with a warning. tf / ff (technicals) have no data and are ignored in
+projections. No pace / opponent effect in the model. Injury news is only Sleeper's `injury_status` (cached up to a
+day) mapped to judgment-call probabilities. Football alerts, league warm-up and the saved-league lookups skip other
+sports' leagues, and a basketball league key is a 404 on the football router and the reverse.
+**Where:** `ffproj/nba/{data,model,espn,week,service,lockin,locks,scoring,calendar,sleeper}.py`,
+`api/routers/nba.py`, `ffproj/sports.py`, `docs/NBA_API.md`, `docs/METHODOLOGY.md` section 14, tests
+`tests/test_nba_*.py`.
+
+---
+
 ## 2026-11-04 · Receipts: grade lineups on what was known at kickoff, backfilled from league history
 
 **Decision:** A new Receipts page grades every finished regular-season week for every team in a Sleeper league,
