@@ -5,9 +5,8 @@ import { diffSeen, seenStore, statusKey, type InjuryChange, type InjuryInfo } fr
 import { useApp } from "./context";
 
 /**
- * Football injury news for every page: one read of the projections (they carry `injury_info` for every player with a
- * report) shared through context, so a player row anywhere can show his status without its own request. The same query
- * key as useProjections, so it costs nothing extra when that page is open. Refreshes every 5 minutes while the app is
+ * Football injury news for every page: one small read of /api/nfl/injuries (only the ~100 players with a report, no
+ * projections table) shared through context, so a player row anywhere can show his status without its own request. Refreshes every 5 minutes while the app is
  * open, and `updatedAt` says how old the feed itself is.
  * Basketball: nothing is fetched here and every lookup is empty (its pages use their own injury fields).
  */
@@ -26,11 +25,11 @@ const EMPTY: Injuries = { byId: new Map(), updatedAt: null, ready: false, change
 const Ctx = createContext<Injuries>(EMPTY);
 
 export function InjuryProvider({ children }: { children: ReactNode }) {
-  const { sport, ctx, ctxKey } = useApp();
+  const { sport, ctx } = useApp();
   const nfl = sport.id === "nfl";
   const q = useQuery({
-    queryKey: ["projections", ctxKey],
-    queryFn: () => api.projections(sport.id, ctx),
+    queryKey: ["injuries", ctx.season, ctx.week],
+    queryFn: () => api.injuries(ctx),
     enabled: nfl,
     placeholderData: keepPreviousData,
     staleTime: 5 * 60_000,
@@ -41,7 +40,7 @@ export function InjuryProvider({ children }: { children: ReactNode }) {
   const value = useMemo<Injuries>(() => {
     if (!data) return EMPTY;
     const byId = new Map<string, InjuryInfo>();
-    for (const p of data.players) if (p.injury_info) byId.set(p.player_id, p.injury_info);
+    for (const [id, info] of Object.entries(data.players)) if (info) byId.set(id, info);
     const changed = new Map(diffSeen(seen, (id) => statusKey(byId.get(id))).map((c) => [c.id, c]));
     return { byId, updatedAt: data.injury_updated_at ?? null, ready: true, changed };
   }, [data, seen]);
