@@ -22,49 +22,79 @@ def rec(day, points, status="final", partial=None):
     return GameRec(f"g{day}", dt.datetime(2026, 11, day, 19), "X", True, status, points, True, partial)
 
 
-def test_infer_lock_cases():
-    # locked on the earlier game: credited equals it and not the latest
-    r = W.infer_lock(28.0, [rec(16, 28.0), rec(17, 25.0)])         # `now` omitted = a finished week
+def snaps_for(game, offsets_min, value):
+    """Reads `value` at the given minutes after `game` tipped."""
+    t0 = W._tip_ts(game)
+    return [(t0 + 60 * m, value) for m in offsets_min]
+
+
+def test_infer_lock_cases_in_a_finished_week():
+    # credited equals the earlier game and not the latest: locked (no lag once the week is over)
+    r = W.infer_lock(28.0, [rec(16, 28.0), rec(17, 25.0)], week_over=True)
     assert r["state"] == "locked" and r["rec"].game_id == "g16" and r["confidence"] == "exact"
     # credited equals the latest: just pending
-    assert W.infer_lock(25.0, [rec(16, 28.0), rec(17, 25.0)])["state"] == "unlocked"
+    assert W.infer_lock(25.0, [rec(16, 28.0), rec(17, 25.0)], week_over=True)["state"] == "unlocked"
     # tie between both games: unknown
-    assert W.infer_lock(25.0, [rec(16, 25.0), rec(17, 25.0)])["state"] == "unknown"
+    assert W.infer_lock(25.0, [rec(16, 25.0), rec(17, 25.0)], week_over=True)["state"] == "unknown"
     # credited matches nothing
-    assert W.infer_lock(7.0, [rec(16, 28.0), rec(17, 25.0)])["confidence"] == "mismatch"
-    # a technical foul makes the box 2 higher than Sleeper's number: approximate match still locks / pends
-    r = W.infer_lock(26.0, [rec(16, 28.0), rec(17, 40.0)])
+    assert W.infer_lock(7.0, [rec(16, 28.0), rec(17, 25.0)], week_over=True)["confidence"] == "mismatch"
+    # a technical foul makes the box 2 higher than Sleeper's number: approximate match still locks
+    r = W.infer_lock(26.0, [rec(16, 28.0), rec(17, 40.0)], week_over=True)
     assert r["state"] == "locked" and r["confidence"] == "approximate"
-    assert W.infer_lock(23.0, [rec(16, 28.0), rec(17, 25.0)])["state"] == "unlocked"
     # no started games, or no credited number: nothing to infer
-    assert W.infer_lock(0.0, [])["state"] == "unlocked"
+    assert W.infer_lock(0.0, [], week_over=True)["state"] == "unlocked"
     assert W.infer_lock(None, [rec(16, 3.0)])["state"] == "unlocked"
-
-
-def test_infer_lock_with_open_game():
-    # Coward-like: credited equals an earlier game while a later game is live. Sleeper shows exactly that for an
-    # UNLOCKED player too, so it is never evidence of a lock, whatever the live total
-    live = rec(18, None, "live", partial=3.5)
-    r = W.infer_lock(26.0, [rec(16, 26.0), live])
-    assert r["state"] == "unknown" and r["confidence"] == "unsettled"
-    assert W.infer_lock(26.0, [rec(16, 26.0), rec(18, None, "live")])["state"] == "unknown"
-    # credited tracks the live total: not locked
-    assert W.infer_lock(3.5, [rec(16, 26.0), live])["state"] == "unlocked"
-    # live total unknown and credited matches nothing: the open game's running total
-    assert W.infer_lock(0.0, [rec(16, 26.0), rec(18, None, "live")])["state"] == "unlocked"
-
-
-def test_infer_lock_waits_for_sleeper_to_catch_up():
-    # Clingan-like: Monday 28.0 stays credited after the Tuesday game is final. Inside the 24 hour window after
-    # that game ended (tip 19:00 + 3.5 h + 24 h) it is unknown; afterwards it is a lock.
+    # the consensus of the last reads wins over one stale read
     games = [rec(16, 28.0), rec(17, 25.0)]
-    tue_end = dt.datetime(2026, 11, 17, 19) + W.OVER_AFTER
-    early = W.infer_lock(28.0, games, tue_end + dt.timedelta(hours=10))
-    assert early["state"] == "unknown" and early["confidence"] == "unsettled" and early["rec"].game_id == "g16"
-    late = W.infer_lock(28.0, games, tue_end + dt.timedelta(hours=25))
-    assert late["state"] == "locked" and late["confidence"] == "exact"
-    # once Sleeper has moved on (credited = latest) it is simply pending at any time
-    assert W.infer_lock(25.0, games, tue_end + dt.timedelta(hours=1))["state"] == "unlocked"
+    reads = [(1.0 * i, c) for i, c in enumerate([28.0, 25.0, 25.0, 25.0, 25.0, 25.0])]
+    assert W.infer_lock(28.0, games, snaps=reads, week_over=True)["state"] == "unlocked"
+    reads = [(1.0 * i, c) for i, c in enumerate([25.0, 28.0, 28.0, 28.0, 28.0, 28.0])]
+    assert W.infer_lock(25.0, games, snaps=reads, week_over=True)["state"] == "locked"
+
+
+def test_no_inference_before_the_new_game_tips_and_after_without_reads():
+    old, new = rec(16, 28.0), rec(17, None, "live", partial=6.0)
+    # new game live, no reads at all: unknown, and the question is asked (his deadline has passed)
+    r = W.infer_lock(28.0, [old, new], W._tip_ts(new) + 3600, [])
+    assert r["state"] == "unknown" and r["asked"] is True
+    # the player's latest started game is still the banked one (multi-day gap): pending, nothing to ask
+    assert W.infer_lock(28.0, [old], W._tip_ts(old) + 86400 * 2, snaps_for(old, [0, 30, 60], 28.0))["state"] == "unlocked"
+
+
+def test_unlocked_player_tracking_the_new_game_is_unlocked():
+    # Coward-like: Monday 26.0 banked, Wednesday game live (running total 9.0 now); reads show 26.0, then 3.5, then 5.0
+    old, new = rec(16, 26.0), rec(18, None, "live", partial=9.0)
+    reads = [(t, c) for t, c in zip((W._tip_ts(new) + 60 * m for m in (5, 20, 35)), (26.0, 3.5, 5.0))]
+    r = W.infer_lock(26.0, [old, new], reads[-1][0], reads)
+    assert r["state"] == "unlocked" and r["confidence"] == "snapshots"
+    # ... also with the new game final: credited follows its final score
+    new_f = rec(18, 21.0)
+    reads = snaps_for(new_f, [100, 120, 140], 21.0)
+    assert W.infer_lock(21.0, [old, new_f], reads[-1][0], reads)["state"] == "unlocked"
+
+
+def test_consistent_old_score_during_the_new_game_is_a_lock():
+    old, new = rec(16, 26.0), rec(18, None, "live", partial=14.0)
+    reads = snaps_for(new, [5, 15, 30, 45], 26.0)
+    r = W.infer_lock(26.0, [old, new], reads[-1][0], reads)
+    assert r["state"] == "locked" and r["rec"].game_id == "g16" and r["confidence"] == "snapshots"
+    # too few reads, or reads spanning too short a time: unknown
+    assert W.infer_lock(26.0, [old, new], reads[-1][0], reads[:2])["state"] == "unknown"
+    assert W.infer_lock(26.0, [old, new], reads[-1][0], snaps_for(new, [5, 8, 12], 26.0))["state"] == "unknown"
+    # the new game's points still close to the old score (can't separate them): unknown
+    close = rec(18, None, "live", partial=25.0)
+    assert W.infer_lock(26.0, [old, close], reads[-1][0], reads)["state"] == "unknown"
+
+
+def test_flip_flop_stale_read_is_not_a_lock():
+    # Clingan-like: reads show 23.0 (the new game) and then 28.0 (stale copy of the old score). Not locked.
+    old, new = rec(16, 28.0), rec(17, 23.0)
+    reads = snaps_for(new, [150, 165, 170], 23.0) + snaps_for(new, [210, 225], 28.0)
+    r = W.infer_lock(28.0, [old, new], reads[-1][0], sorted(reads))
+    assert r["state"] == "unlocked" and r["confidence"] == "snapshots"
+    # only the stale 28s: that is the lock criterion (3 reads / 20 min) - but one 23.0 read among them breaks it
+    mixed = sorted(snaps_for(new, [150, 160, 175], 28.0) + snaps_for(new, [165], 23.0))
+    assert W.infer_lock(28.0, [old, new], mixed[-1][0], mixed)["state"] == "unknown"
 
 
 def finished_week(side="1", credited=None, subs=None):
@@ -106,8 +136,8 @@ def test_week_state_basics():
     assert p1.slot == "PG" and p2.slot == "SG" and p5.slot_idx is None
     assert [g.started for g in p5.games] == [False, False, False]          # bench: never started
     # p1: credited 15.0 = Monday's score, not Tuesday's, but Tuesday's game ended 3 hours ago: Sleeper may just be
-    # lagging, so NOT a lock; the slot asks the user instead
-    assert p1.lock is None and tw.state.locks == {} and "tell us if you locked it" in p1.question
+    # lagging, and nothing has been logged: NOT a lock; his Tuesday game has tipped so the slot asks the user
+    assert p1.lock is None and tw.state.locks == {} and "Did you lock Pat One" in p1.question
     # p2: Monday only, credited equals it -> pending (no lock)
     assert p2.lock is None
     assert not any("lock inferred" in w for w in tw.warnings)
@@ -195,7 +225,7 @@ def test_report_shape_and_recommendation():
     rep = W.lockin_report(lg, tw, opp, 5, F.NOW, res, {"x": 1})
     assert 0 <= rep["p_win"] <= 1 and rep["me"]["roster_id"] == "1" and rep["opponent"]["roster_id"] == "2"
     assert [s["state"] for s in rep["slots"]] == ["pending", "pending"]
-    assert rep["slots"][0]["locked_game"] is None and "tell us if you locked it" in rep["slots"][0]["lock_question"]
+    assert rep["slots"][0]["locked_game"] is None and "Did you lock Pat One" in rep["slots"][0]["lock_question"]
     assert rep["slots"][1]["lock_question"] is None
     recs = {r["player_id"]: r for r in rep["recommendations"]}
     assert set(recs) == {"p1", "p2"}
@@ -244,7 +274,7 @@ def test_credited_game_he_supposedly_sat_out_is_trusted():
     p4 = tw.players["p4"]
     assert [g.started for g in p4.games] == [True, True, False]
     assert any("treated as started" in n for n in p4.notes)
-    assert p4.lock is None and "tell us if you locked it" in p4.question      # Tuesday ended hours ago: unsettled
+    assert p4.lock is None and "Did you lock Dan Four" in p4.question      # Tuesday ended hours ago: unsettled
 
 
 def test_injury_out_is_next_game_only_unless_major():
@@ -265,3 +295,38 @@ def test_overrides_split_next_game_and_whole_week():
             "s3": {"injury_status": "Questionable"}}
     allg, first = S.injury_overrides(meta, {"s1": "A1", "s2": "A2", "s3": "A3"})
     assert allg == {"A2": 0.0} and first == {"A1": 0.0, "A3": 0.55}
+
+
+def test_points_log_records_changes_and_loads_series(tmp_path):
+    from ffproj.nba import pointslog as PL
+    lg, _ = F.league()
+    assert PL.record(5, lg.matchups, 1000.0, root=tmp_path) > 1                  # first poll: heartbeat + every player
+    assert PL.record(5, lg.matchups, 1030.0, root=tmp_path, min_gap=60) == 0       # too soon
+    assert PL.record(5, lg.matchups, 1060.0, root=tmp_path) == 1                  # nothing changed: heartbeat only
+    lg2, _ = F.league(credited={"p1": 20.0})
+    assert PL.record(5, lg2.matchups, 1120.0, root=tmp_path) == 2                 # heartbeat + p1's change
+    s = PL.load(5, root=tmp_path)
+    assert s[("1", "p1")] == [(1000.0, 15.0), (1060.0, 15.0), (1120.0, 20.0)]
+    assert ("1", "p5") not in s or s[("1", "p5")] == []                           # bench: not a starter read
+    assert PL.load(4, root=tmp_path) == {}
+
+
+def test_snapshots_turn_a_pending_slot_into_a_lock():
+    # p1: Monday 15.0 banked, Tuesday game final (10.0); reads over the last hour all still show 15.0 -> locked
+    lg, hints = F.league()
+    inp = F.inputs()
+    res = W.load_results(inp.box, inp.calendar.week_games(5), F.NOW, lg.scoring, fetch=down)
+    smp = W.Samples(F.projection(), lg.scoring)
+    tue = W._tip_ts(GameRec("x", dt.datetime(2026, 11, 17, 19), "", True, "final"))
+    snaplog = {("1", "p1"): [(tue + 60 * m, 15.0) for m in (30, 60, 90, 120)]}
+    m = lg.matchups[0]
+    tw = W.build_team_week(lg.teams["1"], m, lg, 5, F.NOW, inp.calendar, res, smp, F.AID, hints["substituted"], None,
+                           smp.n, snaplog)
+    p1 = tw.players["p1"]
+    assert p1.lock and p1.lock["confidence"] == "snapshots" and p1.question is None
+    assert tw.state.locks == {0: ("p1", 0)}
+    # the same reads following the Tuesday score instead: not locked, no question
+    snaplog = {("1", "p1"): [(tue + 60 * m_, 10.0) for m_ in (30, 60, 90, 120)]}
+    tw = W.build_team_week(lg.teams["1"], m, lg, 5, F.NOW, inp.calendar, res, smp, F.AID, hints["substituted"], None,
+                           smp.n, snaplog)
+    assert tw.players["p1"].lock is None and tw.players["p1"].question is None

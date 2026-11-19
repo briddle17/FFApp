@@ -108,8 +108,11 @@ unavailable. Typical latency: 4 s uncached once the inputs are warm, 14 s on a c
      "proj": null
     }
    ],
-   "lock_question": "Sleeper still shows an earlier score (15 from Mon); tell us if you locked it",
-   "notes": []
+   "lock_question": "Did you lock Pat One's Mon 15? Sleeper still shows it, but there is not enough history to tell a lock from a lagging score",
+   "lock_question_applies": true,
+   "notes": [
+    "Sleeper still shows 15 from his Mon game, but there are not enough reads yet to tell a lock from Sleeper lagging"
+   ]
   },
   {
    "index": 1,
@@ -159,6 +162,7 @@ unavailable. Typical latency: 4 s uncached once the inputs are warm, 14 s on a c
     }
    ],
    "lock_question": null,
+   "lock_question_applies": false,
    "notes": []
   }
  ],
@@ -211,6 +215,7 @@ unavailable. Typical latency: 4 s uncached once the inputs are warm, 14 s on a c
     }
    ],
    "lock_question": null,
+   "lock_question_applies": false,
    "notes": []
   }
  ],
@@ -236,6 +241,15 @@ unavailable. Typical latency: 4 s uncached once the inputs are warm, 14 s on a c
    "score": 24.0,
    "action": "LOCK",
    "ev_action": "LOCK",
+   "threshold_action": "LOCK",
+   "bench_option": {
+    "player_id": "p5",
+    "name": "Bo Five",
+    "mean": 12.0,
+    "tip": "2026-11-19T19:00"
+   },
+   "lock_question_applies": false,
+   "lock_question": null,
    "p_win_lock": 1.0,
    "p_win_wait": 0.0,
    "p_win_defer": 1.0,
@@ -243,7 +257,7 @@ unavailable. Typical latency: 4 s uncached once the inputs are warm, 14 s on a c
    "ev_wait": 24.0,
    "v_next": 12.0,
    "deadline": "2026-11-18T19:00",
-   "reason": "Banked 24.0 vs value of playing on 12.0 (EV threshold -> LOCK). P(win) lock 100.0% vs wait 0.0%; expected week points 36.0 vs 24.0. Deadline Wed 19:00; deciding later (defer) gives 100.0%."
+   "reason": "Lock 24.0. 24.0 beats the 12.0 he is expected to be worth if you wait; locking raises your win chance from 0% to 100%. Decide before Wed 7:00 PM."
   },
   {
    "slot_index": 0,
@@ -266,6 +280,15 @@ unavailable. Typical latency: 4 s uncached once the inputs are warm, 14 s on a c
    "score": 10.0,
    "action": "WAIT",
    "ev_action": "WAIT",
+   "threshold_action": "WAIT",
+   "bench_option": {
+    "player_id": "p5",
+    "name": "Bo Five",
+    "mean": 12.0,
+    "tip": "2026-11-19T19:00"
+   },
+   "lock_question_applies": true,
+   "lock_question": "Did you lock Pat One's Mon 15? Sleeper still shows it, but there is not enough history to tell a lock from a lagging score",
    "p_win_lock": 1.0,
    "p_win_wait": 1.0,
    "p_win_defer": 1.0,
@@ -273,7 +296,7 @@ unavailable. Typical latency: 4 s uncached once the inputs are warm, 14 s on a c
    "ev_wait": 36.0,
    "v_next": 12.0,
    "deadline": "2026-11-19T19:00",
-   "reason": "Banked 10.0 vs value of playing on 12.0 (EV threshold -> WAIT). P(win) lock 100.0% vs wait 100.0%; expected week points 34.0 vs 36.0. Deadline Thu 19:00; deciding later (defer) gives 100.0%."
+   "reason": "Don't lock 10.0. Waiting frees this slot for Bo Five, who is projected for 12.0 on Thu 7:00 PM, and the slot is then worth about 2.0 more points than banking 10.0; your win chance goes from 100% (lock) to 100% (wait). Decide before Thu 7:00 PM."
   }
  ],
  "lineup": {
@@ -337,23 +360,27 @@ unavailable. Typical latency: 4 s uncached once the inputs are warm, 14 s on a c
     until his next tipoff), `live` (a started game is on or awaiting its box score), `open` (nothing scored yet),
     `empty`.
   * `credited`: what Sleeper currently credits the slot (`players_points`), the locked game else the latest started game.
-  * `locked_game`: the game banked, with `source` `inferred` | `manual`, `confidence` (`exact`, `approximate`,
-    `recorded`) and a plain-language `note`. An inferred lock appears only when Sleeper's credited number equals an
-    earlier game AND the player's latest game ended more than 24 hours ago (Sleeper lags after games and while the
-    next game is live, so a lock cannot be read from the credited number sooner). UI rule: show inferred locks with
+  * `locked_game`: the game banked, with `source` `inferred` | `manual`, `confidence` (`snapshots`, `exact`, `approximate`,
+    `recorded`) and a plain-language `note`. An inferred lock appears only when a series of reads of Sleeper's
+    credited number (the snapshot log) shows the old score persisting while the newer game is on or final (or, in a
+    finished week, the consensus of the last reads): one read cannot tell a lock from Sleeper lagging. UI rule: show inferred locks with
     an "inferred" marker.
-  * `lock_question`: non-null when Sleeper still shows an earlier game's score but a lock cannot be concluded yet (the
-    slot is simulated as unlocked): show "Sleeper still shows an earlier score (26 from Mon); tell us if you locked
-    it" with a button that calls `POST /lockin/lock`.
+  * `lock_question` / `lock_question_applies`: set only when Sleeper's credited score equals an EARLIER game while a newer
+    started game has already tipped and the snapshot log cannot yet say whether it is a lock ("Did you lock Pat One's
+    Mon 15?"). It is null / false whenever the credited score is his latest started game, before his next game tips
+    (the card is simply open until the deadline), and whenever the log has settled the question. Show the prompt only
+    when `lock_question_applies` is true, with a button that calls `POST /lockin/lock`. The slot is simulated as
+    unlocked in the meantime.
   * `games[]`: every game this week in tipoff order: `status` `final` (points = box score, or Sleeper's number when that was
     available), `live` (tipped off, running total in `partial` when known), `no_box` (finished but no box score yet), `future`
     (`proj` = mean/p10/p90 of that game's fantasy points, `p_play`). `started`: he was in a starting slot during that game
     (inferred, see warnings).
 * `recommendations[]` (one per lockable slot, i.e. `pending` slots with a decision to make): `action` is the
-  recommended call, `LOCK` (bank `score` now) or `WAIT` (decline it for good and play the next game); `ev_action` what a
-  pure expected-points rule says (`score >= v_next`); `p_win_lock` / `p_win_wait` P(win) under each choice; `p_win_defer`
+  recommended call, `LOCK` (bank `score` now) or `WAIT` (decline it for good and play the next game); `ev_action` what maximizing expected week points says (bench players included: releasing a slot lets a bench player use it;
+  `bench_option` names the best one, `lock_question_applies` as above) and `threshold_action` the single-player rule (`score >= v_next`); `p_win_lock` / `p_win_wait` P(win) under each choice; `p_win_defer`
   P(win) if you decide at the deadline instead; `ev_lock` / `ev_wait` expected week points; `v_next` the threshold (value of
-  playing on); `deadline` his next tipoff (null: no game left, locking just secures the slot); `reason` a sentence.
+  playing on); `deadline` his next tipoff (null: no game left, locking just secures the slot); `reason` a plain-English sentence ("Lock 28.0. 28.0 beats the 24.6 he is expected to be worth if you wait; locking raises your win chance from 45% to 51%.").
+  The headline `p_win` is the win chance of the whole recommended plan and equals each card's recommended branch.
   Calls are handled in deadline order with earlier answers fixed, so act on them in the order returned.
 * `lineup`: the recommended starters for the next game day (`day`) in the slots that are free (slots held by a pending
   or locked player are not listed).

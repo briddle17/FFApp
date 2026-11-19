@@ -9,6 +9,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from ffproj import __version__
+from ffproj.nba import pointsjob
 from ffproj.config import ROOT
 
 from . import alerts_job
@@ -18,8 +19,10 @@ from .routers import meta, nba, nfl
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     alerts_job.start()  # pre-kickoff lineup alerts (FFAPP_NO_ALERTS=1 turns it off)
+    pointsjob.start()   # basketball: Sleeper credited-points snapshots for lock inference (same switch)
     yield
     alerts_job.stop()
+    pointsjob.stop()
 
 
 app = FastAPI(title="FFApp", version=__version__, lifespan=lifespan)

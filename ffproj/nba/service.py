@@ -16,6 +16,7 @@ from . import calendar as cal
 from . import data as D
 from . import locks as locks_mod
 from . import model as M
+from . import pointslog
 from . import sleeper as sl
 from . import week as W
 from .lockin import backward_induction
@@ -164,10 +165,15 @@ def build_lockin(league_id: str, inp: Inputs, roster: str | None = None, week: i
     proj = proj or project_week(inp, week, n_sim)
     samples = W.Samples(proj, league.scoring)
     manual = locks_mod.load_locks(week)
+    try:     # every advisor call is also a snapshot of what Sleeper credits (min 60 s apart)
+        pointslog.record(week, league.matchups, now.timestamp(), min_gap=60)
+        snaplog = pointslog.load(week)
+    except OSError:
+        snaplog = None
     me = W.build_team_week(league.teams[rid], mine, league, week, now, inp.calendar, results, samples, inp.mapping,
-                           substituted, manual, samples.n)
+                           substituted, manual, samples.n, snaplog)
     opp = W.build_team_week(league.teams[mine.opponent_id], opp_m, league, week, now, inp.calendar, results, samples,
-                            inp.mapping, substituted, None, samples.n)
+                            inp.mapping, substituted, None, samples.n, snaplog)
     if substituted is None:
         results.warnings.append("lock hints (Sleeper GraphQL) unavailable")
     fresh = {"box_through": str(inp.box["game_date"].max().date()), "model_fitted_on": inp.params.fitted_on,

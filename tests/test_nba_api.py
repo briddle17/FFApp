@@ -78,7 +78,7 @@ def test_lockin_endpoint_default_roster_from_saved_username(client):
     d = r.json()
     assert d["me"]["roster_id"] == "1" and d["opponent"]["roster_id"] == "2" and d["week"] == 5
     assert 0 <= d["p_win"] <= 1 and d["slots"][0]["state"] == "pending"
-    assert d["slots"][0]["lock_question"] and "p2" in {r["player_id"] for r in d["recommendations"]}
+    assert d["slots"][0]["lock_question_applies"] and d["slots"][0]["lock_question"] and "p2" in {r["player_id"] for r in d["recommendations"]}
     assert not any(isinstance(v, float) and np.isnan(v) for v in d["total"].values())
     json.dumps(d, allow_nan=False)                                         # JSON-safe
     # the other roster's view: p3/p4 vs p1/p2

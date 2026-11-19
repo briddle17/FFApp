@@ -603,23 +603,39 @@ failure mode, and the API reports each one in `warnings`.
    add straight into a slot sets no timestamp) is treated as moved in after those games. Failure: bench-and-restart
    within the week looks like "started late"; slot history is not available, so a player is assumed to have been in
    his current slot.
-3. **Locks.** A starter credited with the score of an earlier started game and not his latest one is locked on that
-   game ONLY when his latest started game is final and ended at least 24 hours ago (3.5 h after tipoff + 24 h, a
-   heuristic: 6 of 6 two-game players checked had updated by 21 h, and the actual lag was not measured). Before that
-   (a later game live, or ended recently) the same picture is what an unlocked player shows, so the state is
-   "unknown": the slot is treated as unlocked (pending / open), simulated that way, and carries `lock_question`
-   ("Sleeper still shows an earlier score; tell us if you locked it"). The opponent gets the same rule. Credited equal
-   to his latest game is just pending; a tie between two games, or a number matching none, is "unknown" too. Manual
-   locks (`POST /api/nba/lockin/lock`) override inference. Failures: a real lock is not recognised until 24 hours
-   after the player's latest game (so mid-week locks on players who have played again are mostly unseen until you
-   record them), a lock on the LATEST game cannot be told from "not locked yet", and equal-score coincidences.
+3. **Locks, from a series of reads.** One read of `players_points` proves nothing: Sleeper shows the previous game for
+   an unlocked player for a while after a new game starts (a Monday 28.0 stayed after Tuesday's game was final), single
+   reads of the matchups endpoint can be stale cached copies (28.0 read 23.0 and then 28.0 an hour later, which a lock
+   could never do), and an unlocked player's credited score does follow the live game's running total. So the app
+   keeps a snapshot log (`ffproj/nba/pointslog.py`, `journal/nba_points_log.jsonl`, gitignored): a background poller
+   (`pointsjob.py`, off with `FFAPP_NO_ALERTS`) reads every saved basketball league's matchups every 5 minutes while a
+   game is on or within an hour of tipoff and every 30 minutes otherwise, and each advisor call adds a read too; only
+   changes are stored. For a starter whose credited score equals an earlier banked game G_old while a newer started
+   game G_new has tipped:
+   * **unlocked** if at least 2 reads spanning 10 minutes or more after G_new tipped show credited following G_new
+     (its final score, or at most its running total and not G_old's score) while he has points in G_new;
+   * **locked on G_old** if at least 3 reads spanning 20 minutes or more after G_new tipped ALL show G_old's score
+     while his G_new points differ from it by more than the tolerance (4 points: technicals);
+   * otherwise **unknown**, treated as unlocked. Before G_new tips nothing is inferred and the card stays open until the
+     deadline (correct behaviour: nothing can be known yet). Once G_new has tipped (the lock deadline for G_old has
+     passed) and the answer is still unknown, the slot gets `lock_question` ("Did you lock X's Mon 26?") so the user
+     is asked once.
+   A finished week has no lag, so the earlier-game-match rule is applied to the consensus of the last 5 reads (one
+   read if there is no log). Manual locks (`POST /api/nba/lockin/lock`) override inference. Failures: with no log (the
+   app was not running during the game) everything is unknown; a lock on the LATEST game cannot be told from "not
+   locked yet"; the thresholds (2 reads / 10 min, 3 reads / 20 min) are judgment calls.
 4. **Future games** are sampled from section 14.1 (unconditional: a game in progress is not conditioned on its
    running total). The opponent gets exactly the same treatment from its roster in this week's matchup.
 5. **Checks.** Ground truth from the user: Coward (credited 26.0 = his Monday game while Wednesday's game was live) was
-   NOT locked, which is what made the 24 hour rule necessary. On the finished weeks 1-4 (lag irrelevant) 172
-   starter-weeks have credited equal to an earlier started game: 172 inferred locks (167 exact, 5 within the technical-foul
-   tolerance), 135 equal to the latest game, 20 unknown. The locked score beats the player's latest game 83 percent
-   of the time (mean 30.3 vs 22.2 points), which is what deliberate locking looks like and what a coincidence or a
-   wrong "started" inference would not. Sleeper's `starters_games` hint cannot confirm it (Sleeper-internal game ids;
-   of 157 locked rows with a hint, 36 map to the player's latest game, 4 to the locked game, 117 are unmapped), so there is
-   still no true ground truth for past locks.
+   NOT locked, which a single read cannot tell and the snapshot rule handles as "not enough reads" (his later reads follow
+   the live total, 5.0). On the finished weeks 1-4 (lag irrelevant) 172 starter-weeks have credited equal to an earlier
+   started game: 172 inferred locks (167 exact, 5 within the technical-foul tolerance), 135 equal to the latest game, 20
+   unknown. The locked score beats the player's latest game 83 percent of the time (mean 30.3 vs 22.2 points), which
+   is what deliberate locking looks like and what a coincidence or a wrong "started" inference would not. Sleeper's
+   `starters_games` hint cannot confirm it (Sleeper-internal game ids), so there is still no true ground truth for past
+   locks.
+6. **One plan.** The headline P(win) is the win chance of the FULL recommended plan, and each card's recommended
+   branch is evaluated with every other card at its final call (same random numbers), so the two always agree; after
+   the first sequential pass the cards are re-evaluated until no call changes (at most 3 passes). A card can also
+   recommend WAIT although banking beats the single-player threshold, because releasing a slot lets a bench player use
+   it (`bench_option`, and the reason says so).
