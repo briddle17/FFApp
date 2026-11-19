@@ -37,6 +37,11 @@ export const PAGES: PageDef[] = [
     description: "Which scores to lock this week, and when", component: lazy(() => import("@/pages/LockIn")),
   },
   {
+    id: "nba-matchup", path: "matchup", label: "Matchup", icon: Swords, section: "Overview",
+    feature: "nba_matchup", scope: "sport", context: "full",
+    description: "Both lineups, side by side, day by day", component: lazy(() => import("@/pages/NbaMatchup")),
+  },
+  {
     id: "today", path: "today", label: "Today", icon: ListChecks, section: "Overview",
     feature: "today", scope: "sport", context: "full",
     description: "What to do in each league right now", component: lazy(() => import("@/pages/Today")),
@@ -80,6 +85,11 @@ export const PAGES: PageDef[] = [
     id: "waivers", path: "waivers", label: "Waiver Wire", icon: UserPlus, section: "League",
     feature: "waivers", scope: "sport", context: "full",
     description: "Free agents valued against your lineup", component: lazy(() => import("@/pages/Waivers")),
+  },
+  {
+    id: "nba-waivers", path: "waiver-wire", label: "Waiver Wire", icon: UserPlus, section: "League",
+    feature: "nba_waivers", scope: "sport", context: "full",
+    description: "Free agents worth adding, with who to drop", component: lazy(() => import("@/pages/NbaWaivers")),
   },
   {
     id: "analyzer", path: "analyzer", label: "League Analyzer", icon: Trophy, section: "League",

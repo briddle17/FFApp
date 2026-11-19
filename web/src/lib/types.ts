@@ -1550,3 +1550,118 @@ export interface NbaUpcomingGame {
 }
 
 export interface NbaPlayerExtra { upcoming: NbaUpcomingGame[]; ev_lock: number | null; games: number }
+
+// ----------------------------------------------------------------------------- basketball: /matchup and /waivers
+// Fields marked optional are ones the backend may add later (protected drops, claim priority).
+
+export type NbaMatchupState = "locked" | "pending" | "live" | "open" | "unknown" | "empty";
+
+export interface NbaMatchupSlot {
+  index: number;
+  slot: string;
+  player: NbaPlayerRef | null;
+  state: NbaMatchupState;
+  banked: number;
+  locked_game: NbaLockedGame | null;
+  remaining_games: NbaGame[];
+  lock_question?: string | null;
+  /** Opponent only, when the slot is pending: what the base policy expects. */
+  base_call?: { action?: "LOCK" | "WAIT"; expected_action?: "LOCK" | "WAIT" } | "LOCK" | "WAIT" | null;
+}
+
+export interface NbaGamesLeft { starters: number; bench: number }
+
+export interface NbaMatchupSide {
+  roster_id: string;
+  name: string;
+  banked: number;
+  total: NbaTotal;
+  games_left: NbaGamesLeft;
+  slots: NbaMatchupSlot[];
+  pending?: NbaOpponentPending[];
+}
+
+export interface NbaOpponentPending {
+  player_id: string;
+  name: string;
+  slot: string;
+  slot_index: number;
+  score: number;
+  v_next: number;
+  expected_action: "LOCK" | "WAIT";
+  deadline: string | null;
+  reason: string;
+}
+
+export interface NbaTimelineSide { banked_mean: number; games_today: NbaGamesLeft; games_left: NbaGamesLeft }
+
+export interface NbaTimelineRow {
+  date: string | null;
+  label: string;
+  me: NbaTimelineSide;
+  opp: NbaTimelineSide;
+  p_ahead: number;
+  p_win_if_ahead: number | null;
+  p_win_if_behind: number | null;
+  note?: string;
+}
+
+export interface NbaMatchupResponse {
+  league: string;
+  season: number;
+  week: number;
+  now: string;
+  p_win: number;
+  policy: string;
+  me: NbaMatchupSide;
+  opponent: NbaMatchupSide;
+  timeline: NbaTimelineRow[];
+  warnings: string[];
+  freshness: NbaLockinResponse["freshness"];
+}
+
+export interface NbaWaiverDrop {
+  player: NbaPlayerRef | null;
+  this_week: { d_p_win: number; d_exp_points: number; use: "starts" | "bench" };
+  ros_points: number;
+  combined_points: number;
+  keep_value: { this_week_lineup: number; ros_lineup: number };
+  reason: string;
+  /** Optional (backend may add): the player is on my protected list. */
+  protected?: boolean;
+  protected_reason?: string | null;
+}
+
+export interface NbaWaiverCandidate {
+  rank: number;
+  player: NbaPlayerRef & { injury_note?: string | null };
+  availability: { state: "free_agent" | "waivers"; active_from: string | null; reason: string };
+  trending_adds: number | null;
+  games_left: number;
+  games: NbaGame[];
+  proj_per_game: number | null;
+  ev_this_week: number | null;
+  this_week: { drop: string | null; d_p_win: number; d_exp_points: number; use: "starts" | "bench" };
+  ros: { weeks: { week: number; games: number; ev_slot: number; per_game: number }[]; points: number; delta_vs_best_drop: number };
+  value_points: number;
+  drops: NbaWaiverDrop[];
+  /** Optional (backend may add): this player's claim priority / waiver position if it differs per claim. */
+  claim_priority?: number | null;
+}
+
+export interface NbaWaiversResponse {
+  league: string;
+  season: number;
+  week: number;
+  now: string;
+  me: { roster_id: string; name: string; waiver_position: number | string | null; claim_priority?: number | string | null };
+  rules: { waiver_type: number; daily_waivers: boolean; waiver_clear_days: number; waiver_after_game_start: boolean; nightly_run: string; faab: number | null; note: string };
+  baseline: { p_win: number; exp_points: number };
+  considered: number;
+  simulated: number;
+  open_roster_spot: boolean;
+  not_droppable: { player_id: string; name: string; reason: string }[];
+  candidates: NbaWaiverCandidate[];
+  warnings: string[];
+  freshness?: Partial<NbaLockinResponse["freshness"]>;
+}

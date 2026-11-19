@@ -1,6 +1,6 @@
 import type {
   AlertsResponse, AnalysisResponse, ChangesResponse, CustomMatchupResponse, DuelResponse, LeagueDetail, LeagueIn, LeagueLookupItem, ModelReport,
-  NbaLockIn, NbaLockResponse, NbaLockinResponse, NeedsResponse,
+  NbaLockIn, NbaLockResponse, NbaLockinResponse, NbaMatchupResponse, NbaWaiversResponse, NeedsResponse,
   OptimizerResponse, PlayerDetail, PlayerHistoryResponse, PlayoffLensResponse, ProjectionsResponse, RostersResponse, Settings, Sport, TradeFindIn, TradeFindResponse, TradeIn, TradeResponse,
   ReceiptsBaselineResponse, ReceiptsResponse, StreamCost, StreamingResponse, TodayResponse, ValuesResponse, WaiversResponse,
 } from "./types";
@@ -139,6 +139,12 @@ export const api = {
   /** Basketball lock-in advisor. `roster` defaults to the saved Sleeper username's team; `fresh` skips the 2-minute cache. */
   nbaLockin: (league: string, week: number, fresh = false) =>
     request<NbaLockinResponse>(`/api/nba/lockin${qs({ league, week, fresh: fresh ? "true" : null })}`),
+  /** Both teams of this week's matchup side by side, with the by-day timeline. */
+  nbaMatchup: (league: string, week: number, fresh = false) =>
+    request<NbaMatchupResponse>(`/api/nba/matchup${qs({ league, week, fresh: fresh ? "true" : null })}`),
+  /** Free agents ranked for my roster, each with the drops that cost least. */
+  nbaWaivers: (league: string, week: number, fresh = false) =>
+    request<NbaWaiversResponse>(`/api/nba/waivers${qs({ league, week, fresh: fresh ? "true" : null })}`),
   /** Record a lock made in Sleeper (the API cannot see them). */
   nbaLock: (body: NbaLockIn) =>
     request<NbaLockResponse>("/api/nba/lockin/lock", { method: "POST", body: JSON.stringify(body) }),
