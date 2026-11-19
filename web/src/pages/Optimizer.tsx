@@ -38,7 +38,7 @@ export default function Optimizer() {
     { id: "slot", header: "Slot", width: 76, sticky: true, sort: (r) => r.slot, cell: (r) => r.slot === "BENCH" ? <span className="rounded-md bg-surface-3 px-1.5 py-1 text-[11px] font-bold text-subtle">BENCH</span> : <SlotBadge slot={r.slot} /> },
     { id: "player", header: "Player", width: 230, sort: (r) => r.name, cell: (r) => <PlayerCell id={r.player_id} name={r.name} position={r.position} team={r.team} opp={r.opp} injury={r.injury} size={30} /> },
     { id: "proj", header: "Proj", width: 70, align: "right", descFirst: true, sort: (r) => r.proj, cell: (r) => <span className="num font-bold">{pts(r.proj)}</span> },
-    { id: "range", header: "P10 – P90", width: 180, sort: (r) => r.p90, descFirst: true, cell: (r) => <RangeBar p10={r.p10} p90={r.p90} proj={r.proj} actual={r.actual} max={maxRoster} position={r.position} labels /> },
+    { id: "range", header: "Likely range", width: 180, sort: (r) => r.p90, descFirst: true, cell: (r) => <RangeBar p10={r.p10} p90={r.p90} proj={r.proj} actual={r.actual} max={maxRoster} position={r.position} labels /> },
     { id: "actual", header: "Actual", width: 76, align: "right", sort: (r) => r.actual, descFirst: true, cell: (r) => r.actual === null ? <span className="text-subtle">{DASH}</span> : <span className="num font-semibold text-accent">{pts(r.actual)}</span> },
     { id: "lock", header: "Status", width: 100, cell: (r) => r.immovable ? <Badge tone="accent"><Lock className="size-3" aria-hidden />Locked</Badge> : <span className="text-[12px] text-subtle">Movable</span> },
   ], [maxRoster]);
@@ -64,6 +64,7 @@ export default function Optimizer() {
 
   const winGain = d && d.current.win !== null && d.optimized.win !== null ? d.optimized.win - d.current.win : null;
   const ptsGain = d ? d.optimized.proj - d.current.proj : 0;
+  const alreadyOptimal = !!d && d.moves.length === 0 && emptyCount === 0;
 
   return (
     <div className="fade-in">
@@ -76,7 +77,7 @@ export default function Optimizer() {
           label="Team" value={d?.team_id ?? teamId ?? lg.data?.my_team_id ?? ""} disabled={!lg.data}
           onChange={(e) => set("team", e.target.value)} className="w-full sm:w-64"
         >
-          {!lg.data && <option value="">Loading teams...</option>}
+          {!lg.data && <option value="">{lg.isError ? "Teams unavailable" : "Loading teams…"}</option>}
           {lg.data?.teams.map((t) => <option key={t.team_id} value={t.team_id}>{t.name}{t.team_id === lg.data!.my_team_id ? " (me)" : ""}</option>)}
         </Select>
         {d?.opponent && <span className="text-[13px] text-muted">vs <span className="font-semibold text-fg">{d.opponent}</span>{d.opponent_proj != null && <> · <span className="num font-semibold text-fg">{pts(d.opponent_proj)}</span> projected</>}</span>}
@@ -87,20 +88,32 @@ export default function Optimizer() {
 
       {d && (
         <div className="space-y-5">
-          <div className="grid gap-3 sm:grid-cols-3">
-            <StatTile label="Current lineup" value={`${pts(d.current.proj)}`} sub={d.current.win !== null ? <>{pct(d.current.win)} to win</> : "projected points"} />
-            <StatTile
-              label="Optimized lineup" value={`${pts(d.optimized.proj)}`} tone="accent"
-              sub={d.optimized.win !== null ? <>{pct(d.optimized.win)} to win</> : "projected points"}
-            />
-            <StatTile
-              label="Net improvement"
-              value={`${signed(ptsGain)} pts`}
-              tone={d.moves.length > 0 ? "good" : undefined}
-              delta={winGain !== null ? { text: `${signedPct(winGain, 1)} win probability`, direction: winGain > 0.0005 ? "up" : winGain < -0.0005 ? "down" : "flat" } : undefined}
-              sub={plural(d.moves.length, "move")}
-            />
-          </div>
+          {alreadyOptimal ? (
+            <Card className="flex items-center gap-3 text-[13px]" role="status">
+              <span className="grid size-10 shrink-0 place-items-center rounded-full bg-good-soft text-good"><CheckCircle2 className="size-5" aria-hidden /></span>
+              <div>
+                <div className="text-sm font-semibold">Your lineup is already optimal</div>
+                <div className="text-muted">
+                  No swap improves your chances this week. It projects <span className="num font-semibold text-fg">{pts(d.current.proj)}</span> points{d.current.win !== null && <> and <span className="num font-semibold text-fg">{pct(d.current.win)}</span> to win</>}.
+                </div>
+              </div>
+            </Card>
+          ) : (
+            <div className="grid gap-3 sm:grid-cols-3">
+              <StatTile label="Current lineup" value={`${pts(d.current.proj)}`} sub={d.current.win !== null ? <>{pct(d.current.win)} to win</> : "projected points"} />
+              <StatTile
+                label="Optimized lineup" value={`${pts(d.optimized.proj)}`} tone="accent"
+                sub={d.optimized.win !== null ? <>{pct(d.optimized.win)} to win</> : "projected points"}
+              />
+              <StatTile
+                label="Net improvement"
+                value={`${signed(ptsGain)} pts`}
+                tone={d.moves.length > 0 ? "good" : undefined}
+                delta={winGain !== null ? { text: `${signedPct(winGain, 1)} win probability`, direction: winGain > 0.0005 ? "up" : winGain < -0.0005 ? "down" : "flat" } : undefined}
+                sub={plural(d.moves.length, "move")}
+              />
+            </div>
+          )}
 
           {d.variance_trade && (
             <div className="flex items-start gap-2.5 rounded-xl border border-warn/40 bg-warn-soft p-3.5 text-[13px]" role="note">
@@ -117,14 +130,10 @@ export default function Optimizer() {
             </div>
           )}
 
+          {!alreadyOptimal && (
           <section aria-labelledby="moves-h">
-            <SectionTitle title={<span id="moves-h">Recommended moves</span>} hint={d.moves.length ? "Make these swaps to reach the optimized lineup" : undefined} />
-            {d.moves.length === 0 ? (
-              <Card className="flex items-center gap-3 text-[13px]">
-                <span className="grid size-9 place-items-center rounded-full bg-good-soft text-good"><CheckCircle2 className="size-5" aria-hidden /></span>
-                <div><div className="text-sm font-semibold">Your lineup is already optimal</div><div className="text-muted">No swap improves your chances this week.</div></div>
-              </Card>
-            ) : (
+            <SectionTitle title={<span id="moves-h">Recommended moves</span>} hint="Make these swaps to reach the optimized lineup" />
+            {(
               <div className="grid gap-3 xl:grid-cols-2">
                 {d.moves.map((m, i) => (
                   <MoveCard
@@ -140,6 +149,7 @@ export default function Optimizer() {
               </div>
             )}
           </section>
+          )}
 
           <section aria-labelledby="lineup-h">
             <SectionTitle title={<span id="lineup-h">Optimized lineup</span>} hint="Changed slots are highlighted. Players whose games are final stay locked." />
