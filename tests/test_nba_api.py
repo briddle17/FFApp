@@ -30,7 +30,7 @@ def client(tmp_path, monkeypatch):
     inp = F.inputs()
     monkeypatch.setattr(nba, "_inputs", lambda: inp)
     monkeypatch.setattr(nba, "_league", lambda key, week, ttl=300: lg)
-    monkeypatch.setattr(S, "project_week", lambda i, week, n_sim=500, seed=0: F.projection(n=n_sim))
+    monkeypatch.setattr(S, "project_week", lambda i, week, n_sim=500, seed=0, **kw: F.projection(n=n_sim))
     monkeypatch.setattr(S, "now_utc", lambda: F.NOW)
     monkeypatch.setattr(sl, "lock_hints", lambda league_id, week: hints)
     monkeypatch.setattr(S, "current", lambda now=None: {"season": 2026, "week": 5, "max_week": 25})

@@ -12,6 +12,7 @@ from pydantic import BaseModel
 from ffproj import settings
 from ffproj.nba import calendar as cal
 from ffproj.nba import data as D
+from ffproj.nba import injuries as INJ
 from ffproj.nba import locks as locks_mod
 from ffproj.nba import model as M
 from ffproj.nba import service as S
@@ -29,7 +30,7 @@ NFL_NULL = ["expert_rank", "model_proj", "team_implied", "game_total", "pass_att
             "pass_int", "rush_att", "rush_yds", "rush_td", "targets", "rec", "rec_yds", "rec_td", "fg_made",
             "pat_made", "dst_sacks", "dst_int", "dst_fum_rec", "points_allowed", "tshare", "cshare", "qshare"]
 PLAYER_COLS = ["player_id", "name", "position", "team", "opp", "game_id", "headshot", "proj", "actual", "p10", "p50",
-               "p90", "locked", "injury", "p_play", "low_data", "games", "ev_lock", "min"] + NFL_NULL
+               "p90", "locked", "injury", "injury_info", "p_play", "low_data", "games", "ev_lock", "min"] + NFL_NULL
 
 
 def _when(season: int | None, week: int | None) -> tuple[int, int]:
@@ -53,6 +54,20 @@ def _inputs() -> S.Inputs:
         raise HTTPException(502, f"could not load NBA data: {err}")
 
 
+def _report() -> INJ.Report:
+    """The injury sources (ESPN feed + official NBA report). Reads / refreshes the disk caches on their own TTL
+    (12 min, 4 min near a tipoff), so this is cheap on every request; it never raises: with nothing at all the
+    Report is empty and the model uses Sleeper's daily copy."""
+    inp = _inputs()
+    return state.cached(("pool", "nba", "injuries"), 60, lambda: INJ.load(S.now_utc(), inp.calendar))
+
+
+def _injury_meta(rep: INJ.Report) -> dict:
+    """The freshness fields every NBA response carries."""
+    return {"injury_updated_at": rep.updated_at, "injury_stale": rep.stale,
+            "injury_notes": ([rep.error] if rep.error else []) + list(rep.notes)}
+
+
 def _league(key: str, week: int, ttl: float = 300) -> sl.NbaLeague:
     e = _entry(key)
     try:
@@ -71,14 +86,14 @@ def _scoring(scoring: str | None, league: str | None, week: int):
 
 def _projection(week: int, n_sim: int = S.N_SIM) -> M.Projection | None:
     """Samples for the week's unplayed games, or None when every game of the week already has a box score."""
-    inp = _inputs()
+    inp, rep = _inputs(), _report()
 
     def build():
         try:
-            return S.project_week(inp, week, n_sim)
+            return S.project_week(inp, week, n_sim, report=rep)
         except ValueError:
             return None
-    return state.cached(("proj", "nba", week, n_sim), 900, build)
+    return state.cached(("proj", "nba", week, n_sim, rep.stamp), 900, build)
 
 
 def _table(week: int, scoring, name: str) -> pd.DataFrame:
@@ -86,7 +101,9 @@ def _table(week: int, scoring, name: str) -> pd.DataFrame:
     if proj is None:
         return pd.DataFrame(columns=PLAYER_COLS)
     key = hash(tuple(sorted((k, v) for k, v in vars(scoring).items() if isinstance(v, float))))
-    df = state.cached(("proj", "nba", "table", week, key), 900, lambda: S.player_table(_inputs(), proj, scoring, week))
+    rep = _report()
+    df = state.cached(("proj", "nba", "table", week, key, rep.stamp), 900,
+                      lambda: S.player_table(_inputs(), proj, scoring, week, rep))
     for c in PLAYER_COLS:
         if c not in df:
             df[c] = None
@@ -100,7 +117,8 @@ def projections(season: int | None = None, week: int | None = None, scoring: str
                 league: str | None = None):
     season, week = _when(season, week)
     sc, name = _scoring(scoring, league, week)
-    return {"season": season, "week": week, "scoring": name, "players": state.records(_table(week, sc, name), PLAYER_COLS)}
+    return {"season": season, "week": week, "scoring": name, **_injury_meta(_report()),
+            "players": state.records(_table(week, sc, name), PLAYER_COLS)}
 
 
 @router.get("/players/{player_id}")
@@ -131,7 +149,8 @@ def player(player_id: str, season: int | None = None, week: int | None = None, s
     nfl_keys = ["pass_att", "pass_yds", "pass_td", "pass_int", "rush_att", "rush_yds", "rush_td", "targets", "rec",
                 "rec_yds", "rec_td"]
     log = [{**g, **{k: None for k in nfl_keys}} for g in S.game_log(inp, player_id, sc)]
-    return {"season": season, "week": week, "scoring": name, "player": state.records(row, PLAYER_COLS)[0],
+    return {"season": season, "week": week, "scoring": name, **_injury_meta(_report()),
+            "player": state.records(row, PLAYER_COLS)[0],
             "breakdown": breakdown, "game_log": state.clean(log),
             "nba": state.clean({"upcoming": upcoming, "ev_lock": r["ev_lock"], "games": r["games"]})}
 
@@ -189,18 +208,26 @@ def _bundle(league: str, roster: str | None, week: int, sims: int, policy: str, 
     """The week computed once per (league, roster, week, sims, policy): /lockin, /matchup and /waivers all read this
     same object, so their numbers agree (cached 2 minutes; a recorded lock changes the key)."""
     e = _entry(league)
-    inp = _inputs()
+    inp, rep = _inputs(), _report()
     lg = _league(league, week, ttl=0 if fresh else 120)
 
     def build():
         try:
-            return S.build_bundle(e["league_id"], inp, roster, week, n_sim=sims, policy=policy, league=lg)
+            return S.build_bundle(e["league_id"], inp, roster, week, n_sim=sims, policy=policy, league=lg, report=rep)
         except ValueError as err:
             raise HTTPException(400, str(err))
-    key = ("league", "nba", "bundle", league, roster, week, sims, policy, len(locks_mod.load_locks(week)))
+    key = ("league", "nba", "bundle", league, roster, week, sims, policy, len(locks_mod.load_locks(week)), rep.stamp)
     if fresh:
         state.clear("league")
     return state.cached(key, 120, build)
+
+
+def _with_injury(d: dict, b: S.WeekBundle) -> dict:
+    """Add the injury-news freshness (from the bundle's own freshness block) to a response."""
+    f = b.freshness
+    d["injury_updated_at"], d["injury_stale"], d["unmatched"] = (f.get("injury_updated_at"), f.get("injury_stale"),
+                                                                 f.get("unmatched"))
+    return d
 
 
 def _memo(b: S.WeekBundle, name: str, fn):
@@ -219,7 +246,7 @@ def lockin(league: str, roster: str | None = None, week: int | None = None, sims
     the next game day, upcoming games per player, and warnings about everything that was inferred or missing."""
     _, week = _when(None, week)
     b = _bundle(league, roster, week, sims, policy, fresh)
-    return _memo(b, "lockin", lambda: state.clean(S.lockin_from(b)))
+    return _memo(b, "lockin", lambda: _with_injury(state.clean(S.lockin_from(b)), b))
 
 
 @router.get("/matchup")
@@ -229,7 +256,7 @@ def matchup(league: str, roster: str | None = None, week: int | None = None,
     distributions, P(win) (the same number as /lockin's headline) and a by-day timeline."""
     _, week = _when(None, week)
     b = _bundle(league, roster, week, sims, "rollout", fresh)
-    return _memo(b, "matchup", lambda: state.clean(matchup_report(b)))
+    return _memo(b, "matchup", lambda: _with_injury(state.clean(matchup_report(b)), b))
 
 
 @router.get("/waivers")
@@ -243,10 +270,11 @@ def waivers(league: str, roster: str | None = None, week: int | None = None,
     inp = _inputs()
 
     def build():
-        ros = state.cached(("proj", "nba", "ros", week), 900, lambda: S.project_ros(inp, week))
+        rep = _report()
+        ros = state.cached(("proj", "nba", "ros", week, rep.stamp), 900, lambda: S.project_ros(inp, week, report=rep))
         drops = state.cached(("league", "nba", "drops", league, week), 300, lambda: S.drop_times(e["league_id"], week))
         trend = state.cached(("league", "nba", "trending"), 300, sl.trending_adds)
-        return state.clean(S.build_waivers(b, inp, ros, drops, trend))
+        return state.clean(S.build_waivers(b, inp, ros, drops, trend, rep))
     return _memo(b, "waivers", build)
 
 
