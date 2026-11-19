@@ -171,11 +171,14 @@ try {
       const ctx = await ctxFor(browser, w, h, "light");
       const page = await ctx.newPage();
       // Make the injury feed look 2 hours old: the stamp must turn amber.
-      await page.route("**/api/nfl/projections*", async (route) => {
-        const r = await route.fetch(); const j = await r.json();
-        j.injury_updated_at = new Date(Date.now() - 2 * 3600_000).toISOString();
-        await route.fulfill({ response: r, json: j });
-      });
+      // The player page's panel reads its stamp from the player endpoint (Today and Optimizer read projections): age both.
+      for (const glob of ["**/api/nfl/projections*", "**/api/nfl/players/*"]) {
+        await page.route(glob, async (route) => {
+          const r = await route.fetch(); const j = await r.json();
+          if (j && typeof j === "object" && "injury_updated_at" in j) j.injury_updated_at = new Date(Date.now() - 2 * 3600_000).toISOString();
+          await route.fulfill({ response: r, json: j });
+        });
+      }
       if (q) {
         await load(page, { id: "player-injury", path: `/nfl/players/${q.player_id}`, ready: q.name });
         const t = await page.evaluate(() => ({ text: document.querySelector("main")?.innerText ?? "", amber: !!document.querySelector("main [role=status].text-warn") }));

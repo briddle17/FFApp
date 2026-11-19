@@ -11,6 +11,32 @@ Entry format: date, title, then **Decision**, **Why**, **Trade-offs**, **Where**
 
 ---
 
+## 2026-11-19 · Football: one league choice, phone card rows, injury news on every page
+
+**Decision:** The header league picker is the only league choice on football pages. `?league=` is the one URL
+parameter (an old `?lg=` is rewritten), the per-page league dropdowns are gone, and choosing a league also sets the
+scoring the pages use (the league's own rules); the filter sheet on phones (season, scoring, refresh, theme) only
+overrides that on purpose. Tables become card rows at 640 px and under (`DataTable` card view; a grid that is truly a
+matrix opts out with `data-matrix` and scrolls sideways). Football pages also get one shared injury feed
+(`InjuryProvider`, `app/injuries.tsx`): status chip in plain words, practice line, "Plays: N%", the latest news line,
+an "Injury news updated N min ago" stamp that turns amber after 30 minutes, and on Today a "Changed since you last
+looked" banner plus a dot next to each player whose status changed (last-seen statuses live in localStorage).
+**Why:** Two league choices (header and page) could disagree about which league and scoring a number came from, and
+tables that scrolled sideways at 320 px hid most of their columns. Injury status was the thing a manager checks
+last before kickoff and had no page of its own.
+**Trade-offs:** `InjuryProvider` adds one `GET /api/nfl/projections` per football page load (same react-query key as
+the Projections page, so it is fetched once and shared; refetched every 5 minutes). Measured on this machine
+(681 players, 102 with an injury block): 518 KB uncompressed, 54 KB gzipped, but the server sends it uncompressed;
+3.0 to 3.8 s per call over five calls while a trivial endpoint (`/api/sports`) took 1.0 s on the same machine, so
+roughly 2 to 2.5 s of that is building and serializing the rows on every request (`state.records` plus
+`_with_injury`; only the injury blocks are cached). It loads in the background and pages do not wait for it (the stamp
+and chips appear when it lands), but it competes with the page's own requests on a cold start. Cheapest fixes, not
+done here (backend): a gzip middleware, or a small `/api/nfl/injuries` endpoint that returns only the 100 or so players
+with a block. The "changed" banner needs the rosters from the optimizer answers, so it appears a couple of seconds
+after the rest of Today.
+**Where:** `web/src/app/{Shell,injuries,context}.tsx`, `web/src/components/{injury,InjuryWatch}.tsx`,
+`web/src/components/ui/DataTable.tsx`, `web/src/lib/injury.ts`, `web/scripts/football-checks.mjs` (checks 5, 11, 12).
+
 ## 2026-11-19 · Cache: per-key single-flight, stale-while-revalidate, startup prewarm
 
 **Decision:** `api.state.cached` no longer holds one lock while computing. Each key has its own lock (one build

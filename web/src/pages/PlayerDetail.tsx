@@ -351,7 +351,7 @@ export default function PlayerDetail() {
           <div className="flex min-w-0 items-center gap-4">
             <PlayerAvatar name={p.name} src={p.headshot} position={p.position} size={84} />
             <div className="min-w-0">
-              <h1 className="truncate text-2xl font-bold tracking-tight sm:text-3xl">{p.name}</h1>
+              <h1 className="break-words text-2xl leading-tight font-bold tracking-tight sm:text-3xl">{p.name}</h1>
               <div className="mt-2 flex flex-wrap items-center gap-2 text-sm text-muted">
                 <PositionChip position={p.position} />
                 {p.team && <Badge>{p.team}</Badge>}

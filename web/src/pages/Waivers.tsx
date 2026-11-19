@@ -385,7 +385,7 @@ function DropAdvice({ d, auto, onPick }: { d: WaiversResponse; auto: boolean; on
               <li key={x.platform_id} className="flex flex-wrap items-center gap-x-2">
                 <span className="num w-4 text-muted">{i + 2}.</span>
                 <span className="font-semibold">{x.name}</span><span className="text-muted">({x.position})</span>
-                {x.why && <span className="min-w-0 flex-1 truncate text-muted" title={x.why}>{x.why}</span>}
+                {x.why && <span className="order-last basis-full pl-6 text-muted">{x.why}</span>}
                 <button type="button" onClick={() => onPick(x.platform_id)}
                   className="cursor-pointer rounded-md px-1.5 py-0.5 text-[12px] font-medium text-accent hover:bg-surface-2">Drop instead</button>
               </li>
