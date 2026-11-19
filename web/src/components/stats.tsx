@@ -32,8 +32,10 @@ export function StatTile({ label, value, sub, delta, tone, icon, className }: {
 }
 
 /** Two-sided win probability bar. The favourite's percent is emphasised. */
-export function WinProbabilityBar({ a, b, size = "md", className }: {
+export function WinProbabilityBar({ a, b, size = "md", className, fmt = pct }: {
   a: { label: string; win: number | null }; b: { label: string; win: number | null }; size?: "sm" | "md"; className?: string;
+  /** How a probability prints (basketball passes one that never shows 100% or 0%). */
+  fmt?: (n: number | null) => string;
 }) {
   const wa = a.win ?? 0.5;
   const wb = b.win ?? 1 - wa;
@@ -42,13 +44,13 @@ export function WinProbabilityBar({ a, b, size = "md", className }: {
   const aLeads = wa >= wb;
   const h = size === "sm" ? "h-2" : "h-3";
   return (
-    <div className={className} role="img" aria-label={`${a.label} ${pct(wa)} to win, ${b.label} ${pct(wb)}`}>
+    <div className={className} role="img" aria-label={`${a.label} ${fmt(wa)} chance to win, ${b.label} ${fmt(wb)}`}>
       <div className="mb-1.5 flex items-baseline justify-between gap-3 text-[13px]">
         <span className="flex min-w-0 items-baseline gap-1.5">
-          <span className={cn("num text-lg font-bold leading-none", aLeads ? "text-fg" : "text-muted")} style={aLeads ? { color: "var(--side-a)" } : undefined}>{pct(wa)}</span>
+          <span className={cn("num text-lg font-bold leading-none", aLeads ? "text-fg" : "text-muted")} style={aLeads ? { color: "var(--side-a)" } : undefined}>{fmt(wa)}</span>
         </span>
         <span className="flex min-w-0 items-baseline gap-1.5">
-          <span className={cn("num text-lg font-bold leading-none", !aLeads ? "text-fg" : "text-muted")} style={!aLeads ? { color: "var(--side-b)" } : undefined}>{pct(wb)}</span>
+          <span className={cn("num text-lg font-bold leading-none", !aLeads ? "text-fg" : "text-muted")} style={!aLeads ? { color: "var(--side-b)" } : undefined}>{fmt(wb)}</span>
         </span>
       </div>
       <div className={cn("flex w-full overflow-hidden rounded-full bg-surface-3", h)}>

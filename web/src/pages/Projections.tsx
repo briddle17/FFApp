@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { Info, Table2 } from "lucide-react";
 import { useApp } from "@/app/context";
 import { useProjections } from "@/app/hooks";
@@ -12,7 +12,9 @@ import { DataTable, type Column } from "@/components/ui/DataTable";
 import { SearchInput, Select, Switch, ToggleChip } from "@/components/ui/Form";
 import { ErrorState, TableSkeleton } from "@/components/ui/States";
 import { PageHeader } from "@/components/ui/PageHeader";
-import { PlayerCell, PositionChip, RangeBar } from "@/components/player";
+import { InjuryTag, PlayerCell, PositionChip, RangeBar } from "@/components/player";
+import { EM, p1, useMedia } from "@/lib/nba";
+import { DataStatus, NbaError } from "@/components/nba";
 
 const n1 = (v: number | null) => (v === null ? DASH : v.toFixed(1));
 
@@ -49,6 +51,65 @@ const STATS: Record<string, Stat[]> = {
 };
 STATS.TE = STATS.WR;
 
+/** Phone layout for basketball: one card per player instead of a table that scrolls sideways. */
+type PhoneSort = "proj" | "games" | "plays" | "name";
+function PlayerCards({ rows, max }: { rows: PlayerRow[]; max: number }) {
+  const { sportHref } = useApp();
+  const [sort, setSort] = useState<PhoneSort>("proj");
+  const [shown, setShown] = useState(40);
+  const sorted = useMemo(() => {
+    const key: Record<PhoneSort, (p: PlayerRow) => number | string> = {
+      proj: (p) => -p.proj, games: (p) => -(p.games ?? 0), plays: (p) => -(p.p_play ?? 0), name: (p) => p.name,
+    };
+    const k = key[sort];
+    return [...rows].sort((a, b) => { const x = k(a), y = k(b); return typeof x === "string" ? x.localeCompare(y as string) : (x as number) - (y as number); });
+  }, [rows, sort]);
+  return (
+    <div>
+      <div className="mb-2 flex items-center gap-2 text-[13px]">
+        <span className="text-muted">Sort by</span>
+        <Select label="Sort players by" value={sort} onChange={(e) => setSort(e.target.value as PhoneSort)} className="w-[170px]">
+          <option value="proj">Projection</option>
+          <option value="games">Games left</option>
+          <option value="plays">Chance he plays</option>
+          <option value="name">Name</option>
+        </Select>
+      </div>
+      {sorted.length === 0 && <p className="rounded-xl border border-line bg-surface px-4 py-8 text-center text-[13px] text-muted">No players match these filters.</p>}
+      <ul className="space-y-2" aria-label="Player projections">
+        {sorted.slice(0, shown).map((p) => (
+          <li key={p.player_id}>
+            <Link to={sportHref(`players/${encodeURIComponent(p.player_id)}`)} className="block-link block rounded-xl border border-line bg-surface p-3 shadow-card hover:bg-surface-2">
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                    <PositionChip position={p.position} />
+                    <span className="text-[15px] font-semibold">{p.name}</span>
+                    <InjuryTag status={p.injury} />
+                  </div>
+                  <div className="mt-1 text-[12px] text-muted">{p.team ?? "Free agent"}{p.opp ? ` · ${p.opp === "BYE" ? "off" : `vs ${p.opp}`}` : ""}</div>
+                </div>
+                <div className="text-right">
+                  <div className="num text-xl font-bold leading-tight">{p1(p.proj)}</div>
+                  <div className="text-[11px] text-muted">per game</div>
+                </div>
+              </div>
+              <RangeBar className="mt-2" p10={p.p10} p90={p.p90} proj={p.proj} actual={p.actual} max={max} position={p.position} />
+              <div className="num mt-1 flex flex-wrap gap-x-4 text-[12px] text-muted">
+                <span>Games left {p.games ?? EM}</span>
+                <span>Chance he plays {p.p_play === null ? EM : `${Math.round(p.p_play * 100)}%`}</span>
+              </div>
+            </Link>
+          </li>
+        ))}
+      </ul>
+      {shown < sorted.length && (
+        <div className="mt-3 text-center"><Button onClick={() => setShown((n) => n + 40)}>Show 40 more ({sorted.length - shown} left)</Button></div>
+      )}
+    </div>
+  );
+}
+
 export default function Projections() {
   useTitle("Projections");
   const { sport, sportHref, scoringLabel, week, season } = useApp();
@@ -59,6 +120,7 @@ export default function Projections() {
   const [search, setSearch] = useState("");
   const [showOut, setShowOut] = useState(false);
   const nba = sport.id === "nba";
+  const phone = useMedia("(max-width: 767px)") && nba;
 
   const all = q.data?.players ?? [];
   const teams = useMemo(() => [...new Set(all.map((p) => p.team).filter((t): t is string => !!t))].sort(), [all]);
@@ -104,7 +166,7 @@ export default function Projections() {
     cols.push(
       { id: "proj", header: "Proj", title: blended ? "Our model blended 50/50 with the FantasyPros weekly consensus (D/ST: our model only)" : undefined, width: 76, align: "right", descFirst: true, sort: (p) => p.proj, cell: (p) => <span className="num text-[15px] font-bold">{pts(p.proj)}</span> },
       {
-        id: "range", header: "P10 – P90", title: "80% range of outcomes. Marker = projection", width: 190, descFirst: true, sort: (p) => p.p90,
+        id: "range", header: nba ? "Likely range" : "P10 – P90", title: nba ? "Most games land inside the bar. The tick is the projection." : "80% range of outcomes. Marker = projection", width: 190, descFirst: true, sort: (p) => p.p90,
         cell: (p) => <RangeBar p10={p.p10} p90={p.p90} proj={p.proj} actual={p.actual} max={max} position={p.position} labels />,
       },
     );
@@ -133,7 +195,7 @@ export default function Projections() {
       cols.push(
         { id: "games", header: "Games", title: "Games left this week", width: 66, align: "right", descFirst: true, sort: (p) => p.games ?? null, cell: (p) => <span className="num text-muted">{int(p.games)}</span> },
         { id: "min", header: "Min", title: "Projected minutes", width: 60, align: "right", descFirst: true, sort: (p) => p.min ?? null, cell: (p) => <span className="num text-muted">{n1(p.min ?? null)}</span> },
-        { id: "evlock", header: "Slot value", title: "Expected points of a starter slot he holds, if locked optimally across his remaining games", width: 90, align: "right", descFirst: true, sort: (p) => p.ev_lock ?? null, cell: (p) => <span className="num text-muted">{n1(p.ev_lock ?? null)}</span> },
+        { id: "evlock", header: "Slot value", title: "Points a starting slot he holds is worth this week, if you lock his scores wisely", width: 90, align: "right", descFirst: true, sort: (p) => p.ev_lock ?? null, cell: (p) => <span className="num text-muted">{n1(p.ev_lock ?? null)}</span> },
         { id: "pplay", header: "Plays", title: "Chance he plays", width: 64, align: "right", descFirst: true, sort: (p) => p.p_play, cell: (p) => <span className="num text-muted">{p.p_play === null ? DASH : `${Math.round(p.p_play * 100)}%`}</span> },
       );
     } else if (single) {
@@ -156,7 +218,7 @@ export default function Projections() {
         icon={<Table2 className="size-5" aria-hidden />}
         title="Projections"
         description={nba
-          ? "One game's mean projection with a P10–P90 range for every player with a game left. A starting slot scores one game per week. Click a row for the breakdown."
+          ? "Projected points for one game, with a likely range, for every player with a game left. A starting slot scores one game per week. Tap a player for the breakdown."
           : "Mean projection with a P10–P90 outcome range for every player. Click a row for the full breakdown."}
         meta={<><Badge tone="accent">{scoringLabel}</Badge><Badge>{season} &middot; Week {week}</Badge></>}
       />
@@ -164,7 +226,7 @@ export default function Projections() {
       <div className="mb-3 flex flex-wrap items-center gap-2">
         <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter by position">
           {sport.positions.map((pos) => (
-            <ToggleChip key={pos} active={positions.includes(pos)} color={sport.position_colors[pos]} onClick={() => toggle(pos)}>{pos}</ToggleChip>
+            <ToggleChip key={pos} active={positions.includes(pos)} color={nba ? `color-mix(in srgb, ${sport.position_colors[pos]} 38%, var(--fg))` : sport.position_colors[pos]} onClick={() => toggle(pos)}>{pos}</ToggleChip>
           ))}
           <Button variant="ghost" size="sm" onClick={() => setPositions(sport.positions)}>All</Button>
         </div>
@@ -179,13 +241,15 @@ export default function Projections() {
       </div>
 
       {q.isLoading && <TableSkeleton rows={12} />}
-      {q.isError && <ErrorState error={q.error} onRetry={() => q.refetch()} />}
+      {q.isError && (!nba ? <ErrorState error={q.error} onRetry={() => q.refetch()} /> : !q.data && <NbaError title="Couldn't load projections" error={q.error} onRetry={() => void q.refetch()} />)}
+      {nba && q.data && <DataStatus q={q} />}
       {q.data && (
         <>
           <div className="mb-2 text-[12px] text-muted" aria-live="polite">
             <span className="num font-semibold text-fg">{rows.length}</span> of {all.length} players
             {q.isFetching && <span className="ml-2 text-accent">updating&hellip;</span>}
           </div>
+          {phone ? <PlayerCards rows={rows} max={max} /> : (
           <DataTable
             rows={rows}
             columns={columns}
@@ -196,7 +260,7 @@ export default function Projections() {
             maxHeight="max(440px, calc(100vh - 300px))"
             caption="Player projections"
             empty="No players match these filters."
-          />
+          />)}
         </>
       )}
     </div>

@@ -177,3 +177,52 @@ table {
 /* Recharts tooltip tuning */
 .recharts-tooltip-wrapper { outline: none; }
 .recharts-cartesian-axis-tick-value { fill: var(--chart-axis); font-size: 11px; }
+
+/* ---------------------------------------------------------------------------------------------
+   Basketball pages (Shell sets data-sport on its root): accessibility rules from the design checklist.
+   Scoped so the football pages keep their existing look.
+   --------------------------------------------------------------------------------------------- */
+@media (prefers-reduced-motion: reduce) {
+  [data-sport="nba"] *,
+  [data-sport="nba"] *::before,
+  [data-sport="nba"] *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Touch targets: 44px on phones and tablets (the sidebar layout from 1024px up is a pointer layout). */
+@media (max-width: 1023px) {
+  [data-sport="nba"] button:not([role="switch"]),
+  [data-sport="nba"] select,
+  [data-sport="nba"] input:not([type="checkbox"]):not([type="radio"]),
+  [data-sport="nba"] summary,
+  [data-sport="nba"] nav a,
+  [data-sport="nba"] label:has(> button[role="switch"]) {
+    min-height: 44px;
+  }
+  [data-sport="nba"] button:not([role="switch"]),
+  [data-sport="nba"] select {
+    min-width: 44px;
+  }
+}
+
+/* Muted-text colours that reach 4.5:1 on every surface the basketball pages use (axe color-contrast). */
+[data-sport="nba"] { --subtle: #8f9ab2; --muted: #a9b3c7; --accent-strong: #4f46e5; }
+[data-theme="light"] [data-sport="nba"] { --subtle: #5d6980; --muted: #4a566d; --side-b: #c2410c; --warn: #9a4508; --good: #047857; --bad: #be123c; }
+
+/* Links and sort buttons are small targets by default: give them a hit area of 24px on desktop and 44px below it. */
+[data-sport="nba"] main a[href]:not(.prose-ff a):not(.block-link),
+[data-sport="nba"] main th button {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+}
+@media (min-width: 1024px) {
+  [data-sport="nba"] main summary,
+  [data-sport="nba"] main label:has(> button[role="switch"]) { min-height: 24px; }
+}
+@media (max-width: 1023px) {
+  [data-sport="nba"] main a[href]:not(.prose-ff a):not(.block-link) { min-height: 44px; min-width: 44px; justify-content: center; }
+}

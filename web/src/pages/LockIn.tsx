@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertCircle, CheckCircle2, Clock, Link2, Lock, RotateCw, Timer } from "lucide-react";
@@ -7,50 +7,16 @@ import { useApp } from "@/app/context";
 import type {
   NbaBenchPlayer, NbaGame, NbaLockinResponse, NbaPlayerRef, NbaRecommendation, NbaSlot,
 } from "@/lib/types";
-import { DASH, pct, pts, range } from "@/lib/format";
+import { EM as DASH, fmtDay, fmtTip, countdown, parseTs as parse, p1 as pts, rangeTxt, slug, tidy, winPct, useNbaLeague, useServerNow } from "@/lib/nba";
 import { cn } from "@/lib/cn";
 import { useTitle } from "@/lib/useTitle";
 import { Badge, Card, SectionTitle } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
-import { CardSkeleton, EmptyState, ErrorState } from "@/components/ui/States";
+import { EmptyState } from "@/components/ui/States";
+import { BlockSkeleton, DataStatus, NbaError } from "@/components/nba";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { InjuryTag, PositionChip, RangeBar } from "@/components/player";
 import { SideDot, StatTile, WinProbabilityBar } from "@/components/stats";
-
-// ------------------------------------------------------------------ time helpers
-// The API sends naive ISO strings in US Eastern. Everything is parsed as if it were UTC so that differences
-// between two of them are exact and the display does not depend on the browser's time zone.
-
-const parse = (iso: string) => Date.parse(iso.length <= 10 ? `${iso}T00:00:00Z` : `${iso.slice(0, 16)}Z`);
-const fmtTip = (iso: string) =>
-  new Date(parse(iso)).toLocaleString("en-US", { weekday: "short", hour: "numeric", minute: "2-digit", timeZone: "UTC" });
-const fmtDay = (iso: string) =>
-  new Date(parse(iso)).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric", timeZone: "UTC" });
-
-function countdown(ms: number): string {
-  if (ms <= 0) return "tipped off";
-  const m = Math.floor(ms / 60_000);
-  const d = Math.floor(m / 1440);
-  const h = Math.floor((m % 1440) / 60);
-  if (d > 0) return `${d}d ${h}h`;
-  if (h > 0) return `${h}h ${String(m % 60).padStart(2, "0")}m`;
-  if (m > 0) return `${m}m`;
-  return "under a minute";
-}
-
-/** Server "now" advanced by the time since the data arrived, re-rendered every 30 s so countdowns stay live. */
-function useServerNow(serverNow: string | undefined, receivedAt: number): number | null {
-  const [tick, setTick] = useState(0);
-  useEffect(() => {
-    const id = setInterval(() => setTick((t) => t + 1), 30_000);
-    return () => clearInterval(id);
-  }, []);
-  void tick;
-  if (!serverNow) return null;
-  return parse(serverNow) + (Date.now() - receivedAt);
-}
-
-const slug = (s: string) => s.replace(/[^a-z0-9]+/gi, "-").toLowerCase();
 
 // ------------------------------------------------------------------ pieces
 
@@ -64,7 +30,7 @@ function Header({ d }: { d: NbaLockinResponse }) {
           <span className="text-[12px] text-subtle">chance to win week {d.week}</span>
           <span className="flex min-w-0 items-center gap-2 font-semibold"><span className="truncate">{d.opponent.name}</span><SideDot side="b" /></span>
         </div>
-        <WinProbabilityBar a={{ label: d.me.name, win: d.p_win }} b={{ label: d.opponent.name, win: 1 - d.p_win }} />
+        <WinProbabilityBar fmt={winPct} a={{ label: d.me.name, win: d.p_win }} b={{ label: d.opponent.name, win: 1 - d.p_win }} />
         <p className="mt-3 text-[12px] text-subtle">
           Under the recommended calls below, from {d.freshness.n_sim} simulated rest-of-week outcomes.
         </p>
@@ -72,15 +38,15 @@ function Header({ d }: { d: NbaLockinResponse }) {
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
         <StatTile
           label="Your projected total" tone="accent" value={pts(d.total.mean)}
-          sub={<span className="num">5–95%: {range(d.total.q05, d.total.q95)}</span>}
+          sub={<span className="num" title="Nine weeks in ten land inside this range">Likely range {rangeTxt(d.total.q05, d.total.q95)}</span>}
         />
         <StatTile
           label={`${d.opponent.name} projected`} value={pts(d.opp_total.mean)}
-          sub={<span className="num">5–95%: {range(d.opp_total.q05, d.opp_total.q95)}</span>}
+          sub={<span className="num" title="Nine weeks in ten land inside this range">Likely range {rangeTxt(d.opp_total.q05, d.opp_total.q95)}</span>}
         />
         <StatTile
           label="Banked so far" value={pts(d.me.banked)}
-          delta={ahead === 0 ? undefined : { text: `${Math.abs(ahead).toFixed(1)} ${ahead > 0 ? "ahead" : "behind"}`, direction: ahead > 0 ? "up" : "down" }}
+          delta={ahead === 0 ? undefined : { text: `${pts(Math.abs(ahead))} ${ahead > 0 ? "ahead" : "behind"}`, direction: ahead > 0 ? "up" : "down" }}
           sub={<span className="num">vs {pts(d.opponent.banked)}</span>}
         />
       </div>
@@ -92,8 +58,8 @@ function Choice({ label, win, ev, picked }: { label: string; win: number; ev: nu
   return (
     <div className={cn("rounded-lg border px-3 py-2", picked ? "border-accent bg-accent-soft" : "border-line bg-surface-2")}>
       <div className={cn("text-[11px] font-semibold uppercase tracking-wide", picked ? "text-accent" : "text-muted")}>{label}</div>
-      <div className="num text-lg font-bold leading-tight">{pct(win, 1)}<span className="ml-1 text-[11px] font-medium text-muted">to win</span></div>
-      <div className="num text-[12px] text-muted">{pts(ev)} expected pts</div>
+      <div className="num text-lg font-bold leading-tight">{winPct(win)}<span className="ml-1 text-[11px] font-medium text-muted">chance to win</span></div>
+      <div className="num text-[12px] text-muted">{pts(ev)} projected pts</div>
       {picked && <div className="mt-1 text-[11px] font-semibold text-accent">Recommended plan</div>}
     </div>
   );
@@ -133,14 +99,14 @@ function DecisionCard({ r, slot, now, league, week }: { r: NbaRecommendation; sl
             {isLock ? <Lock className="size-3.5" aria-hidden /> : <Timer className="size-3.5" aria-hidden />}{r.action}
           </Badge>
           {evDiffers && (
-            <span className="text-[11px] text-subtle" title="A points-only rule (lock if score >= value of playing on) would say the opposite">
-              points-only rule says {r.ev_action}
+            <span className="text-[11px] text-subtle" title="If you only counted points and ignored who is ahead, the advice would be the opposite">
+              points alone say {r.ev_action}
             </span>
           )}
         </div>
       </div>
 
-      <p className="mt-3 text-[14px] leading-relaxed">{r.reason}</p>
+      <p className="mt-3 text-[14px] leading-relaxed">{tidy(r.reason)}</p>
 
       <div className="mt-3 grid grid-cols-2 gap-2">
         <Choice label="Lock it" win={r.p_win_lock} ev={r.ev_lock} picked={isLock} />
@@ -207,7 +173,7 @@ function Decisions({ d, now, league }: { d: NbaLockinResponse; now: number | nul
 
 function ConfidenceBadge({ g }: { g: NonNullable<NbaSlot["locked_game"]> }) {
   if (g.source === "manual") return <Badge tone="good" title="You recorded this lock">manual</Badge>;
-  return <Badge tone="warn" title={`${g.note} (${g.confidence} match)`}>inferred &middot; {g.confidence}</Badge>;
+  return <Badge tone="warn" title={g.note}>inferred</Badge>;
 }
 
 const STATE_BADGE: Record<NbaSlot["state"], { tone: "good" | "accent" | "warn" | "neutral"; label: string }> = {
@@ -343,7 +309,7 @@ function PlayerGames({ player, games, tag, max }: { player: NbaPlayerRef; games:
             </span>
             <RangeBar p10={g.proj!.p10} p90={g.proj!.p90} proj={g.proj!.mean} max={max} position={pos} />
             <span className="num text-right text-sm font-bold">{pts(g.proj!.mean)}</span>
-            <span className="num hidden text-right text-subtle sm:block" title="Chance he plays">{g.p_play === null ? DASH : `${Math.round(g.p_play * 100)}% play`}</span>
+            <span className="num hidden text-right text-subtle sm:block" title="Chance he plays">{g.p_play === null ? DASH : `${Math.round(g.p_play * 100)}% to play`}</span>
           </li>
         ))}
       </ul>
@@ -364,7 +330,7 @@ function Upcoming({ d }: { d: NbaLockinResponse }) {
     <section className="mb-6" aria-labelledby="upcoming-h">
       <SectionTitle
         title={<span id="upcoming-h">Games still to play</span>}
-        hint="Projected fantasy points for each remaining game: the bar is the 10th to 90th percentile, the tick is the mean."
+        hint="Projected fantasy points for each remaining game. The bar is the likely range (a bad game to a great one); the tick is the projection."
       />
       <Card className="divide-y divide-line py-1 sm:py-2">
         {!hasAny && <p className="py-6 text-center text-[13px] text-muted">No games left this week.</p>}
@@ -388,7 +354,7 @@ function Notes({ d }: { d: NbaLockinResponse }) {
       {d.warnings.length > 0 ? (
         <ul className="mt-2 space-y-1.5">
           {d.warnings.map((w, i) => (
-            <li key={i} className="flex items-start gap-2"><AlertCircle className="mt-0.5 size-3.5 shrink-0 text-warn" aria-hidden /><span>{w}</span></li>
+            <li key={i} className="flex items-start gap-2"><AlertCircle className="mt-0.5 size-3.5 shrink-0 text-warn" aria-hidden /><span>{tidy(w)}</span></li>
           ))}
         </ul>
       ) : <p className="mt-2">Nothing was inferred or missing.</p>}
@@ -404,8 +370,8 @@ function Notes({ d }: { d: NbaLockinResponse }) {
 
 export default function LockIn() {
   useTitle("Lock-In");
-  const { scoring, leagues, week, sport } = useApp();
-  const league = scoring.kind === "league" ? scoring.value : leagues[0]?.key ?? null;
+  const { week, sport } = useApp();
+  const league = useNbaLeague();
 
   const q = useQuery({
     queryKey: ["nba-lockin", league, week],
@@ -455,15 +421,10 @@ export default function LockIn() {
   return (
     <div className="fade-in">
       {header}
-      {q.isLoading && (
-        <div className="space-y-3" aria-busy aria-label="Loading lock-in advice">
-          <CardSkeleton rows={2} />
-          <CardSkeleton rows={4} />
-          <p className="text-center text-[12px] text-muted">Simulating the rest of the week. The first run can take up to 15 seconds.</p>
-        </div>
-      )}
-      {q.isError && <ErrorState title="Could not build lock-in advice" error={q.error} onRetry={() => void q.refetch()} />}
-      {refresh.isError && <p className="mb-3 text-[13px] text-bad" role="alert">{(refresh.error as Error).message}</p>}
+      {q.isLoading && <BlockSkeleton label="Loading lock-in advice" heights={[150, 200, 360]} />}
+      {q.isError && !q.data && <NbaError title="Couldn't build lock-in advice" error={q.error} onRetry={() => void q.refetch()} />}
+      {refresh.isError && <p className="mb-3 text-[13px] text-bad" role="alert">Couldn't refresh the advice. Try again in a minute.</p>}
+      {q.data && <DataStatus q={q} />}
       {q.data && (
         <>
           <Header d={q.data} />

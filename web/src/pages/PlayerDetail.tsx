@@ -1,3 +1,5 @@
+import { useMedia } from "@/lib/nba";
+import { NbaError } from "@/components/nba";
 import { useMemo, type ReactNode } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { ArrowLeft, Calculator, Gauge, History, Layers, Percent, Swords, Target, Trophy } from "lucide-react";
@@ -202,15 +204,38 @@ function NbaUpcoming({ p, nba }: { p: PlayerRow; nba: NbaPlayerExtra }) {
               </div>
               <RangeBar className="mt-1" p10={g.p10} p90={g.p90} proj={g.mean} max={max} position={p.position} />
               <div className="num mt-1 flex flex-wrap gap-x-4 gap-y-0.5 text-[12px] text-muted">
-                <span>{range(g.p10, g.p90)} (P10–P90)</span>
+                <span>Likely range {range(g.p10, g.p90)}</span>
                 <span>{pct(g.p_play)} to play</span>
-                <span title="Double-double / triple-double / 40+ points / 50+ points">DD {pct(g.events.dd)} &middot; TD {pct(g.events.td)} &middot; 40+ {pct(g.events.p40)} &middot; 50+ {pct(g.events.p50)}</span>
+                <span title="Chance of each bonus game">Double-double {pct(g.events.dd)} &middot; triple-double {pct(g.events.td)} &middot; 40+ points {pct(g.events.p40)} &middot; 50+ points {pct(g.events.p50)}</span>
               </div>
             </li>
           ))}
         </ul>
       )}
     </Card>
+  );
+}
+
+/** Phone layout for the basketball game log: one card per game instead of a table that scrolls sideways. */
+function NbaGameCards({ log }: { log: GameLogRow[] }) {
+  const f = (v: number | null | undefined) => (v == null ? "—" : String(Math.round(v)));
+  return (
+    <section aria-label="Game log">
+      <h2 className="mb-2 text-[15px] font-semibold">Game log</h2>
+      <ul className="space-y-2">
+        {log.map((g) => (
+          <li key={gameKey(g)} className="rounded-xl border border-line bg-surface p-3 shadow-card">
+            <div className="flex items-baseline justify-between gap-3">
+              <span className="text-sm font-semibold">{g.date ?? `${g.season} W${g.week}`} <span className="font-normal text-muted">{g.opp ? `vs ${g.opp}` : ""}</span></span>
+              <span className="num text-lg font-bold">{pts(g.points)}<span className="ml-1 text-[11px] font-normal text-muted">fantasy pts</span></span>
+            </div>
+            <p className="num mt-1 text-[12px] text-muted">
+              {f(g.minutes)} min &middot; {f(g.pts)} pts &middot; {f(g.reb)} reb &middot; {f(g.ast)} ast &middot; {f(g.stl)} stl &middot; {f(g.blk)} blk &middot; {f(g.tov)} turnovers &middot; {f(g.tpm)} threes
+            </p>
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }
 
@@ -281,6 +306,7 @@ export default function PlayerDetail() {
   useTitle(p?.name ?? "Player");
 
   const isNba = sport.id === "nba";
+  const phone = useMedia("(max-width: 767px)");
   const steps = useMemo(() => (q.data && !isNba ? buildSteps(q.data.player, q.data.breakdown, scoringLabel) : []), [q.data, scoringLabel, isNba]);
   const log = q.data?.game_log ?? [];
   const logCols = useMemo(() => gameLogColumns(log), [log]);
@@ -296,15 +322,16 @@ export default function PlayerDetail() {
       <div>{back}<div className="space-y-4"><Skeleton className="h-40" /><Skeleton className="h-72" /></div></div>
     );
   }
-  if (q.isError || !p || !q.data) {
+  if ((q.isError && !q.data) || !p || !q.data) {
     return (
       <div>
         {back}
+        {isNba ? <NbaError title="Player unavailable" error={q.error ?? new Error("not found")} onRetry={() => void q.refetch()} /> : (
         <ErrorState
           title="Player unavailable"
           error={q.error}
           onRetry={() => navigate(sportHref("projections"))}
-        />
+        />)}
         <p className="mt-3 text-center text-[13px] text-muted">The player may not be projected for week {week} of {season} under this scoring source.</p>
       </div>
     );
@@ -352,15 +379,15 @@ export default function PlayerDetail() {
               )}
             </div>
             <RangeBar className="mt-4" p10={p.p10} p90={p.p90} proj={p.proj} actual={p.actual} max={max} position={p.position} />
-            <div className="num mt-1 flex justify-between text-[12px] text-muted"><span>Floor {pts(p.p10)}</span><span>Ceiling {pts(p.p90)}</span></div>
+            <div className="num mt-1 flex justify-between text-[12px] text-muted"><span>{isNba ? "Bad game" : "Floor"} {pts(p.p10)}</span><span>{isNba ? "Great game" : "Ceiling"} {pts(p.p90)}</span></div>
           </div>
         </div>
       </Card>
 
       <div className="mb-4 grid grid-cols-2 gap-3 md:grid-cols-4">
-        <StatTile label="Floor (P10)" value={pts(p.p10)} sub="10% chance below" />
-        <StatTile label="Median" value={pts(p.p50)} sub="50th percentile" />
-        <StatTile label="Ceiling (P90)" value={pts(p.p90)} sub="10% chance above" />
+        <StatTile label={isNba ? "Bad game" : "Floor (P10)"} value={pts(p.p10)} sub={isNba ? "1 game in 10 is worse" : "10% chance below"} />
+        <StatTile label={isNba ? "Typical game" : "Median"} value={pts(p.p50)} sub={isNba ? "half his games score more" : "50th percentile"} />
+        <StatTile label={isNba ? "Great game" : "Ceiling (P90)"} value={pts(p.p90)} sub={isNba ? "1 game in 10 is better" : "10% chance above"} />
         <StatTile label="Chance to play" value={pct(p.p_play ?? (p.position === "DST" ? 1 : null))} sub={p.injury ? p.injury : "healthy"} tone={p.p_play !== null && p.p_play < 0.8 ? "bad" : undefined} />
       </div>
 
@@ -390,9 +417,9 @@ export default function PlayerDetail() {
         )}
       </Card>
 
-      {log.length > 0 && (
+      {log.length > 0 && (isNba && phone ? <NbaGameCards log={[...log].reverse()} /> : (
         <DataTable rows={[...log].reverse()} columns={logCols} rowKey={gameKey} rowHeight={44} dense caption="Game log" />
-      )}
+      ))}
     </div>
   );
 }

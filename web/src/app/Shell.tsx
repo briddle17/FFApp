@@ -45,11 +45,12 @@ function SportSwitcher() {
   const { sports, sport, setSport } = useApp();
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
+  const btnRef = useRef<HTMLButtonElement>(null);
   const Icon = SPORT_ICONS[sport.icon] ?? SPORT_ICONS.trophy;
   useEffect(() => {
     if (!open) return;
     const onDown = (e: MouseEvent) => { if (!ref.current?.contains(e.target as Node)) setOpen(false); };
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") { setOpen(false); btnRef.current?.focus(); } };
     document.addEventListener("mousedown", onDown);
     document.addEventListener("keydown", onKey);
     return () => { document.removeEventListener("mousedown", onDown); document.removeEventListener("keydown", onKey); };
@@ -57,6 +58,7 @@ function SportSwitcher() {
   return (
     <div ref={ref} className="relative">
       <button
+        ref={btnRef}
         type="button"
         aria-haspopup="listbox"
         aria-expanded={open}
@@ -228,16 +230,29 @@ function Topbar({ onMenu }: { onMenu: () => void }) {
 export function Shell() {
   const [drawer, setDrawer] = useState(false);
   const { pathname } = useLocation();
+  const { sport } = useApp();
   useEffect(() => setDrawer(false), [pathname]);
+  const drawerRef = useRef<HTMLElement>(null);
   useEffect(() => {
     if (!drawer) return;
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setDrawer(false); };
+    // Focus moves into the drawer, Tab stays inside it, Escape closes it and focus goes back to what opened it.
+    const opener = document.activeElement as HTMLElement | null;
+    drawerRef.current?.querySelector<HTMLElement>("button, a[href]")?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") { setDrawer(false); return; }
+      if (e.key !== "Tab" || !drawerRef.current) return;
+      const f = [...drawerRef.current.querySelectorAll<HTMLElement>("button:not([disabled]), a[href], [tabindex]:not([tabindex='-1'])")];
+      if (f.length === 0) return;
+      const first = f[0], last = f[f.length - 1];
+      if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+    };
     document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
+    return () => { document.removeEventListener("keydown", onKey); opener?.focus(); };
   }, [drawer]);
 
   return (
-    <div className="min-h-full">
+    <div className="min-h-full" data-sport={sport.id}>
       <aside className="fixed inset-y-0 left-0 z-30 hidden w-64 border-r border-line bg-surface lg:block" aria-label="Sidebar">
         <SidebarContent />
       </aside>
@@ -245,7 +260,7 @@ export function Shell() {
       {drawer && (
         <div className="fixed inset-0 z-40 lg:hidden">
           <div className="absolute inset-0 bg-black/60" onClick={() => setDrawer(false)} aria-hidden />
-          <aside className="absolute inset-y-0 left-0 w-72 max-w-[85vw] border-r border-line bg-surface shadow-2xl" role="dialog" aria-modal aria-label="Navigation">
+          <aside ref={drawerRef} className="absolute inset-y-0 left-0 w-72 max-w-[85vw] border-r border-line bg-surface shadow-2xl" role="dialog" aria-modal aria-label="Navigation">
             <IconButton label="Close navigation" className="absolute right-2 top-3" onClick={() => setDrawer(false)}>
               <X className="size-5" aria-hidden />
             </IconButton>

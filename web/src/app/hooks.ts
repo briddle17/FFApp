@@ -12,6 +12,8 @@ export function useProjections() {
     queryFn: () => api.projections(sport.id, ctx),
     placeholderData: keepPreviousData,
     staleTime: 5 * 60_000,
+    // Basketball scores change every game day: keep the table current (football keeps its manual refresh).
+    refetchInterval: sport.id === "nba" ? 5 * 60_000 : false,
   });
 }
 
