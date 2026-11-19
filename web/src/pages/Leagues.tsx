@@ -60,6 +60,7 @@ function SavedLeagues() {
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="truncate text-sm font-semibold">{l.name}</span>
                     <Badge tone={l.platform === "espn" ? "bad" : "accent"}>{PLATFORM[l.platform] ?? l.platform}</Badge>
+                    {l.sport === "nba" && <Badge tone="neutral" title="Each starting slot scores one game a week; you lock scores in Sleeper. Best ball and category leagues are not supported yet.">Weekly lock-in</Badge>}
                     {isDefault && <Badge tone="warn">Default</Badge>}
                     {l.has_credentials && <Badge tone="good"><KeyRound className="size-3" aria-hidden />Private access</Badge>}
                   </div>

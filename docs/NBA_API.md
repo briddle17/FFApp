@@ -1168,3 +1168,20 @@ box score scored with the league's rules (400 if there is no box score yet: pass
 slot now. 409 if that slot is already locked to something else. Response `{ok, lock: {week, slot: "PG:0", player_id,
 game_date, points}}` (the slot is stored as `<slot>:<index>` so the two UTIL slots stay distinct). `GET /lockin/locks?week`
 lists the recorded locks. Locks live in `journal/nba_locks.json`.
+
+## `DELETE /lockin/lock?league&player_id&game_date&week`
+
+Undo a lock recorded with `POST /lockin/lock` (a mis-tap on "I already locked this"). Removes this week's recorded lock
+for `player_id` (and `game_date` if given); the slot is advised on again from the next read. 404 if no such recorded lock
+exists (inferred locks are not stored). Response `{ok, removed: [{week, slot, player_id, game_date, points}]}`.
+
+## Lock-In card fields added with the redesign
+
+* Every slot / bench / matchup player ref carries `injury_info` (same object as the projections rows, `null` when healthy);
+  waiver candidates' `player` carries it too.
+* `slots[]` and `recommendations[]` carry `lock_certainty`: `sure` (credited number matches his latest game), `inferred`
+  (read from the snapshot log) or `unknown` (Sleeper's number cannot be told from a lock yet). Show a chip for the last two.
+* Every game has `frac_left` (share of the game still to play, live games only, else null). For a live game `proj.mean`
+  is the projected FINAL score (conditioned on the running line), `partial` the score so far.
+* `recommendations[].reason` now leads with the player's own next game and its projection, then explains the option value
+  in plain words; it no longer repeats the win chances (show `p_win_wait - p_win_lock` once).

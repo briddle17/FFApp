@@ -334,6 +334,21 @@ def record_lock(body: LockIn):
     return {"ok": True, "lock": row}
 
 
+@router.delete("/lockin/lock")
+def undo_lock(league: str, player_id: str, game_date: str | None = None, week: int | None = None):
+    """Undo a lock recorded by mistake (the "I already locked this" button). Removes this week's recorded lock for
+    `player_id` (and `game_date` when given); the slot is advised on again from the next read. 404 when there is no
+    such recorded lock: inferred locks are not stored, so there is nothing to undo for them. The response carries the
+    removed row so the web app can offer "undo the undo"."""
+    _entry(league)
+    _, week = _when(None, week)
+    gone = locks_mod.remove_lock(week, player_id=player_id, game_date=game_date)
+    if not gone:
+        raise HTTPException(404, "no recorded lock for that player this week")
+    state.clear("league")
+    return {"ok": True, "removed": gone}
+
+
 @router.get("/lockin/locks")
 def list_locks(week: int | None = None):
     _, week = _when(None, week)

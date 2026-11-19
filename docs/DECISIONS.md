@@ -373,3 +373,18 @@ to the hot path.
 still low (0.07 vs 0.10). Triple-doubles are 12 percent under-predicted. Cached fits from before are refitted once
 (`MODEL_VER`). The `Projection` interface is unchanged.
 **Where:** `ffproj/nba/model.py`, `ffproj/nba/odds.py`, METHODOLOGY section 14.6.
+
+## Lock-In card: one rule, one chance change, undo for manual locks
+
+**Decision:** Each Lock-In card leads with the rule "Lock only at X or more" (`v_next`), then a reason that starts with the
+player's own next game and its projection. The two whole-week win chances are shown once, as one difference ("+13 points
+of win chance if you wait"); the raw pair sits in a collapsed "numbers behind this". The reason no longer calls the
+whole-week plan gap "the slot's value" (it includes the bench option and later games, so a 14.2 projection appeared to
+beat 18.5 by 10.3). "I already locked this" can be undone (`DELETE /api/nba/lockin/lock`, an undo toast, and an Undo
+button on a manual lock in the lineup). Cards group by deadline; groups more than 6 hours away start collapsed.
+**Why:** Review of the real league (basketball.md): the number a manager acts on was 12 px grey text, and the reason text
+read like a computation error. A mis-tap silenced advice for the slot all week with no way back.
+**Trade-offs:** Wording only: no change to the model, the policy or any probability. Inferred locks cannot be undone (they
+are not stored), only recorded ones. The 6 hour collapse rarely triggers on a day where most calls share one deadline.
+**Where:** `ffproj/nba/lockin.py plain_reason`, `ffproj/nba/locks.py remove_lock`, `api/routers/nba.py undo_lock`,
+`web/src/pages/LockIn.tsx`.
