@@ -9,6 +9,9 @@ projection engine already carries that in the appearance rate (live.appearance_r
 Key: report status x last practice (DNP / Limited / Full) x position. Cell rates are shrunk toward the coarser
 cell (status x practice, then status) with SHRINK pseudo-games, so a thin cell (Doubtful TE with full practice)
 borrows from its neighbours instead of reporting 0/1.
+Quarterbacks get their own base rate (status x QB, shrunk toward nothing: 0.52 in sample against 0.70 for the other
+positions), their cells shrink toward it, and their games are weighted by recency (half-life QB_HALF_LIFE seasons):
+the QB rate fell from about 0.75 in 2016-17 to 0.3 in 2024-26, a shift a model fitted on 2016-2023 cannot see.
 
 Validation: fit on seasons <= TRAIN_END, score every later completed game. Brier score and a calibration table
 against the app's old behaviour: Questionable treated as playing (p = 1), Doubtful treated as out (p = 0).
@@ -32,6 +35,7 @@ FIRST = 2016
 TRAIN_END = 2023
 MIN_PPG = 7.0
 SHRINK = 12.0
+QB_HALF_LIFE = 2.0     # seasons: Questionable QBs sit more than any other position, and more every year (0.8 -> 0.3 play rate 2016 -> 2025)
 SKILL = ["QB", "RB", "WR", "TE"]
 STATUSES = ["Questionable", "Doubtful"]
 PRACTICE = {"Did Not Participate In Practice": "DNP", "Limited Participation in Practice": "Limited",
@@ -86,24 +90,36 @@ def build_rows(last: int) -> pd.DataFrame:
     return pd.DataFrame(out)
 
 
-def fit(df: pd.DataFrame, shrink: float = SHRINK) -> dict:
-    """{"cells": {"status|practice|position": [rate, n]}, "status_practice": ..., "status": ...}. Rates are shrunk
-    toward the coarser cell; n is the number of games behind the cell."""
-    model = {"shrink": shrink, "status": {}, "status_practice": {}, "cells": {}}
+def fit(df: pd.DataFrame, shrink: float = SHRINK, qb_half_life: float | None = QB_HALF_LIFE, qb_own_base: bool = True) -> dict:
+    """{"cells": {"status|practice|position": [rate, n]}, "pos_status": {"status|QB": ...}, "status_practice": ...,
+    "status": ...}. Rates are shrunk toward the coarser cell; n is the number of games behind the cell. QB games are
+    weighted 0.5 ** (seasons ago / qb_half_life) and QB cells shrink toward the QB base rate (qb_own_base) instead of
+    the all-position status x practice rate."""
+    model = {"shrink": shrink, "status": {}, "status_practice": {}, "pos_status": {}, "cells": {}}
+    last = int(df.season.max())
+    w = np.where((df.position == "QB") & bool(qb_half_life), 0.5 ** ((last - df.season) / (qb_half_life or 1.0)), 1.0)
+    df = df.assign(w=w, pw=df.played * w)
     for st, g in df.groupby("status"):
         base = g.played.mean()
         model["status"][st] = [float(base), int(len(g))]
+        qb = g[g.position == "QB"]
+        qb_base = None
+        if qb_own_base and len(qb):
+            qb_base = float(qb.pw.sum() / qb.w.sum())
+            model["pos_status"][f"{st}|QB"] = [qb_base, int(len(qb))]
         for pr, h in g.groupby("practice"):
             r = (h.played.sum() + shrink * base) / (len(h) + shrink)
             model["status_practice"][f"{st}|{pr}"] = [float(r), int(len(h))]
             for pos, k in h.groupby("position"):
-                c = (k.played.sum() + shrink * r) / (len(k) + shrink)
+                prior = qb_base if (pos == "QB" and qb_base is not None) else r
+                c = (k.pw.sum() + shrink * prior) / (k.w.sum() + shrink)
                 model["cells"][f"{st}|{pr}|{pos}"] = [float(c), int(len(k))]
     return model
 
 
 def predict(model: dict, status, practice, position) -> float:
     for key, tab in ((f"{status}|{practice}|{position}", model["cells"]),
+                     (f"{status}|{position}", model.get("pos_status", {})),
                      (f"{status}|{practice}", model["status_practice"]), (status, model["status"])):
         if key in tab:
             return tab[key][0]
@@ -149,6 +165,19 @@ def validate(df: pd.DataFrame) -> str:
         out.append(f"  {pr:8s} n={len(g):4d}  predicted {g.p.mean():.3f}  actual {g.played.mean():.3f}")
     out += ["", "Questionable by position, test seasons:"]
     for po, g in q.groupby("position"):
+        out.append(f"  {po:3s} n={len(g):4d}  predicted {g.p.mean():.3f}  actual {g.played.mean():.3f}")
+    # Per position, before (one all-position rate per practice cell) and after (QB base rate + recency).
+    m0 = fit(train, qb_half_life=None, qb_own_base=False)
+    q = q.assign(p0=[predict(m0, s, pr, po) for s, pr, po in zip(q.status, q.practice, q.position)])
+    out += ["", "Questionable by position, held-out seasons: n, predicted before / after the QB change, actual, Brier before / after:"]
+    for po, g in list(q.groupby("position")) + [("all", q)]:
+        out.append(f"  {po:3s} n={len(g):4d}  pred {g.p0.mean():.3f} -> {g.p.mean():.3f}  actual {g.played.mean():.3f}"
+                   f"  Brier {brier(g.p0, g.played):.4f} -> {brier(g.p, g.played):.4f}")
+    out += ["", "Same, in sample (fitted on everything, all seasons), Questionable:"]
+    mall = fit(df)
+    qa = df[df.status == "Questionable"]
+    qa = qa.assign(p=[predict(mall, s, pr, po) for s, pr, po in zip(qa.status, qa.practice, qa.position)])
+    for po, g in qa.groupby("position"):
         out.append(f"  {po:3s} n={len(g):4d}  predicted {g.p.mean():.3f}  actual {g.played.mean():.3f}")
     # Shrinkage sensitivity.
     out += ["", "Shrinkage sensitivity (Questionable Brier on test seasons):"]

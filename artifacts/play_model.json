@@ -40,9 +40,19 @@
    19
   ]
  },
+ "pos_status": {
+  "Doubtful|QB": [
+   0.0,
+   51
+  ],
+  "Questionable|QB": [
+   0.4020727996706406,
+   241
+  ]
+ },
  "cells": {
   "Doubtful|DNP|QB": [
-   0.0017670234250537539,
+   0.0,
    31
   ],
   "Doubtful|DNP|RB": [
@@ -58,7 +68,7 @@
    64
   ],
   "Doubtful|Full|QB": [
-   0.0020878642888212265,
+   0.0,
    3
   ],
   "Doubtful|Full|RB": [
@@ -74,7 +84,7 @@
    3
   ],
   "Doubtful|Limited|QB": [
-   0.00042425813750677626,
+   0.0,
    17
   ],
   "Doubtful|Limited|RB": [
@@ -90,7 +100,7 @@
    5
   ],
   "Questionable|DNP|QB": [
-   0.4211758495325362,
+   0.3669580263201732,
    22
   ],
   "Questionable|DNP|RB": [
@@ -106,7 +116,7 @@
    145
   ],
   "Questionable|Full|QB": [
-   0.8566559653992353,
+   0.5973695552024405,
    45
   ],
   "Questionable|Full|RB": [
@@ -122,7 +132,7 @@
    126
   ],
   "Questionable|Limited|QB": [
-   0.47508877738504257,
+   0.34777427660884114,
    172
   ],
   "Questionable|Limited|RB": [
@@ -138,7 +148,7 @@
    546
   ],
   "Questionable|Unknown|QB": [
-   0.6488343031100096,
+   0.3840695399838955,
    2
   ],
   "Questionable|Unknown|RB": [

@@ -26,12 +26,13 @@ job checks every 4 minutes and the ESPN feed cache (`injuries.FEED_TTL`) drops f
 counts as out. The cached ESPN payload keeps only non-Active entries, entries with a game designation, and the user's
 rostered players (8.8 MB -> about 0.2 MB).
 **Why:** Questionable players sat out about a third of the time, so counting them as playing overstated them (Brier 0.329 as
-"always plays" vs 0.200 fitted on held-out 2024-26 games). Practice pattern matters (Full 90%, Limited 70%, DNP 53%).
+"always plays" vs 0.196 fitted on held-out 2024-26 games). Practice pattern matters (Full 90%, Limited 70%, DNP 53%).
 **Trade-offs:** nflverse stores one practice status per player-week (the last), so history is fitted on the final practice
 status, not the Wed/Thu/Fri sequence; the day-by-day line shown on a row comes from ESPN blurbs and our own daily snapshots, and
 is only as good as how often the app ran that week. A Questionable player's teammates are not lifted when he sits (he keeps his
-full share in the engine). The model is not specific to QBs: held-out QBs sat far more than predicted (predicted 57%, actual 30%
-on 53 games). Real game-day behaviour (ESPN flipping to INACTIVE) is covered by a stubbed test only; verify on a Sunday.
+full share in the engine). Quarterbacks have their own base rate and recency weighting (their Questionable play rate fell from about
+0.75 to 0.3 over 2016-2026); on the held-out seasons QBs are still over-predicted (51% vs 30% actual, 53 games, Brier 0.261 ->
+0.236), because the drop came after the fit window. Real game-day behaviour (ESPN flipping to INACTIVE) is covered by a stubbed test only; verify on a Sunday.
 **Where:** `ffproj/injuries.py` (`play_prob`, `filter_payload`, windows, practice parsing, `player_blocks`),
 `ffproj/live.py` (`player_pool`, `project_week`), `ffproj/variance.py`, `ffproj/ros.py`, `ffproj/matchups.py`,
 `api/alerts_job.py`, `api/routers/nfl.py`, `scripts/play_model.py`, tests in `tests/test_injuries.py`.

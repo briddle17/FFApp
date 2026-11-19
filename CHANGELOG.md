@@ -13,7 +13,7 @@ To release: edit `VERSION` (and `web/package.json`), add a section here, commit,
 ## Unreleased
 
 * **Football injuries.** Questionable players now carry a chance to play fitted on 2016-2026 history (by last practice and
-  position; held-out Brier 0.200 vs 0.329 for "always plays"), priced into this week's projections, ranges and simulations.
+  position; held-out Brier 0.196 vs 0.329 for "always plays"), priced into this week's projections, ranges and simulations.
   Player rows gain `injury_info` (status in words, body part, news and time, practice line such as "DNP Wed · Limited Thu",
   chance to play, source) and the endpoints return `injury_updated_at`. From 90 minutes before each kickoff the alert job and
   the ESPN feed refresh every 4 minutes (INACTIVE counts as out; verify on a real game day). The cached ESPN payload is cut

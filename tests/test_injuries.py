@@ -260,7 +260,8 @@ def test_injured_starter_back_early_takes_the_job_back_in_the_sim():
 
 PLAY = {"status": {"Questionable": [0.7, 900], "Doubtful": [0.01, 90]},
         "status_practice": {"Questionable|DNP": [0.5, 300], "Questionable|Full": [0.9, 300]},
-        "cells": {"Questionable|DNP|WR": [0.45, 100]}}
+        "pos_status": {"Questionable|QB": [0.4, 200]},
+        "cells": {"Questionable|DNP|WR": [0.45, 100], "Questionable|Limited|QB": [0.35, 80]}}
 
 
 def test_play_prob_falls_back_cell_to_practice_to_status_and_is_a_no_op_without_data():
@@ -272,6 +273,25 @@ def test_play_prob_falls_back_cell_to_practice_to_status_and_is_a_no_op_without_
     assert I.play_prob("Out", "DNP", "WR", PLAY) == 0.0 and I.play_prob("IR", None, "WR", PLAY) == 0.0
     assert I.play_prob("Questionable", "Full", "WR", {"status": {}}) is None and I.play_prob(None, None, None, PLAY) is None
     assert I.play_prob("Questionable", "Full", "WR", {}) is None           # no model artifact: no change
+    # Quarterbacks have their own base rate between the cell and the all-position rates.
+    assert I.play_prob("Questionable", "Limited", "QB", PLAY) == 0.35
+    assert I.play_prob("Questionable", "Full", "QB", PLAY) == 0.4          # no QB|Full cell: QB base, not the 0.9 all-position rate
+
+
+def test_qb_rates_are_their_own_and_recent_seasons_count_more():
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+    import play_model as pm
+    rows = [{"season": s, "week": 5, "gsis_id": f"{po}{s}{i}", "position": po, "status": "Questionable", "practice": "Limited",
+             "played": float(i < k)} for po in ("QB", "WR") for s, k in ((2020, 8), (2025, 2)) for i in range(10)]
+    df = pd.DataFrame(rows)
+    old = pm.fit(df, qb_half_life=None, qb_own_base=False)
+    new = pm.fit(df)
+    assert old["cells"]["Questionable|Limited|QB"][0] == pytest.approx(old["cells"]["Questionable|Limited|WR"][0])
+    assert new["cells"]["Questionable|Limited|WR"][0] == pytest.approx(old["cells"]["Questionable|Limited|WR"][0])   # others unchanged
+    assert new["cells"]["Questionable|Limited|QB"][0] < old["cells"]["Questionable|Limited|QB"][0]            # recent QB sitting counts
+    assert "Questionable|QB" in new["pos_status"]
 
 
 def _pool_world(monkeypatch, model):

@@ -589,7 +589,8 @@ def play_prob(status: str | None, practice: str | None, position: str | None, mo
     s = s.title() if s.upper() in ("QUESTIONABLE", "DOUBTFUL") else s
     if s not in ("Questionable", "Doubtful") or not model:
         return None
-    for key, tab in ((f"{s}|{practice}|{position}", "cells"), (f"{s}|{practice}", "status_practice"), (s, "status")):
+    for key, tab in ((f"{s}|{practice}|{position}", "cells"), (f"{s}|{position}", "pos_status"),
+                     (f"{s}|{practice}", "status_practice"), (s, "status")):
         hit = model.get(tab, {}).get(key)
         if hit:
             return float(hit[0])
