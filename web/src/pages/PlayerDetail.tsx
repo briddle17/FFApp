@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 import { ArrowLeft, Calculator, Gauge, History, Layers, Percent, Swords, Target, Trophy } from "lucide-react";
 import { useApp } from "@/app/context";
 import { usePlayer, usePlayerHistory } from "@/app/hooks";
-import type { Breakdown, GameLogRow, PlayerRow } from "@/lib/types";
+import type { Breakdown, GameLogRow, NbaPlayerExtra, PlayerRow } from "@/lib/types";
 import { DASH, dec2, int, pct, pts, range, signed, when } from "@/lib/format";
 import { useTitle } from "@/lib/useTitle";
 import { Badge, Card, SectionTitle, Skeleton } from "@/components/ui/Card";
@@ -158,13 +158,72 @@ function StatLine({ p }: { p: PlayerRow }) {
   );
 }
 
+const gameKey = (g: GameLogRow) => g.date ?? `${g.season}-${g.week}`;
+
+/** Basketball: average box-score line over the logged games (all of them, usually the last 15). */
+function NbaStatLine({ log }: { log: GameLogRow[] }) {
+  const played = log.filter((g) => (g.minutes ?? 0) > 0);
+  if (!played.length) return <p className="py-6 text-center text-[13px] text-muted">No recent games on record.</p>;
+  const avg = (f: (g: GameLogRow) => number | null | undefined) => played.reduce((s, g) => s + (f(g) ?? 0), 0) / played.length;
+  const rows: [string, string][] = [
+    ["Minutes", n1(avg((g) => g.minutes))], ["Points", n1(avg((g) => g.pts))], ["Rebounds", n1(avg((g) => g.reb))],
+    ["Assists", n1(avg((g) => g.ast))], ["Steals", n1(avg((g) => g.stl))], ["Blocks", n1(avg((g) => g.blk))],
+    ["Turnovers", n1(avg((g) => g.tov))], ["3-pointers", n1(avg((g) => g.tpm))],
+  ];
+  return (
+    <>
+      <dl className="divide-y divide-line">
+        {rows.map(([k, v]) => (
+          <div key={k} className="flex items-center justify-between py-2 text-[13px]">
+            <dt className="text-muted">{k}</dt><dd className="num font-semibold">{v}</dd>
+          </div>
+        ))}
+      </dl>
+      <p className="mt-2 text-[12px] text-subtle">Per-game average over his last {played.length} games played.</p>
+    </>
+  );
+}
+
+/** Basketball: what the model expects in each game he has left this week. */
+function NbaUpcoming({ p, nba }: { p: PlayerRow; nba: NbaPlayerExtra }) {
+  const max = Math.max(10, ...nba.upcoming.map((g) => g.p90)) * 1.08;
+  const tip = (iso: string) => new Date(`${iso.slice(0, 10)}T${iso.slice(11, 16) || "00:00"}:00Z`)
+    .toLocaleString("en-US", { weekday: "short", hour: "numeric", minute: "2-digit", timeZone: "UTC" });
+  return (
+    <Card>
+      <SectionTitle title="Games left this week" hint="A starting slot scores one game: the projection is the average over these, and a locked score replaces the rest." />
+      {nba.upcoming.length === 0 ? <p className="py-4 text-[13px] text-muted">No games left.</p> : (
+        <ul className="divide-y divide-line">
+          {nba.upcoming.map((g) => (
+            <li key={g.game_id} className="py-3">
+              <div className="flex items-baseline justify-between gap-3">
+                <span className="text-sm font-semibold">{tip(g.tipoff)} <span className="font-normal text-muted">{g.home ? "vs" : "@"} {g.opp}</span></span>
+                <span className="num text-lg font-bold">{pts(g.mean)}</span>
+              </div>
+              <RangeBar className="mt-1" p10={g.p10} p90={g.p90} proj={g.mean} max={max} position={p.position} />
+              <div className="num mt-1 flex flex-wrap gap-x-4 gap-y-0.5 text-[12px] text-muted">
+                <span>{range(g.p10, g.p90)} (P10–P90)</span>
+                <span>{pct(g.p_play)} to play</span>
+                <span title="Double-double / triple-double / 40+ points / 50+ points">DD {pct(g.events.dd)} &middot; TD {pct(g.events.td)} &middot; 40+ {pct(g.events.p40)} &middot; 50+ {pct(g.events.p50)}</span>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+    </Card>
+  );
+}
+
 function gameLogColumns(log: GameLogRow[]): Column<GameLogRow>[] {
   const any = (f: (g: GameLogRow) => number | null) => log.some((g) => (f(g) ?? 0) > 0);
   const num = (id: string, header: string, get: (g: GameLogRow) => number | null, w = 62): Column<GameLogRow> => ({
     id, header, width: w, align: "right", descFirst: true, sort: get, cell: (g) => <span className="num text-muted">{int(get(g))}</span>,
   });
   const cols: Column<GameLogRow>[] = [
-    { id: "wk", header: "Game", width: 150, sticky: true, sort: (g) => g.season * 100 + g.week, cell: (g) => <span className="font-medium"><span className="num">{g.season} W{g.week}</span> <span className="text-muted">{g.opp ? `vs ${g.opp}` : ""}</span></span> },
+    {
+      id: "wk", header: "Game", width: 150, sticky: true, sort: (g) => (g.date ? Date.parse(g.date) : g.season * 100 + (g.week ?? 0)),
+      cell: (g) => <span className="font-medium"><span className="num">{g.date ?? `${g.season} W${g.week}`}</span> <span className="text-muted">{g.opp ? `vs ${g.opp}` : ""}</span></span>,
+    },
     { id: "pts", header: "Pts", width: 66, align: "right", descFirst: true, sort: (g) => g.points, cell: (g) => <span className="num font-bold">{pts(g.points)}</span> },
   ];
   if (log.some((g) => g.model_proj !== null && g.model_proj !== undefined)) {
@@ -172,6 +231,10 @@ function gameLogColumns(log: GameLogRow[]): Column<GameLogRow>[] {
       id: "model", header: "Model", title: "Model's pre-game projection (half PPR)", width: 70, align: "right", sort: (g) => g.model_proj ?? null,
       cell: (g) => <span className="num text-muted">{pts(g.model_proj)}</span>,
     });
+  }
+  if (log.some((g) => g.minutes != null)) {
+    cols.push(num("min", "Min", (g) => g.minutes ?? null, 56), num("bpts", "PTS", (g) => g.pts ?? null, 56), num("reb", "REB", (g) => g.reb ?? null, 56), num("ast", "AST", (g) => g.ast ?? null, 56),
+      num("stl", "STL", (g) => g.stl ?? null, 56), num("blk", "BLK", (g) => g.blk ?? null, 56), num("tov", "TO", (g) => g.tov ?? null, 52), num("tpm", "3PM", (g) => g.tpm ?? null, 56));
   }
   if (any((g) => g.pass_att)) cols.push(num("pass_att", "Att", (g) => g.pass_att, 56), num("pass_yds", "Pass Yds", (g) => g.pass_yds, 80), num("pass_td", "TD", (g) => g.pass_td, 52), num("pass_int", "INT", (g) => g.pass_int, 52));
   if (any((g) => g.rush_att)) cols.push(num("rush_att", "Car", (g) => g.rush_att, 56), num("rush_yds", "Rush Yds", (g) => g.rush_yds, 80), num("rush_td", "TD", (g) => g.rush_td, 52));
@@ -217,7 +280,8 @@ export default function PlayerDetail() {
   const p = q.data?.player;
   useTitle(p?.name ?? "Player");
 
-  const steps = useMemo(() => (q.data ? buildSteps(q.data.player, q.data.breakdown, scoringLabel) : []), [q.data, scoringLabel]);
+  const isNba = sport.id === "nba";
+  const steps = useMemo(() => (q.data && !isNba ? buildSteps(q.data.player, q.data.breakdown, scoringLabel) : []), [q.data, scoringLabel, isNba]);
   const log = q.data?.game_log ?? [];
   const logCols = useMemo(() => gameLogColumns(log), [log]);
 
@@ -303,13 +367,15 @@ export default function PlayerDetail() {
       {id && <ProjectionHistory id={id} />}
 
       <div className="mb-4 grid gap-4 lg:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)]">
-        <Card>
-          <SectionTitle title="Why this number" hint="From the game environment down to fantasy points" />
-          <WhyThisNumber steps={steps} />
-        </Card>
+        {isNba && q.data.nba ? <NbaUpcoming p={p} nba={q.data.nba} /> : (
+          <Card>
+            <SectionTitle title="Why this number" hint="From the game environment down to fantasy points" />
+            <WhyThisNumber steps={steps} />
+          </Card>
+        )}
         <Card className="self-start">
-          <SectionTitle title="Projected stat line" hint="Expected value, not a single scenario" />
-          <StatLine p={p} />
+          <SectionTitle title={isNba ? "Recent averages" : "Projected stat line"} hint={isNba ? "Box-score line, per game" : "Expected value, not a single scenario"} />
+          {isNba ? <NbaStatLine log={log} /> : <StatLine p={p} />}
         </Card>
       </div>
 
@@ -325,7 +391,7 @@ export default function PlayerDetail() {
       </Card>
 
       {log.length > 0 && (
-        <DataTable rows={[...log].reverse()} columns={logCols} rowKey={(g) => `${g.season}-${g.week}`} rowHeight={44} dense caption="Game log" />
+        <DataTable rows={[...log].reverse()} columns={logCols} rowKey={gameKey} rowHeight={44} dense caption="Game log" />
       )}
     </div>
   );

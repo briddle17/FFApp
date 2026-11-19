@@ -21,7 +21,7 @@ function useSettingsMutation<T>(fn: (v: T) => Promise<Settings>) {
     onSuccess: (s) => {
       qc.setQueryData(["settings"], s);
       // Anything league-derived is stale now.
-      void qc.invalidateQueries({ predicate: (q) => ["today", "receipts", "league", "optimizer"].includes(String(q.queryKey[0])) });
+      void qc.invalidateQueries({ predicate: (q) => ["today", "receipts", "league", "optimizer", "nba-lockin"].includes(String(q.queryKey[0])) });
     },
   });
 }
@@ -111,7 +111,7 @@ function SleeperAdd() {
 
   return (
     <Card>
-      <SectionTitle title="Add a Sleeper league" hint="Public API, no password needed. Your username also identifies which team is yours." />
+      <SectionTitle title={`Add a Sleeper ${sport.name.toLowerCase()} league`} hint={`Public API, no password needed. Your username also identifies which team is yours. Leagues are saved as ${sport.name.toLowerCase()} leagues; switch sport in the sidebar to add another kind.`} />
       <form onSubmit={submit} className="flex flex-wrap items-end gap-2">
         <Field label="Sleeper username" className="min-w-0 flex-1 basis-56">
           <TextInput label="Sleeper username" icon={<UserRound className="size-4" aria-hidden />} value={username} onChange={(e) => setUsername(e.target.value)} placeholder="e.g. Briddle17" autoComplete="off" />
@@ -194,8 +194,10 @@ function EspnAdd() {
 
 export default function Leagues() {
   useTitle("Leagues");
-  const { settings } = useApp();
-  const [tab, setTab] = useState<"sleeper" | "espn">("sleeper");
+  const { settings, sport } = useApp();
+  const [pick, setTab] = useState<"sleeper" | "espn">("sleeper");
+  // ESPN support is football only; the basketball engine reads Sleeper leagues.
+  const tab = sport.id === "nfl" ? pick : "sleeper";
   const q = useQuery({ queryKey: ["settings"], queryFn: api.settings });
   return (
     <div className="fade-in">
@@ -209,7 +211,7 @@ export default function Leagues() {
       <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]">
         <SavedLeagues />
         <div className="space-y-3">
-          <Segmented label="Platform" value={tab} onChange={setTab} options={[{ value: "sleeper", label: "Sleeper" }, { value: "espn", label: "ESPN" }]} />
+          {sport.id === "nfl" && <Segmented label="Platform" value={tab} onChange={setTab} options={[{ value: "sleeper", label: "Sleeper" }, { value: "espn", label: "ESPN" }]} />}
           {tab === "sleeper" ? <SleeperAdd /> : <EspnAdd />}
         </div>
       </div>

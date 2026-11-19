@@ -58,6 +58,7 @@ export default function Projections() {
   const [team, setTeam] = useState("");
   const [search, setSearch] = useState("");
   const [showOut, setShowOut] = useState(false);
+  const nba = sport.id === "nba";
 
   const all = q.data?.players ?? [];
   const teams = useMemo(() => [...new Set(all.map((p) => p.team).filter((t): t is string => !!t))].sort(), [all]);
@@ -127,16 +128,24 @@ export default function Projections() {
         ),
       });
     }
-    if (single) {
+    if (nba) {
+      // Basketball: one game scores per slot, so "Proj" is one game's mean and these say how many chances he has.
+      cols.push(
+        { id: "games", header: "Games", title: "Games left this week", width: 66, align: "right", descFirst: true, sort: (p) => p.games ?? null, cell: (p) => <span className="num text-muted">{int(p.games)}</span> },
+        { id: "min", header: "Min", title: "Projected minutes", width: 60, align: "right", descFirst: true, sort: (p) => p.min ?? null, cell: (p) => <span className="num text-muted">{n1(p.min ?? null)}</span> },
+        { id: "evlock", header: "Slot value", title: "Expected points of a starter slot he holds, if locked optimally across his remaining games", width: 90, align: "right", descFirst: true, sort: (p) => p.ev_lock ?? null, cell: (p) => <span className="num text-muted">{n1(p.ev_lock ?? null)}</span> },
+        { id: "pplay", header: "Plays", title: "Chance he plays", width: 64, align: "right", descFirst: true, sort: (p) => p.p_play, cell: (p) => <span className="num text-muted">{p.p_play === null ? DASH : `${Math.round(p.p_play * 100)}%`}</span> },
+      );
+    } else if (single) {
       for (const s of STATS[single] ?? []) {
         cols.push({ id: s.id, header: s.header, title: s.title, width: 74, align: "right", descFirst: true, sort: s.get, cell: (p) => <span className="num text-muted">{(s.fmt ?? n1)(s.get(p))}</span> });
       }
     } else {
       cols.push({ id: "line", header: "Projected line", width: 250, cell: (p) => <span className="num text-[12px] text-muted">{statLine(p)}</span> });
     }
-    cols.push({ id: "implied", header: "Team pts", title: "Team implied points (Vegas)", width: 82, align: "right", descFirst: true, sort: (p) => p.team_implied, cell: (p) => <span className="num text-muted">{n1(p.team_implied)}</span> });
+    if (!nba) cols.push({ id: "implied", header: "Team pts", title: "Team implied points (Vegas)", width: 82, align: "right", descFirst: true, sort: (p) => p.team_implied, cell: (p) => <span className="num text-muted">{n1(p.team_implied)}</span> });
     return cols;
-  }, [single, hasActual, blended, max]);
+  }, [single, hasActual, blended, max, nba]);
 
   const toggle = (pos: string) =>
     setPositions((cur) => (cur.includes(pos) ? (cur.length === 1 ? cur : cur.filter((p) => p !== pos)) : [...cur, pos]));
@@ -146,7 +155,9 @@ export default function Projections() {
       <PageHeader
         icon={<Table2 className="size-5" aria-hidden />}
         title="Projections"
-        description={"Mean projection with a P10–P90 outcome range for every player. Click a row for the full breakdown."}
+        description={nba
+          ? "One game's mean projection with a P10–P90 range for every player with a game left. A starting slot scores one game per week. Click a row for the breakdown."
+          : "Mean projection with a P10–P90 outcome range for every player. Click a row for the full breakdown."}
         meta={<><Badge tone="accent">{scoringLabel}</Badge><Badge>{season} &middot; Week {week}</Badge></>}
       />
 
