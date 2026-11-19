@@ -5,7 +5,8 @@
 // Modeled on nba-checks.mjs. Checks, per page:
 //   1 axe (serious/critical) at 320, 390 and 1280 in light and dark   3 tap targets >= 44px on phones (>= 24px on desktop)
 //   4 no sideways scroll at 320 and 360px   9 jargon scan (plain words outside the Model page)   0 console / page errors
-// Phone card rows instead of tables (PLAN item 5) are a later wave, so visible tables are not a failure here.
+//   5 phone card rows: at 390px no table is wider than its container (matrix grids marked data-matrix may scroll)
+//   11 one compact header row on phones (<= 64px) and one league picker      12 injury news: stamp, status chip, "Plays: N%", amber when stale
 import { chromium } from "@playwright/test";
 import { existsSync, writeFileSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -132,6 +133,27 @@ try {
       add(p.id, "3 tap targets", String(w), "dark", small.length === 0, `${small.length} under ${min}px: ` + small.slice(0, 6).join("; "));
       await ctx.close();
     }
+    // ---- 5 phone card rows, 11 compact header + one league picker
+    for (const w of [320, 390]) {
+      const ctx = await ctxFor(browser, w, 800, "light");
+      const page = await ctx.newPage();
+      await load(page, p);
+      const t = await page.evaluate(() => {
+        const vis = (el) => { const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+        const bad = [];
+        for (const tb of document.querySelectorAll("main table")) {
+          if (!vis(tb) || tb.closest("[data-matrix]")) continue;
+          const box = tb.parentElement; // the scroll region or card around it
+          if (tb.scrollWidth > box.clientWidth + 1 || tb.getBoundingClientRect().width > window.innerWidth) bad.push((tb.querySelector("caption")?.textContent || tb.getAttribute("aria-label") || "table").slice(0, 30) + ` ${Math.round(tb.getBoundingClientRect().width)}px`);
+        }
+        const hdr = document.querySelector("header.sticky");
+        const leagueSelects = [...document.querySelectorAll("select[aria-label='League']")].filter(vis).length;
+        return { bad, header: Math.round(hdr?.getBoundingClientRect().height ?? 0), leagueSelects, isLeagues: location.pathname === "/leagues" };
+      });
+      add(p.id, "5 phone card rows", String(w), "light", t.bad.length === 0, t.bad.join("; "));
+      add(p.id, "11 compact header", String(w), "light", t.header <= 64 && t.leagueSelects <= 1, `header ${t.header}px, ${t.leagueSelects} league pickers`);
+      await ctx.close();
+    }
     // ---- 4 no sideways scroll
     for (const w of [320, 360]) {
       const ctx = await ctxFor(browser, w, 640, "light");
@@ -139,6 +161,30 @@ try {
       await load(page, p);
       const over = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
       add(p.id, "4 no sideways scroll", String(w), "light", over <= 0, `overflow ${over}px`);
+      await ctx.close();
+    }
+  }
+  // ---- 12 injury news (football): the stamp, the chip and the plays-% line, and the amber stale stamp
+  if (!filter.length || filter.some((f) => "optimizer player today".includes(f) || f.includes("optimizer") || f.includes("player"))) {
+    const q = proj.players.filter((x) => x.injury_info && /^questionable$/i.test(x.injury_info.status_label) && x.injury_info.p_play != null)[0];
+    for (const [w, h] of [[390, 844], [1280, 900]]) {
+      const ctx = await ctxFor(browser, w, h, "light");
+      const page = await ctx.newPage();
+      // Make the injury feed look 2 hours old: the stamp must turn amber.
+      await page.route("**/api/nfl/projections*", async (route) => {
+        const r = await route.fetch(); const j = await r.json();
+        j.injury_updated_at = new Date(Date.now() - 2 * 3600_000).toISOString();
+        await route.fulfill({ response: r, json: j });
+      });
+      if (q) {
+        await load(page, { id: "player-injury", path: `/nfl/players/${q.player_id}`, ready: q.name });
+        const t = await page.evaluate(() => ({ text: document.querySelector("main")?.innerText ?? "", amber: !!document.querySelector("main [role=status].text-warn") }));
+        add("player", "12 injury news", String(w), "light", /Plays:\s*\d+%/.test(t.text) && /Injury news updated 2 h ago/.test(t.text) && t.amber, `plays=${/Plays:\s*\d+%/.test(t.text)} stamp=${/Injury news updated/.test(t.text)} amber=${t.amber}`);
+        await page.evaluate(() => scrollTo(0, 0));
+      } else add("player", "12 injury news", String(w), "light", true, "no Questionable player in the feed right now: skipped");
+      await load(page, { id: "optimizer", path: "/nfl/optimizer", ready: "Lineup Optimizer" });
+      const o = await page.evaluate(() => document.querySelector("main")?.innerText ?? "");
+      add("optimizer", "12 injury news", String(w), "light", /Injury news updated/.test(o), "stamp on the optimizer");
       await ctx.close();
     }
   }

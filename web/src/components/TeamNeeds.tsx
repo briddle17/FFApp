@@ -3,6 +3,7 @@ import { pct, pts } from "@/lib/format";
 import { cn } from "@/lib/cn";
 import { Badge, Card } from "@/components/ui/Card";
 import { PositionChip } from "@/components/player";
+import { useIsPhone } from "@/lib/useMedia";
 
 const POS = ["QB", "RB", "WR", "TE"];
 
@@ -81,6 +82,15 @@ export function NeedsCard({ team, nTeams, title, className }: { team: TeamNeeds;
 export function NeedsTable({ data }: { data: NeedsResponse }) {
   const n = data.n_teams;
   const teams = [...data.teams].sort((a, b) => b.lineup_ppw - a.lineup_ppw);
+  const phone = useIsPhone();
+  if (phone) {
+    // Phones: one card per team (the same card the Trade page uses) instead of a seven-column grid.
+    return (
+      <ul className="space-y-3" aria-label="Team needs">
+        {teams.map((t) => <li key={t.team_id}><NeedsCard team={t} nTeams={n} className={t.team_id === data.my_team_id ? "border-accent/50 bg-accent-soft/40" : undefined} /></li>)}
+      </ul>
+    );
+  }
   return (
     <div className="overflow-x-auto" tabIndex={0} role="region" aria-label="Team needs, scrolls sideways">
       <table className="w-full min-w-[640px] text-[13px]">

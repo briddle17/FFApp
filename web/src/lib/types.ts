@@ -1,6 +1,8 @@
 // Types mirror the real JSON returned by the FastAPI backend (api/routers/*.py). Nullable fields are
 // null in the payload (NaN/inf are converted server-side).
 
+import type { InjuryInfo } from "./injury";
+
 export interface Sport {
   id: string;
   name: string;
@@ -70,6 +72,8 @@ export interface PlayerRow {
   p90: number;
   locked: boolean;
   injury: string;
+  /** Football: the injury news block (null when the player has no report). Absent for basketball. */
+  injury_info?: InjuryInfo | null;
   p_play: number | null;
   team_implied: number | null;
   game_total: number | null;
@@ -105,6 +109,8 @@ export interface ProjectionsResponse {
   season: number;
   week: number;
   scoring: string;
+  /** Football: when the injury news was last fetched (UTC ISO). */
+  injury_updated_at?: string | null;
   players: PlayerRow[];
 }
 
@@ -158,6 +164,7 @@ export interface PlayerDetail {
   season: number;
   week: number;
   scoring: string;
+  injury_updated_at?: string | null;
   player: PlayerRow;
   breakdown: Breakdown;
   game_log: GameLogRow[];
@@ -268,6 +275,7 @@ export interface OptRosterRow {
   p10: number;
   p90: number;
   injury: string;
+  injury_info?: InjuryInfo | null;
   immovable: boolean;
 }
 
@@ -285,6 +293,7 @@ export interface OptimizerResponse {
   opponent: string | null;
   opponent_proj: number | null;
   objective: "max_win" | "max_points";
+  injury_updated_at?: string | null;
   current: OptSummary;
   optimized: OptSummary;
   max_points: OptSummary;

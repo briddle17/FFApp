@@ -15,18 +15,19 @@ import { PageHeader } from "@/components/ui/PageHeader";
 import { LineupTable, MoveCard, SlotBadge, fromOpt } from "@/components/LineupTable";
 import { PlayerCell, RangeBar } from "@/components/player";
 import { StatTile } from "@/components/stats";
+import { InjuryStamp } from "@/components/injury";
 
 export default function Optimizer() {
   useTitle("Lineup Optimizer");
   const { leagues, season, week, sportHref } = useApp();
   const [params, setParams] = useSearchParams();
-  const league = useLeagueChoice(params.get("lg"));
+  const league = useLeagueChoice();
   const lg = useLeague(league?.key);
   const teamParam = params.get("team");
   const teamId = teamParam && lg.data?.teams.some((t) => t.team_id === teamParam) ? teamParam : null;
   const opt = useOptimizer(league?.key, teamId);
   const set = (k: string, v: string | null) =>
-    setParams((p) => { const n = new URLSearchParams(p); if (v === null) n.delete(k); else n.set(k, v); if (k === "lg") n.delete("team"); return n; }, { replace: true });
+    setParams((p) => { const n = new URLSearchParams(p); if (v === null) n.delete(k); else n.set(k, v); return n; }, { replace: true });
 
   const d = opt.data;
   const ids = useMemo(() => new Map(d?.roster.map((r) => [r.name, r.player_id]) ?? []), [d]);
@@ -36,9 +37,9 @@ export default function Optimizer() {
 
   const rosterCols = useMemo<Column<OptRosterRow>[]>(() => [
     { id: "slot", header: "Slot", width: 76, sticky: true, sort: (r) => r.slot, cell: (r) => r.slot === "BENCH" ? <span className="rounded-md bg-surface-3 px-1.5 py-1 text-[11px] font-bold text-subtle">BENCH</span> : <SlotBadge slot={r.slot} /> },
-    { id: "player", header: "Player", width: 230, sort: (r) => r.name, cell: (r) => <PlayerCell id={r.player_id} name={r.name} position={r.position} team={r.team} opp={r.opp} injury={r.injury} size={30} /> },
+    { id: "player", header: "Player", width: 230, phone: "title", sort: (r) => r.name, cell: (r) => <PlayerCell id={r.player_id} name={r.name} position={r.position} team={r.team} opp={r.opp} injury={r.injury} size={30} injuryDetail /> },
     { id: "proj", header: "Proj", width: 70, align: "right", descFirst: true, sort: (r) => r.proj, cell: (r) => <span className="num font-bold">{pts(r.proj)}</span> },
-    { id: "range", header: "Likely range", width: 180, sort: (r) => r.p90, descFirst: true, cell: (r) => <RangeBar p10={r.p10} p90={r.p90} proj={r.proj} actual={r.actual} max={maxRoster} position={r.position} labels /> },
+    { id: "range", header: "Likely range", width: 180, phone: "wide", sort: (r) => r.p90, descFirst: true, cell: (r) => <RangeBar p10={r.p10} p90={r.p90} proj={r.proj} actual={r.actual} max={maxRoster} position={r.position} labels /> },
     { id: "actual", header: "Actual", width: 76, align: "right", sort: (r) => r.actual, descFirst: true, cell: (r) => r.actual === null ? <span className="text-subtle">{DASH}</span> : <span className="num font-semibold text-accent">{pts(r.actual)}</span> },
     { id: "lock", header: "Status", width: 100, cell: (r) => r.immovable ? <Badge tone="accent"><Lock className="size-3" aria-hidden />Locked</Badge> : <span className="text-[12px] text-subtle">Movable</span> },
   ], [maxRoster]);
@@ -48,7 +49,7 @@ export default function Optimizer() {
       icon={<Wand2 className="size-5" aria-hidden />}
       title="Lineup Optimizer"
       description="The lineup that maximizes your chance to win this week's matchup, with the exact swaps to make."
-      meta={<Badge>{season} &middot; Week {week}</Badge>}
+      meta={<><Badge>{season} &middot; Week {week}</Badge><InjuryStamp /></>}
     />
   );
 
@@ -70,9 +71,6 @@ export default function Optimizer() {
     <div className="fade-in">
       {header}
       <div className="mb-4 flex flex-wrap items-center gap-2">
-        <Select label="League" value={league?.key ?? ""} onChange={(e) => set("lg", e.target.value)} className="w-full sm:w-64">
-          {leagues.map((l) => <option key={l.key} value={l.key}>{l.name}</option>)}
-        </Select>
         <Select
           label="Team" value={d?.team_id ?? teamId ?? lg.data?.my_team_id ?? ""} disabled={!lg.data}
           onChange={(e) => set("team", e.target.value)} className="w-full sm:w-64"
@@ -139,7 +137,7 @@ export default function Optimizer() {
                   <MoveCard
                     key={i} incoming={m.in && { id: m.in.player_id, ...m.in }} outgoing={m.out && { id: m.out.player_id, ...m.out }}
                     action={m.in && m.out && league ? (
-                      <Link to={sportHref("start-sit", { lg: league.key, team: d.team_id, ids: `${m.in.player_id},${m.out.player_id}` })}
+                      <Link to={sportHref("start-sit", { league: league.key, team: d.team_id, ids: `${m.in.player_id},${m.out.player_id}` })}
                         className="inline-flex items-center gap-1.5 text-[13px] font-medium text-accent hover:underline">
                         <Scale className="size-3.5" aria-hidden />Compare these two
                       </Link>
@@ -158,7 +156,7 @@ export default function Optimizer() {
 
           <section aria-labelledby="roster-h">
             <SectionTitle title={<span id="roster-h">Full roster</span>} hint={`${d.roster.length} players`} />
-            <DataTable rows={d.roster} columns={rosterCols} rowKey={(r) => r.player_id} rowHeight={54} defaultSort={{ id: "proj", dir: "desc" }} dense caption="Full roster" />
+            <DataTable rows={d.roster} columns={rosterCols} rowKey={(r) => r.player_id} rowHeight={54} defaultSort={{ id: "proj", dir: "desc" }} dense caption="Full roster" phoneCols={3} />
           </section>
         </div>
       )}

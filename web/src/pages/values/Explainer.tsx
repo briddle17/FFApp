@@ -17,7 +17,7 @@ function Term({ name, children }: { name: string; children: ReactNode }) {
 function MiniTable<T>({ rows, columns, rowKey, caption }: { rows: T[]; columns: Column<T>[]; rowKey: (r: T) => string; caption: string }) {
   return (
     <div className="overflow-hidden rounded-lg border border-line">
-      <DataTable rows={rows} columns={columns} rowKey={rowKey} rowHeight={38} dense caption={caption} />
+      <DataTable rows={rows} columns={columns} rowKey={rowKey} rowHeight={38} dense caption={caption} phoneView="table" />
     </div>
   );
 }

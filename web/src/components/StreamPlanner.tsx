@@ -8,7 +8,8 @@ import { Badge, Card, SectionTitle } from "@/components/ui/Card";
 import { Segmented } from "@/components/ui/Form";
 import { CardSkeleton, ErrorState } from "@/components/ui/States";
 import { PlayerCell } from "@/components/player";
-import { HeatCell, HeatLegend } from "@/components/heat";
+import { HeatCards, HeatCell, HeatLegend } from "@/components/heat";
+import { useIsPhone } from "@/lib/useMedia";
 
 const COST_LABELS: Record<StreamCost, string> = { free: "Moves are free", cheap: "Cheap", precious: "Precious" };
 const POS_LABELS: Record<string, string> = { DST: "D/ST", K: "Kicker", TE: "TE", QB: "QB" };
@@ -39,6 +40,7 @@ export function StreamPlanner({ leagueKey, teamId }: { leagueKey: string; teamId
 }
 
 function Plan({ d }: { d: StreamingResponse }) {
+  const phone = useIsPhone();
   const current = d.rows.find((r) => r.mine);
   const unlined = d.weeks.some((w) => !w.lined);
   const span = d.weeks.length ? `weeks ${d.weeks[0].week}–${d.weeks[d.weeks.length - 1].week}` : "";
@@ -64,7 +66,29 @@ function Plan({ d }: { d: StreamingResponse }) {
 
       <section>
         <SectionTitle title="Week by week" hint="Ringed: who plays each week under the plan. Shading compares each week to a league starter at the position." actions={<HeatLegend unlined={unlined} />} />
-        <Card padded={false} className="overflow-x-auto" tabIndex={0} role="region" aria-label="Week by week plan, scrolls sideways">
+        {phone ? (
+          <HeatCards
+            label="Week by week plan" totalLabel="Total"
+            weeks={d.weeks.map((w) => ({ key: String(w.week), label: `W${w.week}` }))}
+            rows={d.rows.map((r) => ({
+              key: r.player_id, total: pts(r.total),
+              title: <PlayerCell id={r.player_id} name={r.name} headshot={r.headshot} position={d.position} team={r.team} injury={r.injury} size={28}
+                sub={r.mine ? <Badge tone="accent">Yours</Badge> : r.waivers_until ? <span className="inline-flex items-center gap-1 text-warn"><Clock className="size-3" aria-hidden />On waivers</span> : <span>Free agent</span>} />,
+              cells: d.weeks.map((w) => {
+                const c = r.weeks[String(w.week)];
+                const planned = d.starts[String(w.week)] === r.player_id;
+                return (
+                  <HeatCell key={w.week} tier={c.tier} lined={c.lined} highlight={planned}
+                    title={c.bye ? "Bye" : `vs ${c.opp}${c.opp_implied !== null ? ` · opponent implied ${c.opp_implied.toFixed(1)} pts` : ""}${c.final ? " · game final" : ""}`}>
+                    <span className={cn(planned && "font-bold")}>{c.bye ? "BYE" : c.final && !r.mine ? "final" : pts(c.proj)}</span>
+                    {!c.bye && <span className="text-[10px] text-muted">{c.opp}</span>}
+                  </HeatCell>
+                );
+              }),
+            }))}
+          />
+        ) : (
+        <Card padded={false} className="overflow-x-auto" tabIndex={0} role="region" aria-label="Week by week plan, scrolls sideways" data-matrix>
           <table className="w-full min-w-[520px] border-separate border-spacing-1 text-[13px]">
             <thead>
               <tr className="text-[11px] font-semibold uppercase tracking-wide text-muted">
@@ -99,6 +123,7 @@ function Plan({ d }: { d: StreamingResponse }) {
             </tbody>
           </table>
         </Card>
+        )}
         <p className="mt-2 flex items-start gap-1.5 text-[12px] text-muted">
           <CalendarClock className="mt-0.5 size-3.5 shrink-0" aria-hidden />
           {d.position === "DST" ? "D/ST weeks are best against turnover-prone offenses with low implied totals (hover a cell). " : ""}

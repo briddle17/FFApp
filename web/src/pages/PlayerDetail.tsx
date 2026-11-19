@@ -13,6 +13,8 @@ import { DataTable, type Column } from "@/components/ui/DataTable";
 import { ErrorState } from "@/components/ui/States";
 import { GameLogChart } from "@/components/charts";
 import { InjuryTag, PlayerAvatar, PositionChip, RangeBar } from "@/components/player";
+import { InjuryChip, InjuryPanel } from "@/components/injury";
+import { statusKey } from "@/lib/injury";
 import { StatTile } from "@/components/stats";
 
 interface Step {
@@ -279,7 +281,7 @@ function ProjectionHistory({ id }: { id: string }) {
       <SectionTitle
         title={<span className="inline-flex items-center gap-2"><History className="size-4 text-muted" aria-hidden />This week's projection</span>}
         hint="Each time it moved"
-        actions={<Link to={sportHref("changes", { lg: "all", since: "week" })} className="text-[13px] font-medium text-accent hover:underline">Why it moved</Link>}
+        actions={<Link to={sportHref("changes", { players: "all", since: "week" })} className="text-[13px] font-medium text-accent hover:underline">Why it moved</Link>}
       />
       <ol className="flex flex-wrap gap-2">
         {recent.map((x) => (
@@ -354,7 +356,7 @@ export default function PlayerDetail() {
                 <PositionChip position={p.position} />
                 {p.team && <Badge>{p.team}</Badge>}
                 {p.opp && <span className="inline-flex items-center gap-1"><Swords className="size-3.5" aria-hidden />{p.opp === "BYE" ? "Bye week" : `vs ${p.opp}`}</span>}
-                <InjuryTag status={p.injury} />
+                {!isNba && p.injury_info && statusKey(p.injury_info) ? <InjuryChip info={p.injury_info} /> : <InjuryTag status={p.injury} />}
                 {p.low_data && <Badge tone="warn" title="Limited history for this player">Low data</Badge>}
               </div>
               <div className="mt-2 text-[12px] text-subtle">{season} &middot; Week {week} &middot; {scoringLabel}</div>
@@ -383,6 +385,8 @@ export default function PlayerDetail() {
           </div>
         </div>
       </Card>
+
+      {!isNba && p.injury_info && <InjuryPanel info={p.injury_info} updatedAt={q.data.injury_updated_at} className="mb-4" />}
 
       <div className="mb-4 grid grid-cols-2 gap-3 md:grid-cols-4">
         <StatTile label={isNba ? "Bad game" : "Low end"} value={pts(p.p10)} sub={isNba ? "1 game in 10 is worse" : "1 game in 10 scores less"} />

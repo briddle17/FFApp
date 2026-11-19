@@ -14,7 +14,8 @@ import { CardSkeleton, EmptyState, ErrorState } from "@/components/ui/States";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { PlayerCell, PositionChip } from "@/components/player";
 import { StatTile } from "@/components/stats";
-import { HeatCell, HeatLegend } from "@/components/heat";
+import { HeatCards, HeatCell, HeatLegend } from "@/components/heat";
+import { useIsPhone } from "@/lib/useMedia";
 
 type Sort = "gain" | "value";
 
@@ -22,11 +23,11 @@ export default function Playoffs() {
   useTitle("Playoff Lens");
   const { leagues, season, week } = useApp();
   const [params, setParams] = useSearchParams();
-  const league = useLeagueChoice(params.get("lg"));
+  const league = useLeagueChoice();
   const q = usePlayoffs(league?.key, params.get("team"));
   const d = q.data;
   const set = (k: string, v: string | null) =>
-    setParams((p) => { const n = new URLSearchParams(p); if (v === null) n.delete(k); else n.set(k, v); if (k === "lg") n.delete("team"); return n; }, { replace: true });
+    setParams((p) => { const n = new URLSearchParams(p); if (v === null) n.delete(k); else n.set(k, v); return n; }, { replace: true });
 
   const header = (
     <PageHeader
@@ -51,9 +52,6 @@ export default function Playoffs() {
     <div className="fade-in">
       {header}
       <div className="mb-4 flex flex-wrap items-center gap-2">
-        <Select label="League" value={league?.key ?? ""} onChange={(e) => set("lg", e.target.value)} className="w-full sm:w-64">
-          {leagues.map((l) => <option key={l.key} value={l.key}>{l.name}</option>)}
-        </Select>
         <Select label="Team" value={d?.team_id ?? ""} disabled={!d} onChange={(e) => set("team", e.target.value)} className="w-full sm:w-64">
           {!d && <option value="">Loading teams...</option>}
           {d?.teams.map((t) => <option key={t.team_id} value={t.team_id}>{t.name}{t.team_id === d.my_team_id ? " (me)" : ""}</option>)}
@@ -78,6 +76,7 @@ function Lens({ d, leagueKey }: { d: PlayoffLensResponse; leagueKey: string }) {
   const sort: Sort = params.get("sort") === "value" ? "value" : "gain";
   const unlined = d.weeks.filter((w) => !w.lined).map((w) => w.week);
   const players = d.players.filter((p) => p.total > 0 || p.starts > 0);
+  const phone = useIsPhone();
   const targets = useMemo(() => [...d.targets].sort((a, b) =>
     sort === "gain" ? b.gain - a.gain : (b.per_1k ?? Infinity) - (a.per_1k ?? Infinity) || b.gain - a.gain), [d.targets, sort]);
   const mine = d.team_id === d.my_team_id;
@@ -117,7 +116,32 @@ function Lens({ d, leagueKey }: { d: PlayoffLensResponse; leagueKey: string }) {
 
       <section aria-labelledby="grid-h">
         <SectionTitle title={<span id="grid-h">Your roster, week by week</span>} hint="Bold: in your best lineup that week. Shading compares each week to that position's starter level." actions={<HeatLegend unlined={unlined.length > 0} />} />
-        <Card padded={false} className="overflow-x-auto" tabIndex={0} role="region" aria-label="Your roster week by week, scrolls sideways">
+        {phone ? (
+          <HeatCards
+            label="Your roster week by week" totalLabel="Total"
+            weeks={d.weeks.map((w) => ({ key: String(w.week), label: `W${w.week}`, sub: w.round }))}
+            rows={players.map((p) => ({
+              key: p.player_id, muted: p.starts === 0, total: pts(p.total),
+              title: (
+                <div className="flex items-center gap-2">
+                  <PositionChip position={p.position} />
+                  <span className="min-w-0 truncate font-semibold">{p.name}</span>
+                  {p.slot === "IR" && <Badge tone="bad">IR</Badge>}
+                </div>
+              ),
+              cells: d.weeks.map((w) => {
+                const c = p.weeks[String(w.week)];
+                return c ? (
+                  <HeatCell key={w.week} tier={c.tier} lined={c.lined} title={c.bye ? "Bye" : `vs ${c.opp}${c.injury ? ` · ${c.injury}` : ""}${c.start ? " · starts" : " · bench"}`}>
+                    <span className={cn(c.start ? "font-bold" : "font-normal")}>{c.bye ? "BYE" : pts(c.proj)}</span>
+                    {!c.bye && <span className="text-[10px]">{c.opp}</span>}
+                  </HeatCell>
+                ) : null;
+              }),
+            }))}
+          />
+        ) : (
+        <Card padded={false} className="overflow-x-auto" tabIndex={0} role="region" aria-label="Your roster week by week, scrolls sideways" data-matrix>
           <table className="w-full min-w-[560px] border-separate border-spacing-1 text-[13px]">
             <thead>
               <tr className="text-[11px] font-semibold uppercase tracking-wide text-muted">
@@ -155,6 +179,7 @@ function Lens({ d, leagueKey }: { d: PlayoffLensResponse; leagueKey: string }) {
             </tbody>
           </table>
         </Card>
+        )}
       </section>
 
       <section aria-labelledby="targets-h">
@@ -183,8 +208,8 @@ function TargetRow({ t, weeks, leagueKey, teamId, mine, sportHref }: {
   sportHref: (rel: string, extra?: Record<string, string | null | undefined>) => string;
 }) {
   const link = t.owner_id && t.platform_id
-    ? <Link to={sportHref("trade", { lg: leagueKey, team: teamId, partner: t.owner_id, get: t.platform_id, goal: "ros" })} className="inline-flex items-center gap-1.5 text-[13px] font-medium text-accent hover:underline"><ArrowLeftRight className="size-3.5" aria-hidden />Build a trade</Link>
-    : <Link to={sportHref("waivers", { lg: leagueKey })} className="inline-flex items-center gap-1.5 text-[13px] font-medium text-accent hover:underline"><UserPlus className="size-3.5" aria-hidden />On waivers</Link>;
+    ? <Link to={sportHref("trade", { league: leagueKey, team: teamId, partner: t.owner_id, get: t.platform_id, goal: "ros" })} className="inline-flex items-center gap-1.5 text-[13px] font-medium text-accent hover:underline"><ArrowLeftRight className="size-3.5" aria-hidden />Build a trade</Link>
+    : <Link to={sportHref("waivers", { league: leagueKey })} className="inline-flex items-center gap-1.5 text-[13px] font-medium text-accent hover:underline"><UserPlus className="size-3.5" aria-hidden />On waivers</Link>;
   return (
     <li className="p-3.5 sm:p-4">
       <div className="flex items-start gap-3">

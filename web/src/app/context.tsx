@@ -101,7 +101,8 @@ function Resolved({ sports, settings, children }: { sports: Sport[]; settings: S
   const week = clamp(Number(params.get("week")) || sport.week, 1, sport.max_week);
 
   const scoring = useMemo<ScoringSel>(() => {
-    const lp = params.get("league");
+    // `?league=` is the one league choice. `?lg=` was the name pages used before: still read, rewritten below.
+    const lp = params.get("league") ?? params.get("lg");
     const sp = params.get("scoring");
     if (lp && leagues.some((l) => l.key === lp)) return { kind: "league", value: lp };
     if (sp && sport.scoring_presets.includes(sp)) return { kind: "preset", value: sp };
@@ -113,6 +114,18 @@ function Resolved({ sports, settings, children }: { sports: Sport[]; settings: S
     if (defaultLeague) return { kind: "league", value: defaultLeague.key };
     return { kind: "preset", value: sport.scoring_presets[0] };
   }, [params, leagues, sport, defaultLeague]);
+
+  // Old links (?lg=KEY) become ?league=KEY once, so the address bar and the header agree.
+  const legacyLg = params.get("lg");
+  useEffect(() => {
+    if (!legacyLg) return;
+    setParams((prev) => {
+      const n = new URLSearchParams(prev);
+      n.delete("lg");
+      if (!n.get("league") && leagues.some((l) => l.key === legacyLg)) n.set("league", legacyLg);
+      return n;
+    }, { replace: true });
+  }, [legacyLg, leagues, setParams]);
 
   const patch = useCallback(
     (changes: Record<string, string | null>) => {
@@ -156,7 +169,10 @@ function Resolved({ sports, settings, children }: { sports: Sport[]; settings: S
       setWeek: (n) => patch({ week: String(clamp(n, 1, sport.max_week)) }),
       setScoring: (s) => {
         lsSet(LS_SCORING, JSON.stringify(s));
-        patch(s.kind === "league" ? { league: s.value, scoring: null } : { scoring: s.value, league: null });
+        // Team / owner / drop / trade picks belong to one league: another league's ids would be wrong.
+        const switched = s.kind === "league" && !(scoring.kind === "league" && scoring.value === s.value);
+        const reset: Record<string, string | null> = switched ? { team: null, drop: null, owner: null, partner: null, give: null, get: null, ids: null, slot: null } : {};
+        patch(s.kind === "league" ? { league: s.value, scoring: null, ...reset } : { scoring: s.value, league: null });
       },
       setSport: (id) => {
         lsSet(LS_SPORT, id);

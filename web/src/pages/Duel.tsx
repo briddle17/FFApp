@@ -31,7 +31,7 @@ export default function Duel() {
   useTitle("Start/Sit");
   const { leagues, season, week } = useApp();
   const [params, setParams] = useSearchParams();
-  const league = useLeagueChoice(params.get("lg"));
+  const league = useLeagueChoice();
   const lg = useLeague(league?.key);
   const teamParam = params.get("team");
   const teamId = teamParam && lg.data?.teams.some((t) => t.team_id === teamParam) ? teamParam : null;
@@ -81,9 +81,6 @@ export default function Duel() {
     <div className="fade-in">
       {header}
       <div className="mb-4 flex flex-wrap items-center gap-2">
-        <Select label="League" value={league?.key ?? ""} onChange={(e) => set({ lg: e.target.value, team: null, ids: null, slot: null })} className="w-full sm:w-64">
-          {leagues.map((l) => <option key={l.key} value={l.key}>{l.name}</option>)}
-        </Select>
         <Select
           label="Team" value={opt.data?.team_id ?? teamId ?? lg.data?.my_team_id ?? ""} disabled={!lg.data}
           onChange={(e) => set({ team: e.target.value, ids: null, slot: null })} className="w-full sm:w-64"

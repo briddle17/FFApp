@@ -78,7 +78,7 @@ function CorrelationGrid({ corr, kind, title }: { corr: ModelReport["correlation
   return (
     <div>
       <h3 className="mb-2 text-[13px] font-semibold">{title}</h3>
-      <div className="overflow-x-auto" tabIndex={0} role="region" aria-label={`${title}, scrolls sideways`}>
+      <div className="overflow-x-auto" tabIndex={0} role="region" aria-label={`${title}, scrolls sideways`} data-matrix>
         <table className="w-full border-separate border-spacing-1 text-center text-[12px]" style={{ minWidth: 340 }}>
           <thead>
             <tr><th />{POS_ORDER.map((p) => <th key={p} className="pb-1"><PositionChip position={p} /></th>)}</tr>
@@ -202,7 +202,7 @@ export default function Model() {
               <article className="prose-ff">
                 <ReactMarkdown
                   remarkPlugins={[remarkGfm]}
-                  components={{ table: ({ children }) => <div className="table-wrap" tabIndex={0} role="region" aria-label="Table, scrolls sideways"><table>{children}</table></div> }}
+                  components={{ table: ({ children }) => <div className="table-wrap" tabIndex={0} role="region" aria-label="Table, scrolls sideways" data-matrix><table>{children}</table></div> }}
                 >
                   {r.methodology_md}
                 </ReactMarkdown>
