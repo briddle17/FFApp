@@ -136,3 +136,22 @@ export const INJURY_WORDS: Record<string, string> = {
   GTD: "Game-time decision", DTD: "Day-to-day", IR: "Out (injured reserve)", Sus: "Suspended", SUS: "Suspended",
   Q: "Questionable", D: "Doubtful", O: "Out", NA: "Not active", PUP: "Out (injury list)",
 };
+
+/**
+ * The rule line of a Lock-In call. `v_next` is the points-only threshold; the call itself comes from the win-chance
+ * rollout. When they agree the rule is "Lock only at X or more". When they disagree (WAIT although the banked score
+ * clears the bar, or LOCK although it does not) the threshold is NOT shown as the rule: the line says the points-only
+ * answer and why the win chance says otherwise, so the headline never contradicts the call.
+ */
+export function lockRule(r: { action: "LOCK" | "WAIT"; score: number; v_next: number; p_win_lock: number; p_win_wait: number }) {
+  const clears = r.score >= r.v_next;
+  if (r.action === "WAIT" && clears) {
+    return { kind: "points-lock" as const, head: "Points alone say lock; waiting gives a better chance to win",
+      sub: r.p_win_wait > 0.5 ? "You are in a good spot, but waiting for a bigger score is what wins more weeks." : "You are behind, so you need a bigger score than this one." };
+  }
+  if (r.action === "LOCK" && !clears) {
+    return { kind: "points-wait" as const, head: r.p_win_lock >= 0.5 ? "Lock to protect your lead" : "Points alone say wait; locking still gives the better chance to win",
+      sub: "Waiting could score more on average, but taking this score is the safer way to win the week." };
+  }
+  return { kind: "agree" as const, head: `Lock only at ${r.v_next.toFixed(1)} or more`, sub: "" };
+}

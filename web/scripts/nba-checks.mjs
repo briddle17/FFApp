@@ -311,10 +311,34 @@ if (!filter || "lockin".includes(filter) || "matchup".includes(filter) || "waive
       }
       add("lockin", "11 decide-now strip", "390", "light", pass, detail);
       // headline rule on every visible card, the win-chance change said once per card
-      const cards = await page.evaluate(() => [...document.querySelectorAll("[id^=decision-]")].filter((c) => c.offsetParent).map((c) => ({ rule: /Lock only at [\d.]+ or more/.test(c.innerText), chance: (c.innerText.match(/points of win chance|about the same/g) ?? []).length })));
+      const cards = await page.evaluate(() => [...document.querySelectorAll("[id^=decision-]")].filter((c) => c.offsetParent).map((c) => ({ rule: /Lock only at [\d.]+ or more|Points alone say|protect your lead/.test(c.innerText), chance: (c.innerText.match(/points of win chance|about the same/g) ?? []).length })));
       add("lockin", "11 rule headline + one chance line", "390", "light", cards.length > 0 && cards.every((c) => c.rule && c.chance === 1), `${cards.length} cards, ${cards.filter((c) => !c.rule).length} without the rule, ${cards.filter((c) => c.chance !== 1).length} without exactly one chance line`);
+      // the rule line never contradicts the call: "Lock only at X" appears only when (call is LOCK) == (banked >= X)
+      const contra = await page.evaluate(() => [...document.querySelectorAll("[id^=decision-]")].filter((c) => c.offsetParent).map((c) => {
+        const head = c.querySelector("[data-testid=lock-rule]")?.innerText ?? "";
+        const call = c.querySelector("[data-testid=lock-rule]")?.getAttribute("data-call");
+        const m = head.match(/Lock only at ([\d.]+) or more/);
+        const banked = parseFloat((c.innerText.match(/You have\s+([\d.]+)\s+banked/) ?? [])[1]);
+        return m ? ((call === "LOCK") !== (banked >= parseFloat(m[1])) ? `${head} vs ${call}, banked ${banked}` : null) : (/Points alone say|protect your lead/.test(head) ? null : `no rule: ${head}`);
+      }).filter(Boolean));
+      add("lockin", "11 rule never contradicts the call", "390", "light", contra.length === 0, contra.join("; "));
       const words = await page.evaluate(() => document.querySelector("[data-testid=win-words]")?.innerText ?? "");
       add("lockin", "11 headline in words", "390", "light", /\d+% chance to win: you would win (about \d+ weeks? in 10|almost|fewer|nearly)/.test(words), words);
+      await ctx.close();
+    }
+
+    // 11a2 forced disagreements: WAIT with banked above the bar, LOCK with banked below it
+    {
+      const { ctx, page } = await newPage();
+      await page.route(lockRe, mutateLockin((j) => {
+        const [a, b2] = j.recommendations;
+        if (a) { a.action = "WAIT"; a.score = a.v_next + 1; a.p_win_wait = 0.4; a.p_win_lock = 0.3; }
+        if (b2) { b2.action = "LOCK"; b2.score = b2.v_next - 1; b2.p_win_lock = 0.6; b2.p_win_wait = 0.5; }
+      }));
+      await load(page, LOCKIN);
+      const heads = await page.evaluate(() => [...document.querySelectorAll("[data-testid=lock-rule]")].slice(0, 2).map((e) => e.innerText));
+      const strip = await page.evaluate(() => document.querySelector("[data-testid=decide-now]")?.innerText ?? "");
+      add("lockin", "11 disagreement explained", "390", "light", /Points alone say lock; waiting gives a better chance/.test(heads[0] ?? "") && /protect your lead/.test(heads[1] ?? "") && /points say lock, win chance says wait/.test(strip), heads.join(" | "));
       await ctx.close();
     }
 

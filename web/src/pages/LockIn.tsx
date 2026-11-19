@@ -7,7 +7,7 @@ import { useApp } from "@/app/context";
 import type {
   NbaBenchPlayer, NbaGame, NbaLockinResponse, NbaPlayerRef, NbaRecommendation, NbaSlot,
 } from "@/lib/types";
-import { EM as DASH, fmtDay, fmtTip, countdown, parseTs as parse, p1 as pts, pointsOfChance, rangeTxt, slug, tidy, weeksInTen, winPct, useNbaLeague, useServerNow } from "@/lib/nba";
+import { EM as DASH, fmtDay, fmtTip, countdown, parseTs as parse, p1 as pts, lockRule, pointsOfChance, rangeTxt, slug, tidy, weeksInTen, winPct, useNbaLeague, useServerNow } from "@/lib/nba";
 import { cn } from "@/lib/cn";
 import { useTitle } from "@/lib/useTitle";
 import { Badge, Card, SectionTitle } from "@/components/ui/Card";
@@ -123,7 +123,7 @@ function DecisionCard({ r, slot, now, onLock, locking, error }: {
   const evDiffers = r.ev_action !== r.action;
   const chance = chanceLine(r);
   const info = injuryInfoOf(slot?.player);
-  const clears = r.score >= r.v_next;
+  const rule = lockRule(r);
 
   return (
     <Card id={cardId(r)} tabIndex={-1} className="scroll-mt-24 outline-none focus-visible:ring-2 focus-visible:ring-accent">
@@ -141,12 +141,12 @@ function DecisionCard({ r, slot, now, onLock, locking, error }: {
         </Badge>
       </div>
 
-      <p className="num mt-3 text-xl font-bold leading-tight" data-testid="lock-rule">Lock only at {pts(r.v_next)} or more</p>
+      <p className="num mt-3 text-xl font-bold leading-tight" data-testid="lock-rule" data-rule={rule.kind} data-call={r.action}>{rule.head}</p>
       <p className="mt-0.5 text-[13px] text-muted">
         You have <span className="num font-semibold text-fg">{pts(r.score)}</span> banked from his {fmtDay(r.game.date)} game vs {r.game.opp}
-        {clears ? ", which clears that bar." : ", which is below that bar."}
+        {rule.kind === "agree" ? (r.score >= r.v_next ? ", which clears that bar." : ", which is below that bar.") : `. Playing on is worth about ${pts(r.v_next)} on average. ${rule.sub}`}
       </p>
-      {evDiffers && (
+      {evDiffers && rule.kind === "agree" && (
         <p className="mt-1 text-[12px] text-subtle">
           On points alone this would be a {r.ev_action}. The call above also weighs who is ahead this week.
         </p>
@@ -203,7 +203,9 @@ function DecideRow({ r, now, onJump }: { r: NbaRecommendation; now: number | nul
         </Badge>
         <span className="min-w-0">
           <span className="block truncate text-[14px] font-semibold">{r.name}</span>
-          <span className="num block text-[12px] text-muted">banked {pts(r.score)} &middot; lock at {pts(r.v_next)}+</span>
+          <span className="num block text-[12px] text-muted">
+            banked {pts(r.score)} &middot; {lockRule(r).kind === "agree" ? `lock at ${pts(r.v_next)}+` : lockRule(r).kind === "points-lock" ? "points say lock, win chance says wait" : "points say wait, win chance says lock"}
+          </span>
         </span>
         <span className={cn("num text-right text-[13px] font-semibold", left !== null && left < 3_600_000 ? "text-bad" : "text-fg")}>
           {left === null ? (r.deadline ? fmtTip(r.deadline) : "no game") : countdown(left)}
