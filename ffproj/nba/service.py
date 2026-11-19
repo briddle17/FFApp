@@ -100,7 +100,8 @@ def injury_overrides(meta: dict, mapping: dict) -> tuple[dict, dict]:
         aid = mapping.get(pid)
         if not aid:
             continue
-        p, all_games = D.injury_p_play(info.get("injury_status"))
+        p, all_games = D.injury_p_play(info.get("injury_status"), info.get("injury_start_date"),
+                                       info.get("injury_body_part"), info.get("injury_notes"))
         if p is not None:
             (everything if all_games else first)[aid] = p
     return everything, first

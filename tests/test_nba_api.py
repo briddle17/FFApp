@@ -77,8 +77,8 @@ def test_lockin_endpoint_default_roster_from_saved_username(client):
     assert r.status_code == 200
     d = r.json()
     assert d["me"]["roster_id"] == "1" and d["opponent"]["roster_id"] == "2" and d["week"] == 5
-    assert 0 <= d["p_win"] <= 1 and d["slots"][0]["state"] == "locked"
-    assert d["recommendations"][0]["player_id"] == "p2"
+    assert 0 <= d["p_win"] <= 1 and d["slots"][0]["state"] == "pending"
+    assert d["slots"][0]["lock_question"] and "p2" in {r["player_id"] for r in d["recommendations"]}
     assert not any(isinstance(v, float) and np.isnan(v) for v in d["total"].values())
     json.dumps(d, allow_nan=False)                                         # JSON-safe
     # the other roster's view: p3/p4 vs p1/p2
@@ -94,7 +94,7 @@ def test_record_manual_lock_changes_the_report(client):
     assert r.status_code == 200 and r.json()["lock"]["points"] == 24.0 and r.json()["lock"]["slot"] == "SG:1"
     after = client.get("/api/nba/lockin", params={"league": KEY, "sims": 200}).json()
     assert after["slots"][1]["state"] == "locked" and after["slots"][1]["locked_game"]["source"] == "manual"
-    assert [x["player_id"] for x in after["recommendations"]] == []
+    assert "p2" not in [x["player_id"] for x in after["recommendations"]]
     # a second, different lock on the same slot conflicts; a non-starter is refused; the list endpoint shows it
     again = client.post("/api/nba/lockin/lock", json={"league": KEY, "player_id": "p2", "game_date": "2026-11-17",
                                                       "points": 5.0})

@@ -8,6 +8,7 @@ import requests
 
 import nba_fixtures as F
 from ffproj.nba import data as D
+from ffproj.nba import service as S
 from ffproj.nba import model as M
 from ffproj.nba import week as W
 from ffproj.nba.week import GameRec
@@ -23,7 +24,7 @@ def rec(day, points, status="final", partial=None):
 
 def test_infer_lock_cases():
     # locked on the earlier game: credited equals it and not the latest
-    r = W.infer_lock(28.0, [rec(16, 28.0), rec(17, 25.0)])
+    r = W.infer_lock(28.0, [rec(16, 28.0), rec(17, 25.0)])         # `now` omitted = a finished week
     assert r["state"] == "locked" and r["rec"].game_id == "g16" and r["confidence"] == "exact"
     # credited equals the latest: just pending
     assert W.infer_lock(25.0, [rec(16, 28.0), rec(17, 25.0)])["state"] == "unlocked"
@@ -41,13 +42,50 @@ def test_infer_lock_cases():
 
 
 def test_infer_lock_with_open_game():
-    # credited is an earlier game's score while a later game is live and its running total differs: locked
+    # Coward-like: credited equals an earlier game while a later game is live. Sleeper shows exactly that for an
+    # UNLOCKED player too, so it is never evidence of a lock, whatever the live total
     live = rec(18, None, "live", partial=3.5)
-    assert W.infer_lock(26.0, [rec(16, 26.0), live])["state"] == "locked"
+    r = W.infer_lock(26.0, [rec(16, 26.0), live])
+    assert r["state"] == "unknown" and r["confidence"] == "unsettled"
+    assert W.infer_lock(26.0, [rec(16, 26.0), rec(18, None, "live")])["state"] == "unknown"
     # credited tracks the live total: not locked
     assert W.infer_lock(3.5, [rec(16, 26.0), live])["state"] == "unlocked"
     # live total unknown and credited matches nothing: the open game's running total
     assert W.infer_lock(0.0, [rec(16, 26.0), rec(18, None, "live")])["state"] == "unlocked"
+
+
+def test_infer_lock_waits_for_sleeper_to_catch_up():
+    # Clingan-like: Monday 28.0 stays credited after the Tuesday game is final. Inside the 24 hour window after
+    # that game ended (tip 19:00 + 3.5 h + 24 h) it is unknown; afterwards it is a lock.
+    games = [rec(16, 28.0), rec(17, 25.0)]
+    tue_end = dt.datetime(2026, 11, 17, 19) + W.OVER_AFTER
+    early = W.infer_lock(28.0, games, tue_end + dt.timedelta(hours=10))
+    assert early["state"] == "unknown" and early["confidence"] == "unsettled" and early["rec"].game_id == "g16"
+    late = W.infer_lock(28.0, games, tue_end + dt.timedelta(hours=25))
+    assert late["state"] == "locked" and late["confidence"] == "exact"
+    # once Sleeper has moved on (credited = latest) it is simply pending at any time
+    assert W.infer_lock(25.0, games, tue_end + dt.timedelta(hours=1))["state"] == "unlocked"
+
+
+def finished_week(side="1", credited=None, subs=None):
+    """The same week seen on Wed Nov 25: every game is over, hoopR has them all (a missing line = did not play)."""
+    lg, hints = F.league(credited, subs)
+    inp = F.inputs()
+    now = F.utc(25, 12)
+    res = W.load_results(inp.box, inp.calendar.week_games(5), now, lg.scoring, fetch=down)
+    res.have |= {g.game_id for g in F.GAMES}
+    res.missing.clear()
+    smp = W.Samples(F.projection(), lg.scoring)
+    m = next(x for x in lg.matchups if x.team_id == side)
+    return W.build_team_week(lg.teams[side], m, lg, 5, now, inp.calendar, res, smp, F.AID, hints["substituted"],
+                             None, smp.n)
+
+
+def test_finished_week_earlier_game_match_is_a_lock():
+    tw = finished_week("1")
+    p1 = tw.players["p1"]
+    assert p1.lock and p1.lock["source"] == "inferred" and p1.lock["game"] is p1.games[0]
+    assert p1.lock["confidence"] == "exact" and tw.state.locks == {0: ("p1", 0)}
 
 
 def build(side="1", credited=None, subs=None, results=None, manual=None, now=F.NOW):
@@ -67,12 +105,12 @@ def test_week_state_basics():
     assert [g.points for g in p1.games[:2]] == [15.0, 10.0]
     assert p1.slot == "PG" and p2.slot == "SG" and p5.slot_idx is None
     assert [g.started for g in p5.games] == [False, False, False]          # bench: never started
-    # p1: credited 15.0 = Monday's score, not Tuesday's -> locked on Monday, inferred
-    assert p1.lock and p1.lock["source"] == "inferred" and p1.lock["game"] is p1.games[0]
-    assert tw.state.locks == {0: ("p1", 0)}
+    # p1: credited 15.0 = Monday's score, not Tuesday's, but Tuesday's game ended 3 hours ago: Sleeper may just be
+    # lagging, so NOT a lock; the slot asks the user instead
+    assert p1.lock is None and tw.state.locks == {} and "tell us if you locked it" in p1.question
     # p2: Monday only, credited equals it -> pending (no lock)
     assert p2.lock is None
-    assert any("lock inferred for Pat One" in w for w in tw.warnings)
+    assert not any("lock inferred" in w for w in tw.warnings)
     # engine inputs: bench player with a future game is included
     assert {p.pid for p in tw.state.players} == {"p1", "p2", "p5"}
 
@@ -156,14 +194,17 @@ def test_report_shape_and_recommendation():
     res = W.load_results(inp.box, inp.calendar.week_games(5), F.NOW, lg.scoring, fetch=down)
     rep = W.lockin_report(lg, tw, opp, 5, F.NOW, res, {"x": 1})
     assert 0 <= rep["p_win"] <= 1 and rep["me"]["roster_id"] == "1" and rep["opponent"]["roster_id"] == "2"
-    assert [s["state"] for s in rep["slots"]] == ["locked", "pending"]
-    assert rep["slots"][0]["locked_game"]["inferred"] and rep["slots"][0]["locked_game"]["points"] == 15.0
-    rec = rep["recommendations"]
-    assert [r["player_id"] for r in rec] == ["p2"] and rec[0]["action"] in ("LOCK", "WAIT")
+    assert [s["state"] for s in rep["slots"]] == ["pending", "pending"]
+    assert rep["slots"][0]["locked_game"] is None and "tell us if you locked it" in rep["slots"][0]["lock_question"]
+    assert rep["slots"][1]["lock_question"] is None
+    recs = {r["player_id"]: r for r in rep["recommendations"]}
+    assert set(recs) == {"p1", "p2"}
+    rec = [recs["p2"]]
+    assert rec[0]["action"] in ("LOCK", "WAIT") and recs["p1"]["game"]["points"] == 10.0   # his latest game
     assert rec[0]["deadline"] == "2026-11-18T19:00" and rec[0]["game"]["points"] == 24.0
     assert {"p_win_lock", "p_win_wait", "ev_lock", "ev_wait", "v_next", "reason"} <= set(rec[0])
     assert rep["slots"][1]["games"][1]["proj"]["mean"] == pytest.approx(12.0)
-    assert rep["lineup"]["day"] == "2026-11-18" and any("lock inferred" in w for w in rep["warnings"])
+    assert rep["lineup"]["day"] == "2026-11-18" and not any("lock inferred" in w for w in rep["warnings"])
     assert rep["bench"][0]["player"]["id"] == "p5"
 
 
@@ -179,7 +220,7 @@ def test_data_matching_and_injury_map():
                "s5": {"full_name": "Jaylin Williams", "team": None}}
     m = D.match_sleeper_to_espn(box, sleeper, manual={"s4": "99"})
     assert m == {"s1": "1", "s2": "2", "s3": "3", "s4": "99"}      # namesake with no team left unmatched; manual wins
-    assert D.injury_p_play("Out") == (0.0, True)
+    assert D.injury_p_play("Out") == (0.0, False)                 # next game only
     assert D.injury_p_play("Questionable") == (0.55, False)
     assert D.injury_p_play("Doubtful")[0] == 0.10
     assert D.injury_p_play(None) == (None, False) and D.injury_p_play("Healthy") == (None, False)
@@ -202,4 +243,25 @@ def test_credited_game_he_supposedly_sat_out_is_trusted():
     tw, _ = build("2", credited={"p4": 8.0})
     p4 = tw.players["p4"]
     assert [g.started for g in p4.games] == [True, True, False]
-    assert p4.lock and p4.lock["game"] is p4.games[0] and any("treated as started" in n for n in p4.notes)
+    assert any("treated as started" in n for n in p4.notes)
+    assert p4.lock is None and "tell us if you locked it" in p4.question      # Tuesday ended hours ago: unsettled
+
+
+def test_injury_out_is_next_game_only_unless_major():
+    today = dt.date(2026, 11, 18)
+    assert D.injury_p_play("Out", None, "Knee", "soreness", today) == (0.0, False)
+    assert D.injury_p_play("Out", "2026-11-10", "Knee", None, today) == (0.0, False)      # 8 days: still short-term
+    assert D.injury_p_play("Out", "2026-11-04", "Knee", None, today) == (0.0, True)       # 14 days: whole week
+    assert D.injury_p_play("Out", None, "Foot", "Fracture", today) == (0.0, True)
+    assert D.injury_p_play("Out", None, "Achilles Surgery", None, today) == (0.0, True)
+    for st in ("IR", "Sus", "NA", "PUP", "DNR"):
+        assert D.injury_p_play(st) == (0.0, True)
+    assert D.injury_p_play("GTD")[1] is False and D.injury_p_play("DTD")[0] == 0.60
+
+
+def test_overrides_split_next_game_and_whole_week():
+    meta = {"s1": {"injury_status": "Out", "injury_body_part": "Ankle"},
+            "s2": {"injury_status": "Out", "injury_body_part": "Knee Surgery"},
+            "s3": {"injury_status": "Questionable"}}
+    allg, first = S.injury_overrides(meta, {"s1": "A1", "s2": "A2", "s3": "A3"})
+    assert allg == {"A2": 0.0} and first == {"A1": 0.0, "A3": 0.55}

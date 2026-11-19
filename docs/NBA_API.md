@@ -27,7 +27,7 @@ Advice for `roster` (default: the saved username's roster) against its opponent 
 `fresh=true` bypasses the 2-minute cache. Errors: 404 unknown / non-basketball league, 400 no roster / no opponent, 502 data
 unavailable. Typical latency: 4 s uncached once the inputs are warm, 14 s on a cold start, a few ms cached.
 
-### Example (synthetic two-slot league, Tuesday night)
+### Example (synthetic two-slot league, Tuesday night: the first slot shows `lock_question` because Tuesday's game ended only hours ago)
 
 ```json
 {
@@ -47,13 +47,13 @@ unavailable. Typical latency: 4 s uncached once the inputs are warm, 14 s on a c
  },
  "p_win": 1.0,
  "total": {
-  "mean": 39.0,
+  "mean": 36.0,
   "sd": 0.0,
-  "q05": 39.0,
-  "q25": 39.0,
-  "q50": 39.0,
-  "q75": 39.0,
-  "q95": 39.0
+  "q05": 36.0,
+  "q25": 36.0,
+  "q50": 36.0,
+  "q75": 36.0,
+  "q95": 36.0
  },
  "opp_total": {
   "mean": 30.0,
@@ -77,25 +77,9 @@ unavailable. Typical latency: 4 s uncached once the inputs are warm, 14 s on a c
     ],
     "injury": null
    },
-   "state": "locked",
+   "state": "pending",
    "credited": 15.0,
-   "locked_game": {
-    "game_id": "g_lal_mon",
-    "date": "2026-11-16",
-    "tip": "2026-11-16T19:00",
-    "opp": "BOS",
-    "home": true,
-    "status": "final",
-    "points": 15.0,
-    "started": true,
-    "partial": null,
-    "p_play": null,
-    "proj": null,
-    "source": "inferred",
-    "confidence": "exact",
-    "inferred": true,
-    "note": "credited 15 equals his Mon game, not his latest (exact match)"
-   },
+   "locked_game": null,
    "games": [
     {
      "game_id": "g_lal_mon",
@@ -124,6 +108,7 @@ unavailable. Typical latency: 4 s uncached once the inputs are warm, 14 s on a c
      "proj": null
     }
    ],
+   "lock_question": "Sleeper still shows an earlier score (15 from Mon); tell us if you locked it",
    "notes": []
   },
   {
@@ -173,6 +158,7 @@ unavailable. Typical latency: 4 s uncached once the inputs are warm, 14 s on a c
      }
     }
    ],
+   "lock_question": null,
    "notes": []
   }
  ],
@@ -224,6 +210,7 @@ unavailable. Typical latency: 4 s uncached once the inputs are warm, 14 s on a c
      }
     }
    ],
+   "lock_question": null,
    "notes": []
   }
  ],
@@ -252,11 +239,41 @@ unavailable. Typical latency: 4 s uncached once the inputs are warm, 14 s on a c
    "p_win_lock": 1.0,
    "p_win_wait": 0.0,
    "p_win_defer": 1.0,
-   "ev_lock": 39.0,
-   "ev_wait": 27.0,
+   "ev_lock": 36.0,
+   "ev_wait": 24.0,
    "v_next": 12.0,
    "deadline": "2026-11-18T19:00",
-   "reason": "Banked 24.0 vs value of playing on 12.0 (EV threshold -> LOCK). P(win) lock 100.0% vs wait 0.0%; expected week points 39.0 vs 27.0. Deadline Wed 19:00; deciding later (defer) gives 100.0%."
+   "reason": "Banked 24.0 vs value of playing on 12.0 (EV threshold -> LOCK). P(win) lock 100.0% vs wait 0.0%; expected week points 36.0 vs 24.0. Deadline Wed 19:00; deciding later (defer) gives 100.0%."
+  },
+  {
+   "slot_index": 0,
+   "slot": "PG",
+   "player_id": "p1",
+   "name": "Pat One",
+   "game": {
+    "game_id": "g_lal_tue",
+    "date": "2026-11-17",
+    "tip": "2026-11-17T19:00",
+    "opp": "BKN",
+    "home": true,
+    "status": "final",
+    "points": 10.0,
+    "started": true,
+    "partial": null,
+    "p_play": null,
+    "proj": null
+   },
+   "score": 10.0,
+   "action": "WAIT",
+   "ev_action": "WAIT",
+   "p_win_lock": 1.0,
+   "p_win_wait": 1.0,
+   "p_win_defer": 1.0,
+   "ev_lock": 34.0,
+   "ev_wait": 36.0,
+   "v_next": 12.0,
+   "deadline": "2026-11-19T19:00",
+   "reason": "Banked 10.0 vs value of playing on 12.0 (EV threshold -> WAIT). P(win) lock 100.0% vs wait 100.0%; expected week points 34.0 vs 36.0. Deadline Thu 19:00; deciding later (defer) gives 100.0%."
   }
  ],
  "lineup": {
@@ -296,14 +313,12 @@ unavailable. Typical latency: 4 s uncached once the inputs are warm, 14 s on a c
    ]
   }
  ],
- "warnings": [
-  "lock inferred for Pat One (exact): credited 15 equals his Mon game, not his latest (exact match)"
- ],
+ "warnings": [],
  "freshness": {
   "box_through": "2026-11-17",
   "model_fitted_on": "2026-11-17",
   "n_sim": 300,
-  "advise_seconds": 0.0,
+  "advise_seconds": 0.01,
   "box_sources": [
    "hoopR"
   ],
@@ -322,8 +337,14 @@ unavailable. Typical latency: 4 s uncached once the inputs are warm, 14 s on a c
     until his next tipoff), `live` (a started game is on or awaiting its box score), `open` (nothing scored yet),
     `empty`.
   * `credited`: what Sleeper currently credits the slot (`players_points`), the locked game else the latest started game.
-  * `locked_game`: the game banked, with `source` `inferred` | `manual`, `confidence` (`exact`, `approximate`, `likely`,
-    `recorded`) and a plain-language `note`. UI rule: always show inferred locks with an "inferred" marker.
+  * `locked_game`: the game banked, with `source` `inferred` | `manual`, `confidence` (`exact`, `approximate`,
+    `recorded`) and a plain-language `note`. An inferred lock appears only when Sleeper's credited number equals an
+    earlier game AND the player's latest game ended more than 24 hours ago (Sleeper lags after games and while the
+    next game is live, so a lock cannot be read from the credited number sooner). UI rule: show inferred locks with
+    an "inferred" marker.
+  * `lock_question`: non-null when Sleeper still shows an earlier game's score but a lock cannot be concluded yet (the
+    slot is simulated as unlocked): show "Sleeper still shows an earlier score (26 from Mon); tell us if you locked
+    it" with a button that calls `POST /lockin/lock`.
   * `games[]`: every game this week in tipoff order: `status` `final` (points = box score, or Sleeper's number when that was
     available), `live` (tipped off, running total in `partial` when known), `no_box` (finished but no box score yet), `future`
     (`proj` = mean/p10/p90 of that game's fantasy points, `p_play`). `started`: he was in a starting slot during that game

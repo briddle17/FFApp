@@ -10,6 +10,8 @@ Two things worth knowing about this source:
   * It is refreshed about once a day, so games from "today" are often missing: `box_game_ids` / `box_lag` tell
     the lock-in builder which finished games have no box score yet (see ffproj.nba.week).
 No technicals / flagrants in this data (league tf / ff weights are ignored by the projections).
+Injury news: Sleeper `injury_status` becomes a P(play) override (`injury_p_play`): "Out" covers only the next game
+unless the injury is major (long-term status, old start date, or surgery / fracture / torn... in the notes).
 """
 from __future__ import annotations
 
@@ -161,21 +163,38 @@ def match_sleeper_to_espn(box: pd.DataFrame, sleeper: dict, manual: dict[str, st
 
 # ---------------------------------------------------------------------------------------- Sleeper injury news
 
-# Sleeper injury_status -> P(plays in the player's next game). These are judgment calls, not fitted: NBA
-# "Questionable" players play roughly 55-65% of the time, "Doubtful" ~10-15%, "Probable" ~90%. Anything that
-# means "not available" is 0. Out-like statuses apply to every game of the week (we do not know the return
-# date); Questionable / Doubtful / Probable apply to the NEXT game only (the model's own P(play) takes over after).
-OUT_STATUSES = {"Out", "IR", "Sus", "DNR", "PUP", "NA", "COV"}
-P_PLAY_BY_STATUS = {"Doubtful": 0.10, "Questionable": 0.55, "Probable": 0.90}
+# Sleeper injury_status -> P(plays in the player's NEXT game). Judgment calls, not fitted: NBA "Questionable" /
+# game-time decisions play roughly 50-65% of the time, "Doubtful" ~10-15%, "Probable" ~90%.
+#   * "Out" applies to the next game only, unless the injury is MAJOR (then every game this week is 0). Later games
+#     use the model's own P(play), whose absence-streak features already learn that a player who keeps missing games
+#     keeps missing them.
+#   * MAJOR = a long-term status (IR, Sus, NA, PUP, DNR), or "Out" with `injury_start_date` at least 14 days before
+#     today, or an injury note / body part that names a multi-week problem (surgery, fracture, torn, rupture, ACL,
+#     Achilles, season-ending...). Sleeper's NBA feed currently carries no injury_start_date (0 of 92 "Out"), so in
+#     practice the keyword rule and the status do the work.
+#   * Questionable / Doubtful / Probable / DTD / GTD are next-game-only values.
+MAJOR_STATUSES = {"IR", "Sus", "DNR", "PUP", "NA", "COV"}
+MAJOR_DAYS = 14
+MAJOR_WORDS = ("surgery", "fracture", "torn", "tear", "rupture", "acl", "achilles", "season", "indefinite", "broken")
+P_PLAY_BY_STATUS = {"Doubtful": 0.10, "Questionable": 0.55, "Probable": 0.90, "DTD": 0.60, "GTD": 0.50}
 
 
-def injury_p_play(status: str | None) -> tuple[float | None, bool]:
-    """(p_play override or None, applies_to_all_games)."""
+def injury_p_play(status: str | None, start_date: str | None = None, body_part: str | None = None,
+                  notes: str | None = None, today: dt.date | None = None) -> tuple[float | None, bool]:
+    """(p_play override or None, applies_to_all_games). See the comment above for what "major" means."""
     if not status:
         return None, False
-    if status in OUT_STATUSES:
+    if status in MAJOR_STATUSES:
         return 0.0, True
+    if status == "Out":
+        today = today or dt.date.today()
+        major = False
+        try:
+            major = (today - dt.date.fromisoformat(str(start_date)[:10])).days >= MAJOR_DAYS if start_date else False
+        except ValueError:
+            pass
+        text = f"{body_part or ''} {notes or ''}".lower()
+        return 0.0, major or any(w in text for w in MAJOR_WORDS)
     if status in P_PLAY_BY_STATUS:
         return P_PLAY_BY_STATUS[status], False
     return None, False
-

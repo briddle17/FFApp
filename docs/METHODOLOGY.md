@@ -514,9 +514,14 @@ distribution for every player, and a lock-in decision engine on top of it.
   including inactive / DNP rows, and the schedule. Refreshed about daily, so tonight's games are missing until
   tomorrow (the lock-in builder falls back to ESPN's box score endpoint, section 14.3).
 - **P(play):** logistic on availability averages (half-lives 6 and 20 games), recent minutes, starter share,
-  back-to-back, rest, current absence streak. Sleeper `injury_status` overrides it (`data.injury_p_play`: Out-like
-  statuses 0 for every game of the week; Doubtful 0.10, Questionable 0.55, Probable 0.90 for the next game only;
-  judgment calls, not fitted). Players missing from the latest box score (the mirror lists only part of the
+  back-to-back, rest, current absence streak. Sleeper `injury_status` overrides it (`data.injury_p_play`; judgment
+  calls, not fitted). "Out" is 0 for the player's NEXT game only, unless the injury is major: a long-term status
+  (IR, Sus, NA, PUP, DNR), or Out with `injury_start_date` at least 14 days old, or a body part / note naming surgery,
+  a fracture, a tear or rupture, ACL, Achilles, a season-ending injury (Sleeper's NBA feed carries no
+  `injury_start_date` today, 0 of 92 Out, so the status and the keywords do the work). Major injuries are 0 for every
+  game of the week. For a short-term Out player's later games the model's own P(play) is used (its absence-streak
+  features already know that a player who keeps missing games keeps missing them). Doubtful 0.10, Questionable /
+  DTD 0.55-0.60, GTD 0.50, Probable 0.90, all next game only. Players missing from the latest box score (the mirror lists only part of the
   inactive list) keep their own last state plus the team games they missed (`apply_absence`).
 - **Minutes | play:** ridge on exponentially weighted minutes (half-lives 4 / 12 / 40) plus role / rest / return
   flags; the noise is resampled from empirical residual pools by predicted-minutes bucket.
@@ -588,7 +593,9 @@ failure mode, and the API reports each one in `warnings`.
    Sleeper's credited number. Failure: technicals / flagrants are not in box scores, so a box can be 2-4 points above
    Sleeper's number (matches use a tolerance, and where Sleeper's credited number is known it replaces the box number).
 2. **Started in a slot?** Sleeper's `players_points` for a starter is ONE game (the locked one, else the latest played
-   while starting; a live game counts with its running total). Which games were played from a starting slot comes
+   while starting). It keeps showing the last FINAL started game while the next one is live, and for a while after
+   it ends (a Monday 28.0 stayed credited after the Tuesday game was final), so the credited number is NOT the live
+   running total. Which games were played from a starting slot comes
    from the undocumented GraphQL setting `last_substituted_as_starter:regular:<season>:<week>` (epoch ms of the last
    move into a starting slot): current starters with no timestamp are assumed to have started all week, a timestamp
    after a game's tipoff means that game was played from the bench, and a player on the bench now never started
@@ -597,12 +604,22 @@ failure mode, and the API reports each one in `warnings`.
    within the week looks like "started late"; slot history is not available, so a player is assumed to have been in
    his current slot.
 3. **Locks.** A starter credited with the score of an earlier started game and not his latest one is locked on that
-   game; credited equal to his latest game is just pending; a tie between two games, or a number matching none, is
-   "unknown" and treated as unlocked with a warning. With a later game live, the live running total (ESPN) separates
-   "credited the live total" (not locked) from "credited an earlier game" (locked). Manual locks
-   (`POST /api/nba/lockin/lock`) override inference. Failure: a lock on the LATEST game cannot be told from "not
-   locked yet" (it is treated as pending and a LOCK / WAIT card is shown), and the equal-score coincidence.
+   game ONLY when his latest started game is final and ended at least 24 hours ago (3.5 h after tipoff + 24 h, a
+   heuristic: 6 of 6 two-game players checked had updated by 21 h, and the actual lag was not measured). Before that
+   (a later game live, or ended recently) the same picture is what an unlocked player shows, so the state is
+   "unknown": the slot is treated as unlocked (pending / open), simulated that way, and carries `lock_question`
+   ("Sleeper still shows an earlier score; tell us if you locked it"). The opponent gets the same rule. Credited equal
+   to his latest game is just pending; a tie between two games, or a number matching none, is "unknown" too. Manual
+   locks (`POST /api/nba/lockin/lock`) override inference. Failures: a real lock is not recognised until 24 hours
+   after the player's latest game (so mid-week locks on players who have played again are mostly unseen until you
+   record them), a lock on the LATEST game cannot be told from "not locked yet", and equal-score coincidences.
 4. **Future games** are sampled from section 14.1 (unconditional: a game in progress is not conditioned on its
    running total). The opponent gets exactly the same treatment from its roster in this week's matchup.
-5. **Live check** (week 5, 2026-11-18): a center credited 28.0 (his Monday game) while his Tuesday game scored 25.0
-   was inferred locked on Monday; other inferred locks (players credited with their Monday number while Wednesday's game was live and scoring differently) are consistent with ESPN's live running totals. There is no ground truth for locks, so these are checks of plausibility, not of accuracy.
+5. **Checks.** Ground truth from the user: Coward (credited 26.0 = his Monday game while Wednesday's game was live) was
+   NOT locked, which is what made the 24 hour rule necessary. On the finished weeks 1-4 (lag irrelevant) 172
+   starter-weeks have credited equal to an earlier started game: 172 inferred locks (167 exact, 5 within the technical-foul
+   tolerance), 135 equal to the latest game, 20 unknown. The locked score beats the player's latest game 83 percent
+   of the time (mean 30.3 vs 22.2 points), which is what deliberate locking looks like and what a coincidence or a
+   wrong "started" inference would not. Sleeper's `starters_games` hint cannot confirm it (Sleeper-internal game ids;
+   of 157 locked rows with a hint, 36 map to the player's latest game, 4 to the locked game, 117 are unmapped), so there is
+   still no true ground truth for past locks.

@@ -16,12 +16,14 @@ inferences (and how they fail) are listed in docs/METHODOLOGY.md "Basketball"; t
                   so if Sleeper credits a game the timestamp says he sat out, the credited number wins.
   slot            the slot a starter occupies now (Sleeper does not keep a history of slot moves).
   locks           inferred from `players_points` (what Sleeper credits a starter = his LOCKED game, else his latest
-                  game played while starting; a live game counts with its running total): credited equal to an
-                  earlier started game's score and not his latest one -> locked on that game. A tie between two
-                  games, or a number that matches none, is reported as unknown (treated as unlocked). Manual locks
-                  (ffproj.nba.locks) override inference. Failure: coincidences (two equal scores), a stat
-                  correction larger than the tolerance, and players locked on their *latest* game, which looks
-                  the same as "not locked yet": that case is treated as pending (a LOCK/WAIT card is shown).
+                  game played while starting). Sleeper keeps showing the last FINAL started game while the next one is
+                  live and for a while after it ends, so "credited equals an earlier started game" is read as a lock
+                  only when his latest started game is final AND ended 24 hours ago (a heuristic window, `SETTLE`).
+                  Before that it is "unknown": treated as unlocked, and the slot carries `lock_question` ("Sleeper
+                  still shows an earlier score; tell us if you locked it"). A tie between two games, or a number that
+                  matches none, is also unknown. Manual locks (ffproj.nba.locks) override inference. Failure: a
+                  lock made on his LATEST game looks the same as "not locked yet" (shown as pending), a real lock
+                  is not recognised until 24 hours after his latest game, and coincidental equal scores.
   finished games with no box yet   fetched from ESPN; if even that fails the game is treated as in progress
                   (sampled), Sleeper's credited number fills it in when it is the latest started game, and a
                   warning says so.
@@ -153,6 +155,7 @@ class PlayerWeek:
     games: list = field(default_factory=list)
     lock: dict | None = None        # {"game_idx", "source": "inferred"|"manual", "confidence", "note"}
     notes: list = field(default_factory=list)
+    question: str | None = None     # "Sleeper still shows an earlier score; tell us if you locked it"
 
 
 @dataclass
@@ -182,10 +185,19 @@ def _match(points: float | None, credited: float) -> int:
     return 1 if -TOL_DOWN <= d <= TOL_UP else 0
 
 
-def infer_lock(credited: float | None, started: list[GameRec]) -> dict:
+SETTLE = dt.timedelta(hours=24)    # how long after a game ends Sleeper may still show the PREVIOUS game's score
+
+
+def infer_lock(credited: float | None, started: list[GameRec], now: dt.datetime | None = None) -> dict:
     """Which started game (if any) is locked, from the credited number. `started` = the player's games played while
-    starting, in tipoff order. Returns {"state": "unlocked" | "locked" | "unknown", "rec": GameRec | None,
-    "confidence", "note"}. See the module docstring for the rules and their failure modes."""
+    starting, in tipoff order; `now` naive US Eastern (None = long after everything, i.e. a finished week).
+    Returns {"state": "unlocked" | "locked" | "unknown", "rec", "confidence", "note"}.
+
+    Sleeper keeps showing the last FINAL started game while the next one is live, and for a while after it ends (the
+    user saw a Monday 28.0 persist after the Tuesday game was final), so "credited equals an earlier game" is
+    evidence of a lock only once the latest started game is final AND ended at least SETTLE (24 h, a heuristic: 6 of 6
+    players checked had updated by 21 h) ago. Before that the answer is "unknown" (confidence "unsettled"), which
+    the builder treats as unlocked and the API flags so the user can say whether they locked it."""
     if credited is None or not started:
         return {"state": "unlocked", "rec": None, "confidence": "n/a", "note": ""}
     latest = started[-1]
@@ -194,32 +206,29 @@ def infer_lock(credited: float | None, started: list[GameRec]) -> dict:
     near = [r for r in finals if _match(r.points, credited) == 1]
     hit, conf = (exact, "exact") if exact else (near, "approximate")
     if latest.status != "final":                     # a later game is live / awaiting its box score
-        if latest.partial is not None and abs(credited - latest.partial) <= 1.0:
-            return {"state": "unlocked", "rec": None, "confidence": "n/a",
-                    "note": "credited number is the live game's running total"}
+        if hit and latest.partial is not None and abs(credited - latest.partial) <= 1.0:
+            hit = []                                 # credited tracks the live running total
         if not hit:
-            return {"state": "unlocked", "rec": None, "confidence": "n/a",
-                    "note": "credited number is the open game's running total"}
-        if len(hit) == 1:
-            return {"state": "locked", "rec": hit[0], "confidence": "likely",
-                    "note": f"credited {credited:g} equals an earlier game while a later game is open ({conf} match"
-                        + (f"; live total is {latest.partial:g})" if latest.partial is not None else ")")}
-        return {"state": "unknown", "rec": None, "confidence": "ambiguous",
-                "note": f"credited {credited:g} matches {len(hit)} earlier games"}
+            return {"state": "unlocked", "rec": None, "confidence": "n/a", "note": ""}
+        return {"state": "unknown", "rec": hit[-1], "confidence": "unsettled",
+                "note": f"Sleeper still shows {credited:g} from his {hit[-1].tip:%a} game while a later game is "
+                        "open: that is also what an unlocked player shows, so it is not evidence of a lock"}
     if not hit:
         return {"state": "unknown", "rec": None, "confidence": "mismatch",
                 "note": f"credited {credited:g} matches none of his started games "
                         f"({', '.join(f'{r.points:g}' for r in finals)})"}
     if hit == [latest]:
         return {"state": "unlocked", "rec": None, "confidence": conf, "note": ""}
-    if latest in hit:
+    if latest in hit or len(hit) > 1:
         return {"state": "unknown", "rec": None, "confidence": "ambiguous",
                 "note": f"credited {credited:g} equals more than one started game: cannot tell if locked"}
-    if len(hit) > 1:
-        return {"state": "unknown", "rec": None, "confidence": "ambiguous",
-                "note": f"credited {credited:g} equals {len(hit)} earlier games"}
+    if now is not None and now < latest.tip + OVER_AFTER + SETTLE:
+        return {"state": "unknown", "rec": hit[0], "confidence": "unsettled",
+                "note": f"Sleeper still shows {credited:g} from his {hit[0].tip:%a} game, but his latest game ended "
+                        "under 24 hours ago and Sleeper lags: not treated as a lock"}
     return {"state": "locked", "rec": hit[0], "confidence": conf,
-            "note": f"credited {credited:g} equals his {hit[0].tip:%a} game, not his latest ({conf} match)"}
+            "note": f"credited {credited:g} equals his {hit[0].tip:%a} game, not his latest, more than 24 hours "
+                    f"after that game ended ({conf} match)"}
 
 
 def build_team_week(team: NbaTeam, matchup: NbaMatchup | None, league: NbaLeague, week: int, now: dt.datetime,
@@ -292,7 +301,7 @@ def build_team_week(team: NbaTeam, matchup: NbaMatchup | None, league: NbaLeague
                 hit[0].started = True
                 pw.notes.append(f"treated as started on {hit[0].tip:%a}: credited {pw.credited:g} equals that game")
                 started = [r for r in pw.games if r.started]
-        inf = infer_lock(pw.credited, started)
+        inf = infer_lock(pw.credited, started, now_et)
         last = started[-1] if started else None
         if (last is not None and inf["state"] == "unlocked" and last.status == "final"
                 and _match(last.points, pw.credited or 0.0) == 1 and pw.credited is not None):
@@ -322,6 +331,9 @@ def build_team_week(team: NbaTeam, matchup: NbaMatchup | None, league: NbaLeague
             for r in started:
                 r.started = False
             pw.notes.append("credited 0 although he played: treated as moved into his slot after those games")
+        elif inf["state"] == "unknown" and inf["confidence"] == "unsettled":
+            pw.question = (f"Sleeper still shows an earlier score ({pw.credited:g} from {inf['rec'].tip:%a}); "
+                           "tell us if you locked it")
         elif inf["state"] == "unknown":
             pw.notes.append(inf["note"])
             warn.append(f"{pw.name}: {inf['note']}")
@@ -370,7 +382,7 @@ def _slot_rows(tw: TeamWeek, league: NbaLeague, lineup: dict | None = None) -> l
         pw = by_slot.get(i)
         if pw is None:
             rows.append({"index": i, "slot": slot, "player": None, "state": "empty", "credited": None,
-                         "locked_game": None, "games": [], "notes": []})
+                         "locked_game": None, "games": [], "lock_question": None, "notes": []})
             continue
         started = [r for r in pw.games if r.started]
         if pw.lock:
@@ -391,7 +403,7 @@ def _slot_rows(tw: TeamWeek, league: NbaLeague, lineup: dict | None = None) -> l
                                                     "confidence": pw.lock["confidence"], "inferred": pw.lock["source"] == "inferred",
                                                     "note": pw.lock["note"]},
             "games": [_game_json(r) for r in pw.games],
-            "notes": pw.notes})
+            "lock_question": pw.question, "notes": pw.notes})
     return rows
 
 

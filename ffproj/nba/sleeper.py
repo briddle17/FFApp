@@ -28,7 +28,7 @@ BASE = "https://api.sleeper.app/v1"
 GRAPHQL = "https://sleeper.com/graphql"
 META_TTL_HOURS = 24
 META_FIELDS = ("full_name", "first_name", "last_name", "position", "fantasy_positions", "team", "active", "status",
-               "injury_status", "injury_body_part", "injury_notes", "number", "age", "years_exp")
+               "injury_status", "injury_body_part", "injury_notes", "injury_start_date", "number", "age", "years_exp")
 EXTERNAL_IDS = ("espn_id", "yahoo_id", "stats_id", "rotowire_id", "sportradar_id", "fantasy_data_id", "swish_id",
                 "oddsjam_id", "kalshi_id")
 NON_STARTING = ("BN", "IR", "TAXI")
