@@ -166,8 +166,8 @@ function Pending({ list, name, now }: { list: NbaOpponentPending[]; name: string
 
 // ------------------------------------------------------------------ timeline
 
-const rowLabel = (r: NbaTimelineRow) => (r.date ? fmtDay(r.date) : r.label === "now" ? "Right now" : "Before the next game day");
-const shortLabel = (r: NbaTimelineRow) => (r.date ? fmtWeekday(r.date) : r.label === "now" ? "Now" : "Start");
+const rowLabel = (r: NbaTimelineRow) => (r.date ? fmtDay(r.date) : r.label === "now" ? "Right now" : "Our starting point");
+const shortLabel = (r: NbaTimelineRow) => (r.date ? fmtWeekday(r.date) : r.label === "now" ? "Now" : "Our start");
 
 function MiniChart({ title, data, lines, domain, unit }: {
   title: string; data: Record<string, number | string>[];
@@ -258,7 +258,7 @@ function Timeline({ d }: { d: NbaMatchupResponse }) {
               ))}
             </tbody>
           </table>
-          <p className="mt-2 text-[12px] text-muted">Games left counts starters only, after that day's games.</p>
+          <p className="mt-2 text-[12px] text-muted">Games left counts starters only, after that day's games. Our starting point is lower than Sleeper's number because some players' latest games will replace their earlier scores unless those were locked.</p>
         </div>
 
         <ul className="space-y-2 md:hidden" aria-label="Day by day">

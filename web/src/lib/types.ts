@@ -1660,7 +1660,7 @@ export interface NbaWaiversResponse {
   considered: number;
   simulated: number;
   open_roster_spot: boolean;
-  not_droppable: { player_id: string; name: string; reason: string }[];
+  not_droppable: { player_id: string; name: string; reason: string; protected?: boolean }[];
   candidates: NbaWaiverCandidate[];
   warnings: string[];
   freshness?: Partial<NbaLockinResponse["freshness"]>;

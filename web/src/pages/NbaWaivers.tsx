@@ -1,7 +1,7 @@
 import { Fragment, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertCircle, ArrowDownRight, Armchair, ChevronDown, Clock, Flame, Play, RotateCw, ShieldCheck, UserPlus, Zap } from "lucide-react";
+import { AlertCircle, ArrowDownRight, Armchair, ChevronDown, Clock, Flame, Lock, Play, RotateCw, ShieldCheck, UserPlus, Zap } from "lucide-react";
 import { api } from "@/lib/api";
 import { useApp } from "@/app/context";
 import type { NbaWaiverCandidate, NbaWaiverDrop, NbaWaiversResponse } from "@/lib/types";
@@ -17,6 +17,23 @@ import { InjuryTag, PositionChip } from "@/components/player";
 import { BlockSkeleton, DataStatus, NbaError, NbaNoLeague } from "@/components/nba";
 
 const POSITIONS = ["PG", "SG", "SF", "PF", "C"];
+
+type Blocked = { reason: string; protected: boolean };
+
+/** The backend's reasons mention internal rules; say the same thing in plain words. */
+function plainBlock(reason: string, isProtected: boolean): string {
+  const r = tidy(reason);
+  if (isProtected) {
+    const m = r.match(/^protected \(([^)]*)\):?\s*(.*)$/i);
+    const why = m ? m[1].replace(/^./, (c) => c.toUpperCase()) : "Keeper value";
+    const rest = m ? m[2].replace(/^./, (c) => c.toUpperCase()) : r;
+    return `${why}. ${rest}${/[.!]$/.test(rest) ? "" : "."}`.replace(/\.\.$/, ".");
+  }
+  if (/already played|forfeit his banked/i.test(r)) return "Already played for you this week; dropping him gives up that score.";
+  if (/unsettled|may have locked/i.test(r)) return "His lock isn't confirmed yet; dropping him could give up a banked score.";
+  if (/in progress/i.test(r)) return "His game is on right now; he can't be dropped until it ends.";
+  return r.replace(/\s*\(rule \d+\)/gi, "").replace(/banked \/ lockable/gi, "banked").replace(/^./, (c) => c.toUpperCase());
+}
 
 /** Sign shown with an arrow or word as well as colour (the sign itself carries the meaning for assistive tech). */
 function Delta({ text, value, label }: { text: string; value: number; label: string }) {
@@ -73,15 +90,17 @@ function PlayerName({ c }: { c: NbaWaiverCandidate }) {
 
 // ------------------------------------------------------------------ drops
 
-function DropList({ c, blocked }: { c: NbaWaiverCandidate; blocked: Map<string, string> }) {
+function DropList({ c, blocked }: { c: NbaWaiverCandidate; blocked: Map<string, Blocked> }) {
   const { sportHref } = useApp();
   if (c.drops.length === 0) return <p className="text-[13px] text-muted">No drop needed: you have an open roster spot.</p>;
   return (
     <ol className="space-y-2" aria-label={`Who to drop for ${c.player.name}`}>
       {c.drops.map((dr: NbaWaiverDrop, i) => {
         const id = dr.player?.id ?? "";
-        const reasonBlocked = dr.protected_reason ?? blocked.get(id) ?? null;
-        const isProtected = !!dr.protected || blocked.has(id);
+        const b = blocked.get(id);
+        const isProtected = !!dr.protected || !!b?.protected;
+        const cant = !isProtected && !!b;
+        const reasonBlocked = dr.protected_reason ? plainBlock(dr.protected_reason, true) : b ? plainBlock(b.reason, isProtected) : null;
         return (
           <li key={id || i} className="rounded-lg border border-line bg-surface-2 p-3">
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -92,12 +111,13 @@ function DropList({ c, blocked }: { c: NbaWaiverCandidate; blocked: Map<string, 
               {dr.player?.team && <span className="text-[12px] text-muted">{dr.player.team}</span>}
               {dr.player && <InjuryTag status={dr.player.injury} />}
               {isProtected && <Badge tone="warn" className="text-[12px]"><ShieldCheck className="size-3" aria-hidden />Protected</Badge>}
+              {cant && <Badge className="text-[12px]"><Lock className="size-3" aria-hidden />Can't drop this week</Badge>}
               <span className="num ml-auto text-[12px] text-muted">
                 Net <Delta value={dr.combined_points} text={`${d1(dr.combined_points)} pts`} label="points" /> over about 4 weeks
               </span>
             </div>
             <p className="mt-1.5 text-[13px] leading-relaxed">{tidy(dr.reason)}</p>
-            {isProtected && <p className="mt-1 text-[12px] text-warn">{tidy(reasonBlocked) || "You marked this player as protected."}</p>}
+            {(isProtected || cant) && <p className={cn("mt-1 text-[12px]", isProtected ? "text-warn" : "text-muted")}>{reasonBlocked ?? "You marked this player as protected."}</p>}
           </li>
         );
       })}
@@ -105,7 +125,7 @@ function DropList({ c, blocked }: { c: NbaWaiverCandidate; blocked: Map<string, 
   );
 }
 
-function DropToggle({ c, blocked, open, onToggle, panel = true }: { c: NbaWaiverCandidate; blocked: Map<string, string>; open: boolean; onToggle: () => void; panel?: boolean }) {
+function DropToggle({ c, blocked, open, onToggle, panel = true }: { c: NbaWaiverCandidate; blocked: Map<string, Blocked>; open: boolean; onToggle: () => void; panel?: boolean }) {
   const id = `drops-${c.player.id}`;
   return (
     <>
@@ -134,7 +154,7 @@ function Stat({ label, children, sub }: { label: string; children: React.ReactNo
   );
 }
 
-function CandidateCard({ c, blocked, open, onToggle }: { c: NbaWaiverCandidate; blocked: Map<string, string>; open: boolean; onToggle: () => void }) {
+function CandidateCard({ c, blocked, open, onToggle }: { c: NbaWaiverCandidate; blocked: Map<string, Blocked>; open: boolean; onToggle: () => void }) {
   return (
     <Card padded={false} className="p-4">
       <div className="flex items-start gap-3">
@@ -158,7 +178,7 @@ function CandidateCard({ c, blocked, open, onToggle }: { c: NbaWaiverCandidate; 
 
 // ------------------------------------------------------------------ table (desktop)
 
-function CandidateTable({ rows, blocked, openIds, toggle }: { rows: NbaWaiverCandidate[]; blocked: Map<string, string>; openIds: Set<string>; toggle: (id: string) => void }) {
+function CandidateTable({ rows, blocked, openIds, toggle }: { rows: NbaWaiverCandidate[]; blocked: Map<string, Blocked>; openIds: Set<string>; toggle: (id: string) => void }) {
   const th = "h-10 px-3 text-[11px] font-semibold uppercase tracking-wide text-muted";
   return (
     <div className="rounded-xl border border-line bg-surface shadow-card">
@@ -260,7 +280,7 @@ export default function NbaWaivers() {
   if (d && !seeded && d.candidates[0]) { setSeeded(true); setOpen(new Set([d.candidates[0].player.id])); }
   const toggle = (id: string) => setOpen((cur) => { const n = new Set(cur); if (n.has(id)) n.delete(id); else n.add(id); return n; });
 
-  const blocked = useMemo(() => new Map((d?.not_droppable ?? []).map((n) => [n.player_id, n.reason])), [d]);
+  const blocked = useMemo(() => new Map<string, Blocked>((d?.not_droppable ?? []).map((n) => [n.player_id, { reason: n.reason, protected: !!n.protected }])), [d]);
   const rows = useMemo(() => (d?.candidates ?? []).filter((c) => (pos === "All" || c.player.positions.includes(pos)) && (!hideNoGames || c.games_left > 0)), [d, pos, hideNoGames]);
 
   const header = (
@@ -320,9 +340,11 @@ export default function NbaWaivers() {
               <Card padded={false} className="divide-y divide-line">
                 {d.not_droppable.map((n) => (
                   <div key={n.player_id} className="flex flex-wrap items-start gap-x-3 gap-y-1 px-4 py-3 text-[13px]">
-                    <Badge tone="warn" className="text-[12px]"><ShieldCheck className="size-3" aria-hidden />Protected</Badge>
+                    {n.protected
+                      ? <Badge tone="warn" className="text-[12px]"><ShieldCheck className="size-3" aria-hidden />Protected</Badge>
+                      : <Badge className="text-[12px]"><Lock className="size-3" aria-hidden />Can't drop this week</Badge>}
                     <span className="font-semibold">{n.name}</span>
-                    <span className="min-w-0 flex-1 text-muted">{tidy(n.reason)}</span>
+                    <span className="min-w-0 basis-full flex-1 text-muted sm:basis-0">{plainBlock(n.reason, !!n.protected)}</span>
                   </div>
                 ))}
               </Card>
