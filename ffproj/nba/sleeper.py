@@ -258,3 +258,29 @@ def substitution_times(league_players: list[dict], week: int) -> dict[str, int]:
             if k.startswith("last_substituted_as_starter:") and k.endswith(f":{week}"):
                 out[str(x["player_id"])] = int(v)
     return out
+
+
+def transactions(league_id: str, weeks) -> list[dict]:
+    """Completed transactions of the given weeks (adds / drops with epoch-ms times)."""
+    out = []
+    for w in weeks:
+        out += [t for t in (_get(f"/league/{league_id}/transactions/{w}") or []) if t.get("status") == "complete"]
+    return out
+
+
+def last_drops(txs: list[dict]) -> dict[str, int]:
+    """{player_id: epoch ms of the latest drop} from `transactions`."""
+    out = {}
+    for t in txs:
+        for pid in (t.get("drops") or {}):
+            out[pid] = max(out.get(pid, 0), int(t.get("status_updated") or t.get("created") or 0))
+    return out
+
+
+def trending_adds(hours: int = 24, limit: int = 100) -> dict[str, int]:
+    """{player_id: adds across all Sleeper leagues} over the last `hours` (public, no auth). {} when unreachable."""
+    try:
+        rows = _get(f"/players/nba/trending/add?lookback_hours={hours}&limit={limit}")
+    except requests.RequestException:
+        return {}
+    return {str(r["player_id"]): int(r["count"]) for r in rows or []}

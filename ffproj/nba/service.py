@@ -18,8 +18,9 @@ from . import locks as locks_mod
 from . import model as M
 from . import pointslog
 from . import sleeper as sl
+from . import waivers as WV
 from . import week as W
-from .lockin import backward_induction
+from .lockin import advise, backward_induction
 from .scoring import NbaScoring
 
 SEASON = 2026                    # Sleeper season string of the live NBA season (2026-27)
@@ -137,12 +138,32 @@ def saved_username() -> str | None:
     return app_settings.load().get("sleeper_username")
 
 
-def build_lockin(league_id: str, inp: Inputs, roster: str | None = None, week: int | None = None,
+@dataclass
+class WeekBundle:
+    """One computation of a Sleeper week for one roster: both WeekStates, the advisor's answer and the samples
+    behind it. /lockin, /matchup and /waivers all read the SAME bundle (the router caches it), so their numbers
+    cannot disagree."""
+    league: sl.NbaLeague
+    week: int
+    now: dt.datetime
+    me: W.TeamWeek
+    opp: W.TeamWeek
+    results: W.Results
+    adv: object                       # lockin.Advice
+    samples: W.Samples
+    proj: M.Projection
+    policy: str
+    freshness: dict
+    advise_seconds: float = 0.0
+
+
+def build_bundle(league_id: str, inp: Inputs, roster: str | None = None, week: int | None = None,
                  now: dt.datetime | None = None, n_sim: int = N_SIM, policy: str = "rollout",
                  league: sl.NbaLeague | None = None, hints: dict | None = None,
-                 proj: M.Projection | None = None, fetch=None) -> dict:
-    """The full advisor report for `roster` (default: the saved Sleeper username's roster) against this week's
-    opponent. Raises ValueError for an unknown roster / no opponent."""
+                 proj: M.Projection | None = None, fetch=None) -> WeekBundle:
+    """Both rosters' week states and the advisor result for `roster` (default: the saved Sleeper username's
+    roster) against this week's opponent. Raises ValueError for an unknown roster / no opponent."""
+    import time
     now = now or now_utc()
     league = league or sl.load_league(league_id, week)
     week = league.week
@@ -178,7 +199,23 @@ def build_lockin(league_id: str, inp: Inputs, roster: str | None = None, week: i
         results.warnings.append("lock hints (Sleeper GraphQL) unavailable")
     fresh = {"box_through": str(inp.box["game_date"].max().date()), "model_fitted_on": inp.params.fitted_on,
              "n_sim": samples.n, "loaded_seconds": {k: round(v, 2) for k, v in inp.timings.items()}}
-    return W.lockin_report(league, me, opp, week, now, results, fresh, policy)
+    t0 = time.time()
+    adv = advise(me.state, opp.state, policy=policy, names={pw.pid: pw.name for pw in me.players.values()})
+    return WeekBundle(league, week, now, me, opp, results, adv, samples, proj, policy, fresh, time.time() - t0)
+
+
+def build_lockin(league_id: str, inp: Inputs, roster: str | None = None, week: int | None = None,
+                 now: dt.datetime | None = None, n_sim: int = N_SIM, policy: str = "rollout",
+                 league: sl.NbaLeague | None = None, hints: dict | None = None,
+                 proj: M.Projection | None = None, fetch=None) -> dict:
+    """The full advisor report (see `build_bundle`)."""
+    return lockin_from(build_bundle(league_id, inp, roster, week, now, n_sim, policy, league, hints, proj, fetch))
+
+
+def lockin_from(b: WeekBundle) -> dict:
+    rep = W.lockin_report(b.league, b.me, b.opp, b.week, b.now, b.results, b.freshness, b.policy, b.adv)
+    rep["freshness"]["advise_seconds"] = round(b.advise_seconds, 2)
+    return rep
 
 
 # ------------------------------------------------------------------------------------ projections / players
@@ -232,3 +269,60 @@ def game_log(inp: Inputs, pid: str, scoring: NbaScoring, n: int = 15) -> list[di
              "points": float(p), "minutes": float(r.minutes), "pts": float(r.points), "reb": float(r.rebounds),
              "ast": float(r.assists), "stl": float(r.steals), "blk": float(r.blocks), "tov": float(r.turnovers),
              "tpm": float(r.three_point_field_goals_made)} for r, p in zip(b.itertuples(), fp)]
+
+
+# ------------------------------------------------------------------------------------------------- waivers
+
+ROS_SIMS = 200
+
+
+def project_ros(inp: Inputs, week: int, weeks: int = WV.ROS_WEEKS, n_sim: int = ROS_SIMS) -> M.Projection | None:
+    """Samples for every game of the NEXT `weeks` weeks (rest-of-season value). Only major injuries carry over
+    (Out-for-the-week statuses are about the next game, not three weeks out)."""
+    allg, _ = injury_overrides(inp.meta, inp.mapping)
+    lo, hi = week_window(week + 1)[0], week_window(week + weeks)[1]
+    try:
+        return M.project_games(lo, hi, inp.box, inp.sched, inp.params, inp.priors, n_sim, 1, allg, {})
+    except ValueError:
+        return None
+
+
+def drop_times(league_id: str, week: int) -> dict:
+    """{sleeper id: naive ET datetime of the league's latest drop of him} from this and last week's transactions."""
+    try:
+        raw = sl.last_drops(sl.transactions(league_id, [w for w in (week - 1, week) if w >= 1]))
+    except Exception:
+        return {}
+    return {pid: cal.to_eastern(dt.datetime.fromtimestamp(ms / 1000, dt.timezone.utc)).replace(tzinfo=None)
+            for pid, ms in raw.items()}
+
+
+def build_waivers(b: WeekBundle, inp: Inputs, ros_proj: M.Projection | None, tx_drops: dict, trending: dict) -> dict:
+    """The /waivers payload for a WeekBundle (see ffproj.nba.waivers)."""
+    import time
+    t0 = time.time()
+    league = b.league
+    rostered = {s.player_id for t in league.teams.values() for s in t.roster}
+    ros = WV.weekly_ev(ros_proj, league.scoring, lambda t: cal.week_of(t.date())) if ros_proj is not None else {}
+    clear = int(league.settings.get("waiver_clear_days") or 0)
+    res = WV.evaluate(b, inp.meta, inp.mapping, inp.calendar, rostered, lambda t: cal.week_of(t.date()), ros,
+                      tx_drops, trending, clear)
+    mine = league.teams[b.me.team_id]
+    warn = list(b.me.warnings)
+    if ros_proj is None:
+        warn.append("no games scheduled in the next weeks: rest-of-season value is zero")
+    return {"league": league.name, "season": league.season, "week": b.week,
+            "now": cal.to_eastern(b.now).replace(tzinfo=None).isoformat(timespec="minutes"),
+            "me": {"roster_id": b.me.team_id, "name": b.me.name, "waiver_position": mine.waiver_position},
+            "rules": {"waiver_type": league.settings.get("waiver_type"),
+                      "daily_waivers": bool(league.settings.get("daily_waivers")),
+                      "waiver_clear_days": clear, "waiver_after_game_start": bool(league.settings.get("waiver_after_game_start")),
+                      "nightly_run": "03:09 ET",
+                      "faab": None,
+                      "note": ("Free agents are added instantly until their team's game tips off; after that, and for "
+                               "players dropped in the last waiver_clear_days days, a claim runs at the next 3:09 am "
+                               "ET waiver run and only later games count. FAAB prices are not estimated (no validated "
+                               "price model for basketball yet).")},
+            **res, "warnings": warn,
+            "freshness": {**b.freshness, "waivers_seconds": round(time.time() - t0, 2),
+                          "ros_sims": None if ros_proj is None else len(ros_proj.samples[0]) if len(ros_proj.samples) else 0}}

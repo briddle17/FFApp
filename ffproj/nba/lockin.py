@@ -116,6 +116,14 @@ class Advice:
     p_win: float
     total: dict
     opp_total: dict | None
+    # simulation internals, kept so the matchup / waiver views reuse exactly the same random numbers
+    decisions: dict = field(default_factory=dict)        # {pid: "lock" | "release"}: the recommended plan
+    plan: np.ndarray | None = None                       # my week total per sim under the plan
+    opp_sims: np.ndarray | None = None                   # opponent's week total per sim (base policy)
+    banked_me: dict = field(default_factory=dict)        # {game date: banked total per sim after that day}, me
+    banked_opp: dict = field(default_factory=dict)       # the same for the opponent
+    start_me: np.ndarray | None = None                   # my score before any future game day (live games done)
+    start_opp: np.ndarray | None = None
 
 
 def backward_induction(samples: list) -> np.ndarray:
@@ -356,6 +364,20 @@ def _run(tm: _Team, mode="ev", decisions=None, rule7="started", end_fill=True, t
                 pdd[i] = tm.gdays[i][0] if tm.gdays[i] else BIG
             else:
                 avail |= (1 << s)
+    def week_total():
+        """What the slots would score if the week ended now: locked + pending scores, plus free players in
+        leftover slots (`end_fill`) by their last started game."""
+        tot = (lock_sc * locked).sum(1) + (pS * pend).sum(1)
+        if end_fill:
+            free = ~locked & ~pend
+            standing = st if rule7 == "started" else anyg
+            cand = free & ~np.isnan(standing)
+            sl_ = sl.select(np.nan_to_num(standing, nan=-np.inf), cand, avail)
+            tot = tot + np.where(sl_ >= 0, np.nan_to_num(standing), 0.0).sum(1)
+        return tot
+
+    if trace is not None and "banked" in trace:
+        trace["start"] = week_total()          # in-progress games counted at their sampled final score
     ar = np.arange(n)
     for d in range(len(tm.days)):
         # 1. lock decisions at the deadline
@@ -408,19 +430,14 @@ def _run(tm: _Team, mode="ev", decisions=None, rule7="started", end_fill=True, t
                     rs[new, i] = slot[new, i]
                     avail[new] &= ~np.left_shift(np.int64(1), slot[new, i].astype(np.int64))
                     pdd[i] = tm.gdays[i][g + 1] if later else BIG
-    total = (lock_sc * locked).sum(1) + (pS * pend).sum(1)
-    if end_fill:
-        free = ~locked & ~pend
-        standing = st if rule7 == "started" else anyg
-        cand = free & ~np.isnan(standing)
-        slot = sl.select(np.nan_to_num(standing, nan=-np.inf), cand, avail)
-        total = total + np.where(slot >= 0, np.nan_to_num(standing), 0.0).sum(1)
-    return total
+        if trace is not None and "banked" in trace:
+            trace["banked"][tm.days[d]] = week_total()      # the score if the week ended after this game day
+    return week_total()
 
 
-def _opp_totals(opp, n):
+def _opp_totals(opp, n, trace=None):
     if isinstance(opp, WeekState):
-        return _run(_Team(opp, n), "ev")
+        return _run(_Team(opp, n), "ev", trace=trace)
     a = np.asarray(opp, float)
     return a[:n]
 
@@ -479,7 +496,8 @@ def advise(state: WeekState, opponent, policy: str = "rollout", rule7: str = "st
     n = len(first[0].samples) if first else (len(opponent) if not isinstance(opponent, WeekState) else 1)
     mode = {"rollout": "ev", "ev": "ev", "never": "never", "first": "first"}[policy]
     tm = _Team(state, n)
-    opp = _opp_totals(opponent, n)
+    opp_trace = {"banked": {}}
+    opp = _opp_totals(opponent, n, opp_trace)
     kw = dict(rule7=rule7, end_fill=end_fill)
     pend_ids = sorted(tm.init_pend, key=lambda i: tm.gdays[i][0] if tm.gdays[i] else BIG)
     def card(i, others):
@@ -539,7 +557,8 @@ def advise(state: WeekState, opponent, policy: str = "rollout", rule7: str = "st
                                res["lock"][1], res["wait"][1], v_next, ev_action, reason, thr_action,
                                None if alt is None else alt[0], None if alt is None else alt[1],
                                None if alt is None else alt[2]))
-    plan = _run(tm, mode, decisions, **kw)          # the whole recommended plan, same random numbers
+    plan_trace = {"banked": {}}
+    plan = _run(tm, mode, decisions, trace=plan_trace, **kw)     # the whole recommended plan, same random numbers
     # lineup / projection under the recommendations (pending players with later deadlines stay reserved)
     next_dd = min((g[0] for g in tm.gdays if g), default=None)
     dec2 = {}
@@ -554,4 +573,29 @@ def advise(state: WeekState, opponent, policy: str = "rollout", rule7: str = "st
         rows, counts = np.unique(trace["slot"], axis=0, return_counts=True)
         row = rows[np.argmax(counts)]
         lineup = {int(s): tm.pids[p] for p, s in enumerate(row) if s >= 0}
-    return Advice(advs, lineup, tm.days[0] if tm.days else None, win_prob(plan, opp), _summ(plan), _summ(opp))
+    return Advice(advs, lineup, tm.days[0] if tm.days else None, win_prob(plan, opp), _summ(plan), _summ(opp),
+                  dict(decisions), plan, opp, plan_trace["banked"], opp_trace["banked"], plan_trace.get("start"),
+                  opp_trace.get("start"))
+
+
+def simulate(state: WeekState, n: int, decisions: dict | None = None, rule7: str = "started",
+             end_fill: bool = True, trace: dict | None = None) -> np.ndarray:
+    """Week total per sim for one roster under the base (EV threshold) policy, with `decisions` {pid: "lock" |
+    "release" | "defer"} for the players pending now. The same function `advise` uses for its plan, exposed so the
+    waiver view can re-run the plan with a player added / dropped on the SAME random numbers."""
+    return _run(_Team(state, n), "ev", decisions, rule7=rule7, end_fill=end_fill, trace=trace)
+
+
+def base_calls(state: WeekState, n: int) -> list[dict]:
+    """What the base policy (the EV threshold) does with each pending player, for a roster we cannot advise
+    (the opponent): lock iff the banked score is at least his value of playing on. Deterministic: the banked score
+    is known. [{pid, score, v_next, action, deadline}] in deadline order."""
+    tm = _Team(state, n)
+    v = tm.vtab("ev")
+    out = []
+    for i in sorted(tm.init_pend, key=lambda i: tm.gdays[i][0] if tm.gdays[i] else BIG):
+        S = tm.init_pend[i][1]
+        vn = float(v[i][0]) if tm.gdays[i] else 0.0
+        out.append({"pid": tm.pids[i], "score": S, "v_next": vn, "action": "LOCK" if S >= vn else "WAIT",
+                    "deadline": tm.gtip[i][0] if tm.gdays[i] else None})
+    return out

@@ -453,10 +453,12 @@ def _slot_rows(tw: TeamWeek, league: NbaLeague, lineup: dict | None = None) -> l
 
 
 def lockin_report(league: NbaLeague, me: TeamWeek, opp: TeamWeek, week: int, now: dt.datetime, results: Results,
-                  freshness: dict | None = None, policy: str = "rollout") -> dict:
-    """The advisor output for `me` vs `opp` as JSON-ready data (docs/NBA_API.md)."""
+                  freshness: dict | None = None, policy: str = "rollout", adv=None) -> dict:
+    """The advisor output for `me` vs `opp` as JSON-ready data (docs/NBA_API.md). `adv`: a finished
+    lockin.Advice (the matchup and waiver views share it, so every page quotes the same numbers)."""
     t0 = time.time()
-    adv = lockin.advise(me.state, opp.state, policy=policy, names={pw.pid: pw.name for pw in me.players.values()})
+    if adv is None:
+        adv = lockin.advise(me.state, opp.state, policy=policy, names={pw.pid: pw.name for pw in me.players.values()})
     name = {pw.pid: pw for pw in me.players.values()}
     recs = []
     for a in adv.locks:

@@ -1,0 +1,197 @@
+"""/api/nba/matchup and /api/nba/waivers on the synthetic week (no network): shapes, the headline equal to /lockin's,
+a timeline that only goes up, a clearly better free agent ranked first, locked players never offered as drops, and
+the waiver / free-agent activation timing."""
+import datetime as dt
+
+import numpy as np
+import pandas as pd
+import pytest
+from fastapi.testclient import TestClient
+
+import nba_fixtures as F
+from api import state
+from api.main import app
+from api.routers import nba
+from ffproj import settings
+from ffproj.nba import calendar as cal
+from ffproj.nba import lockin
+from ffproj.nba import model as M
+from ffproj.nba import service as S
+from ffproj.nba import sleeper as sl
+from ffproj.nba import waivers as WV
+
+KEY = "sleeper:L1"
+# free agents: Sleeper id -> (ESPN id, team, positions, points per game; fantasy points are half of it)
+FAS = {"fa_star": ("a10", "BOS", ["PG", "SG"], 60.0), "fa_scrub": ("a11", "LAL", ["PG"], 6.0),
+       "fa_late": ("a12", "BOS", ["SG"], 50.0)}
+
+
+def tip(g):
+    return cal.to_eastern(next(x for x in F.GAMES if x.game_id == g).tipoff).replace(tzinfo=None)
+
+
+def build_projection(spec, n):
+    """spec rows: (athlete id, game id, points, team, tipoff override or None)."""
+    rows = pd.DataFrame({"athlete_id": [r[0] for r in spec], "game_id": [r[1] for r in spec],
+                         "name": [r[0] for r in spec], "team": [r[3] for r in spec], "opp": "XXX", "home": True,
+                         "tipoff": [pd.Timestamp(r[4] or tip(r[1])) for r in spec], "gno": 0, "p_play": 0.95,
+                         "min_pred": 30.0, "pos": "G"})
+    x = np.zeros((len(rows), n, len(M.STATS)), dtype=np.float32)
+    x[..., M.S_IDX["pts"]] = np.array([r[2] for r in spec], dtype=np.float32)[:, None]
+    return M.Projection(rows, x)
+
+
+def this_week(n):
+    spec = [("a1", "g_lal_thu", 24, "LAL", None), ("a4", "g_lal_thu", 24, "LAL", None),
+            ("a5", "g_lal_thu", 24, "LAL", None), ("a2", "g_bos_wed", 24, "BOS", None),
+            ("a2", "g_bos_fri", 24, "BOS", None), ("a3", "g_bos_wed", 24, "BOS", None),
+            ("a3", "g_bos_fri", 24, "BOS", None)]
+    for aid, team, _, pts in FAS.values():
+        for g in (("g_lal_thu",) if team == "LAL" else ("g_bos_wed", "g_bos_fri")):
+            spec.append((aid, g, pts, team, None))
+    return build_projection(spec, n)
+
+
+def ros_projection(n=50):
+    d1, d2 = dt.datetime(2026, 11, 24, 19), dt.datetime(2026, 11, 26, 19)
+    spec = []
+    for aid, team, pts in (("a1", "LAL", 24), ("a2", "BOS", 24), ("a5", "LAL", 24), ("a10", "BOS", 60),
+                           ("a11", "LAL", 6), ("a12", "BOS", 50)):
+        spec += [(aid, "w6a", pts, team, d1), (aid, "w6b", pts, team, d2)]
+    return build_projection(spec, n)
+
+
+@pytest.fixture()
+def client(tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "PATH", tmp_path / "user_settings.json")
+    settings.save({"leagues": [{"platform": "sleeper", "league_id": "L1", "name": "Test League", "sport": "nba"}],
+                   "default": KEY, "sleeper_username": "me"})
+    monkeypatch.setenv("FFAPP_JOURNAL_DIR", str(tmp_path / "journal"))
+    lg, hints = F.league()
+    lg.bench_size = 1                                   # roster full: every add needs a drop
+    lg.settings["waiver_clear_days"] = 2
+    inp = F.inputs()
+    extra = {k: {"full_name": k, "position": v[2][0], "fantasy_positions": v[2], "team": v[1], "active": True,
+                 "injury_status": None} for k, v in FAS.items()}
+    inp.meta = {**inp.meta, **extra}
+    inp.mapping = {**inp.mapping, **{k: v[0] for k, v in FAS.items()}}
+    monkeypatch.setattr(nba, "_inputs", lambda: inp)
+    monkeypatch.setattr(nba, "_league", lambda key, week, ttl=300: lg)
+    monkeypatch.setattr(S, "project_week", lambda i, week, n_sim=500, seed=0: this_week(n_sim))
+    monkeypatch.setattr(S, "project_ros", lambda i, week, weeks=4, n_sim=200: ros_projection())
+    monkeypatch.setattr(S, "drop_times", lambda league_id, week: {"fa_late": dt.datetime(2026, 11, 17, 12)})
+    monkeypatch.setattr(sl, "trending_adds", lambda hours=24, limit=100: {"fa_star": 321})
+    monkeypatch.setattr(S, "now_utc", lambda: F.NOW)
+    monkeypatch.setattr(sl, "lock_hints", lambda league_id, week: hints)
+    monkeypatch.setattr(S, "current", lambda now=None: {"season": 2026, "week": 5, "max_week": 25})
+    state.clear()
+    yield TestClient(app)
+    state.clear()
+
+
+def get(client, path, **kw):
+    r = client.get(path, params={"league": KEY, "sims": 200, **kw})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+# ------------------------------------------------------------------------------------------------ matchup
+
+def test_matchup_shape_and_headline_equals_lockin(client):
+    m, l = get(client, "/api/nba/matchup"), get(client, "/api/nba/lockin")
+    assert m["p_win"] == l["p_win"] and m["week"] == 5
+    assert m["me"]["roster_id"] == "1" and m["opponent"]["roster_id"] == "2"
+    for side in ("me", "opponent"):
+        slots = m[side]["slots"]
+        assert [s["slot"] for s in slots] == ["PG", "SG"]
+        assert {s["state"] for s in slots} <= {"locked", "pending", "live", "open", "unknown", "empty"}
+        assert all(s["banked"] is not None for s in slots)
+        assert all(set(g["proj"]) == {"mean", "p10", "p90"} for s in slots for g in s["remaining_games"])
+        assert set(m[side]["total"]) >= {"mean", "sd", "q05", "q95"}
+    assert m["me"]["total"] == l["total"] and m["opponent"]["total"] == l["opp_total"]
+    pend = m["opponent"]["pending"]
+    assert pend and all(p["expected_action"] in ("LOCK", "WAIT") and p["v_next"] is not None for p in pend)
+    assert {p["slot_index"] for p in pend} == {s["index"] for s in m["opponent"]["slots"] if s["base_call"]}
+
+
+def test_timeline_is_monotone_and_ends_at_the_total(client):
+    m = get(client, "/api/nba/matchup")
+    tl = m["timeline"]
+    assert [t["label"] for t in tl[:2]] == ["now", "start"] and tl[2]["date"] is not None
+    for side in ("me", "opp"):
+        means = [t[side]["banked_mean"] for t in tl[1:]]           # from the model's start on
+        assert means == sorted(means), means
+        left = [t[side]["games_left"]["starters"] for t in tl[1:]]
+        assert left == sorted(left, reverse=True) and left[-1] == 0
+    assert tl[-1]["me"]["banked_mean"] == pytest.approx(m["me"]["total"]["mean"], abs=0.1)
+    assert tl[-1]["opp"]["banked_mean"] == pytest.approx(m["opponent"]["total"]["mean"], abs=0.1)
+    assert all(0 <= t["p_ahead"] <= 1 for t in tl)
+
+
+def test_opponent_view_mirrors_ours(client):
+    a = get(client, "/api/nba/matchup")
+    b = get(client, "/api/nba/matchup", roster="2")
+    assert b["me"]["roster_id"] == "2"
+    assert [s["state"] for s in a["opponent"]["slots"]] == [s["state"] for s in b["me"]["slots"]]
+
+
+# ------------------------------------------------------------------------------------------------ waivers
+
+def test_simulate_reproduces_the_advisor_plan(client):
+    b = nba._bundle(KEY, None, 5, 200, "rollout")
+    assert np.array_equal(lockin.simulate(b.me.state, 200, b.adv.decisions), b.adv.plan)
+
+
+def test_waivers_rank_the_clearly_better_free_agent_first(client):
+    w = get(client, "/api/nba/waivers")
+    c = w["candidates"]
+    assert c[0]["player"]["id"] == "fa_star" and c[0]["rank"] == 1
+    assert c[0]["trending_adds"] == 321 and c[0]["value_points"] > 0
+    ids = [x["player"]["id"] for x in c]
+    assert ids.index("fa_star") < ids.index("fa_scrub")
+    assert not {"p1", "p2", "p3", "p4", "p5"} & set(ids)                 # rostered somewhere in the league
+    assert set(c[0]) >= {"games", "games_left", "proj_per_game", "this_week", "ros", "drops", "availability", "player"}
+    assert c[0]["ros"]["weeks"][0]["week"] == 6 and c[0]["ros"]["points"] > 0
+    assert w["rules"]["faab"] is None and w["me"]["roster_id"] == "1"
+    assert w["baseline"]["p_win"] == pytest.approx(get(client, "/api/nba/lockin")["p_win"])
+
+
+def test_locked_and_forfeiting_players_are_never_suggested_as_drops(client):
+    client.post("/api/nba/lockin/lock", json={"league": KEY, "player_id": "p2", "game_date": "2026-11-16"})
+    w = get(client, "/api/nba/waivers")
+    refused = {x["player_id"]: x["reason"] for x in w["not_droppable"]}
+    assert set(refused) == {"p1", "p2"} and "locked" in refused["p2"] and "forfeit" in refused["p1"]
+    for cand in w["candidates"]:
+        assert {d["player"]["id"] for d in cand["drops"]} == {"p5"}   # the only bench player
+        assert cand["drops"][0]["reason"] and 1 <= len(cand["drops"]) <= 3
+
+
+def test_activation_timing_is_respected(client):
+    w = get(client, "/api/nba/waivers")
+    by = {x["player"]["id"]: x for x in w["candidates"]}
+    star, late, scrub = by["fa_star"], by["fa_late"], by["fa_scrub"]
+    assert star["availability"]["state"] == "free_agent" and star["games_left"] == 2
+    # dropped by a team Tue 12:00 -> on waivers 2 days -> first run Fri 03:09 -> only Friday's game counts
+    assert late["availability"]["state"] == "waivers" and late["availability"]["active_from"] == "2026-11-20T03:09"
+    assert [g["date"] for g in late["games"]] == ["2026-11-20"]
+    # LAL tipped off Tue 7 pm and it is 11:30 pm: waivers until Wed 03:09, Thursday still counts
+    assert scrub["availability"]["state"] == "waivers" and scrub["availability"]["active_from"] == "2026-11-18T03:09"
+    for x in w["candidates"]:
+        assert all(g["tip"] >= x["availability"]["active_from"] for g in x["games"])
+
+
+def test_activation_function():
+    d = dt.datetime
+    tips = [d(2026, 11, 18, 19), d(2026, 11, 20, 19)]
+    assert WV.activation("BOS", d(2026, 11, 18, 12), tips) == (d(2026, 11, 18, 12), None)      # before tipoff: instant
+    act, why = WV.activation("BOS", d(2026, 11, 18, 20), tips)                                 # after: next 3:09 run
+    assert act == d(2026, 11, 19, 3, 9) and why
+    assert WV.activation("BOS", d(2026, 11, 19, 9), tips) == (d(2026, 11, 19, 9), None)        # next morning: free
+    act, why = WV.activation("BOS", d(2026, 11, 19, 9), tips, d(2026, 11, 18, 22), 2)          # dropped by a team
+    assert act == d(2026, 11, 21, 3, 9) and "dropped" in why
+
+
+def test_lineup_value_respects_eligibility():
+    slots = ("PG", "SG", "G", "UTIL")
+    e = [WV.elig_row(("PG",), slots), WV.elig_row(("C",), slots), WV.elig_row(("C",), slots)]
+    assert WV.lineup_value([10, 20, 30], e, slots) == 40          # the centers can only use UTIL: one scores

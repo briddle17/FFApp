@@ -16,6 +16,7 @@ from ffproj.nba import locks as locks_mod
 from ffproj.nba import model as M
 from ffproj.nba import service as S
 from ffproj.nba import sleeper as sl
+from ffproj.nba.matchup import matchup_report
 from ffproj.sports import SPORTS
 
 from .. import state
@@ -184,26 +185,69 @@ def league(key: str, season: int | None = None, week: int | None = None):
 
 # ---------------------------------------------------------------------------- lock-in advisor
 
+def _bundle(league: str, roster: str | None, week: int, sims: int, policy: str, fresh: bool = False) -> S.WeekBundle:
+    """The week computed once per (league, roster, week, sims, policy): /lockin, /matchup and /waivers all read this
+    same object, so their numbers agree (cached 2 minutes; a recorded lock changes the key)."""
+    e = _entry(league)
+    inp = _inputs()
+    lg = _league(league, week, ttl=0 if fresh else 120)
+
+    def build():
+        try:
+            return S.build_bundle(e["league_id"], inp, roster, week, n_sim=sims, policy=policy, league=lg)
+        except ValueError as err:
+            raise HTTPException(400, str(err))
+    key = ("league", "nba", "bundle", league, roster, week, sims, policy, len(locks_mod.load_locks(week)))
+    if fresh:
+        state.clear("league")
+    return state.cached(key, 120, build)
+
+
+def _memo(b: S.WeekBundle, name: str, fn):
+    """Render a bundle's JSON once (the bundle itself is cached by `_bundle`)."""
+    out = b.__dict__.setdefault("_json", {})
+    if name not in out:
+        out[name] = fn()
+    return out[name]
+
+
 @router.get("/lockin")
 def lockin(league: str, roster: str | None = None, week: int | None = None, sims: int = Query(S.N_SIM, ge=100, le=2000),
            policy: str = Query("rollout", pattern="^(rollout|ev|never|first)$"), fresh: bool = False):
     """Lock-in advice for `roster` (default: the roster of the saved Sleeper username) against this week's
     opponent: P(win), per-slot lock state, LOCK/WAIT calls with the numbers behind them, the recommended lineup for
     the next game day, upcoming games per player, and warnings about everything that was inferred or missing."""
+    _, week = _when(None, week)
+    b = _bundle(league, roster, week, sims, policy, fresh)
+    return _memo(b, "lockin", lambda: state.clean(S.lockin_from(b)))
+
+
+@router.get("/matchup")
+def matchup(league: str, roster: str | None = None, week: int | None = None,
+            sims: int = Query(S.N_SIM, ge=100, le=2000), fresh: bool = False):
+    """Both teams of this week's matchup side by side: slot states, banked scores, remaining games, week-total
+    distributions, P(win) (the same number as /lockin's headline) and a by-day timeline."""
+    _, week = _when(None, week)
+    b = _bundle(league, roster, week, sims, "rollout", fresh)
+    return _memo(b, "matchup", lambda: state.clean(matchup_report(b)))
+
+
+@router.get("/waivers")
+def waivers(league: str, roster: str | None = None, week: int | None = None,
+            sims: int = Query(S.N_SIM, ge=100, le=2000), fresh: bool = False):
+    """Free agents ranked for this roster: this-week change in P(win) / expected points and a points-only
+    rest-of-season value, with the three cheapest drops for each (docs/NBA_API.md). No FAAB prices."""
     e = _entry(league)
     _, week = _when(None, week)
+    b = _bundle(league, roster, week, sims, "rollout", fresh)
     inp = _inputs()
-    lg = _league(league, week, ttl=0 if fresh else 120)
 
     def build():
-        try:
-            return state.clean(S.build_lockin(e["league_id"], inp, roster, week, n_sim=sims, policy=policy, league=lg))
-        except ValueError as err:
-            raise HTTPException(400, str(err))
-    key = ("league", "nba", "lockin", league, roster, week, sims, policy, len(locks_mod.load_locks(week)))
-    if fresh:
-        state.clear("league")
-    return state.cached(key, 120, build)
+        ros = state.cached(("proj", "nba", "ros", week), 900, lambda: S.project_ros(inp, week))
+        drops = state.cached(("league", "nba", "drops", league, week), 300, lambda: S.drop_times(e["league_id"], week))
+        trend = state.cached(("league", "nba", "trending"), 300, sl.trending_adds)
+        return state.clean(S.build_waivers(b, inp, ros, drops, trend))
+    return _memo(b, "waivers", build)
 
 
 class LockIn(BaseModel):
