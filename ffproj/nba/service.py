@@ -27,15 +27,14 @@ N_SIM = 500
 USER_LEAGUE_SCORING = {"pts": 0.5, "reb": 1.0, "ast": 1.0, "stl": 2.0, "blk": 2.0, "to": -1.0, "tpm": 0.5, "dd": 1.0,
                        "td": 2.0, "bonus_pt_40p": 2.0, "bonus_pt_50p": 2.0, "ff": -2.0, "tf": -2.0}
 PRESETS = {
-    # Sleeper's stock NBA points league as best remembered (pts 1, reb 1.2, ast 1.5, stl 3, blk 3, to -1): a
-    # comparison default, not an official copy; saved leagues use their own scoring_settings.
-    "Sleeper Default": {"pts": 1.0, "reb": 1.2, "ast": 1.5, "stl": 3.0, "blk": 3.0, "to": -1.0},
+    # Only verified scoring: the user's league (checked against Sleeper's players_points). Add stock presets
+    # only once their numbers are checked against a real league, not from memory.
     "League": USER_LEAGUE_SCORING,
 }
 
 
 def preset(name: str | None) -> NbaScoring:
-    key = name if name in PRESETS else "Sleeper Default"
+    key = name if name in PRESETS else "League"
     s = sl.translate_scoring(PRESETS[key])
     s.name = key
     return s

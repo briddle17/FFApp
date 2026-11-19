@@ -1,7 +1,7 @@
 # Basketball API (`/api/nba`)
 
 Contract for the web app. Basketball is the sport id `nba` (`GET /api/sports` lists it: features `lockin`,
-`projections`, `players`, `leagues`; positions PG SG SF PF C; scoring presets "Sleeper Default" and "League").
+`projections`, `players`, `leagues`; positions PG SG SF PF C; scoring preset "League").
 The engine behind it is described in `docs/METHODOLOGY.md` (section 14) and `ffproj/nba/`.
 
 Conventions: JSON never carries NaN (null instead); dates are US Eastern; times are naive ISO strings in US

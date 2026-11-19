@@ -60,7 +60,7 @@ NBA = Sport(
     id="nba", name="Basketball", icon="dribbble",   # the web app falls back to its default icon for names it lacks
     positions=["PG", "SG", "SF", "PF", "C"],
     lineup_positions=["PG", "SG", "SF", "PF", "C"],
-    scoring_presets=["Sleeper Default", "League"],
+    scoring_presets=["League"],
     features=["lockin", "projections", "players", "leagues"],
     first_season=2019,
     current=_nba_current,

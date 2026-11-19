@@ -62,7 +62,7 @@ def test_projections_contract(client):
         assert k in row
     # p1's future game scores 24 points x 0.5 = 12.0 each; p2 is Questionable: still the same sample
     assert row["proj"] == pytest.approx(12.0) and row["pass_att"] is None
-    assert client.get("/api/nba/projections", params={"scoring": "Sleeper Default"}).status_code == 200
+    assert client.get("/api/nba/projections", params={"scoring": "League"}).status_code == 200
 
 
 def test_player_detail(client):
