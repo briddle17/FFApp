@@ -12,7 +12,7 @@ from ffproj import __version__
 from ffproj.config import ROOT
 
 from . import alerts_job
-from .routers import meta, nfl
+from .routers import meta, nba, nfl
 
 
 @asynccontextmanager
@@ -26,7 +26,8 @@ app = FastAPI(title="FFApp", version=__version__, lifespan=lifespan)
 app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
                    allow_methods=["*"], allow_headers=["*"])
 app.include_router(meta.router)
-app.include_router(nfl.router)  # new sports: add their router here and an entry in ffproj/sports.py
+app.include_router(nfl.router)
+app.include_router(nba.router)  # new sports: add their router here and an entry in ffproj/sports.py
 
 DIST = ROOT / "web" / "dist"
 if DIST.exists():

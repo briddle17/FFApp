@@ -45,6 +45,8 @@ def check() -> dict:
         by_player = {}
         errors.append(f"ESPN injury feed unavailable: {err}")
     for e in settings.load().get("leagues", []):
+        if e.get("sport", "nfl") != "nfl":
+            continue   # other sports' leagues (basketball) have their own engine and no pre-kickoff alerts
         key = settings.league_key(e)
         try:
             lg = nfl._league(key, season, week, ttl=LINEUP_TTL)

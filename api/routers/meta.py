@@ -72,8 +72,9 @@ def add_league(body: LeagueIn):
         entry.update(espn_s2=body.espn_s2, swid=body.swid)
     settings.add_league(entry)
     state.clear("league")
-    from api import alerts_job
-    alerts_job.warm_league(settings.league_key(entry))  # Receipts are graded before the page is first opened
+    if body.sport == "nfl":
+        from api import alerts_job
+        alerts_job.warm_league(settings.league_key(entry))  # Receipts are graded before the page is first opened
     return _settings_view()
 
 
