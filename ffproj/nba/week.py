@@ -382,7 +382,8 @@ def _slot_rows(tw: TeamWeek, league: NbaLeague, lineup: dict | None = None) -> l
         pw = by_slot.get(i)
         if pw is None:
             rows.append({"index": i, "slot": slot, "player": None, "state": "empty", "credited": None,
-                         "locked_game": None, "games": [], "lock_question": None, "notes": []})
+                         "locked_game": None, "games": [], "lock_question": None,
+                         "lock_question_applies": False, "notes": []})
             continue
         started = [r for r in pw.games if r.started]
         if pw.lock:
@@ -403,7 +404,7 @@ def _slot_rows(tw: TeamWeek, league: NbaLeague, lineup: dict | None = None) -> l
                                                     "confidence": pw.lock["confidence"], "inferred": pw.lock["source"] == "inferred",
                                                     "note": pw.lock["note"]},
             "games": [_game_json(r) for r in pw.games],
-            "lock_question": pw.question, "notes": pw.notes})
+            "lock_question": pw.question, "lock_question_applies": pw.question is not None, "notes": pw.notes})
     return rows
 
 
@@ -411,7 +412,7 @@ def lockin_report(league: NbaLeague, me: TeamWeek, opp: TeamWeek, week: int, now
                   freshness: dict | None = None, policy: str = "rollout") -> dict:
     """The advisor output for `me` vs `opp` as JSON-ready data (docs/NBA_API.md)."""
     t0 = time.time()
-    adv = lockin.advise(me.state, opp.state, policy=policy)
+    adv = lockin.advise(me.state, opp.state, policy=policy, names={pw.pid: pw.name for pw in me.players.values()})
     name = {pw.pid: pw for pw in me.players.values()}
     recs = []
     for a in adv.locks:
@@ -419,7 +420,12 @@ def lockin_report(league: NbaLeague, me: TeamWeek, opp: TeamWeek, week: int, now
         rec = pw.games[a.game_idx]
         recs.append({"slot_index": pw.slot_idx, "slot": pw.slot, "player_id": a.pid, "name": pw.name,
                      "game": _game_json(rec), "score": round(a.score, 1), "action": a.action,
-                     "ev_action": a.ev_action, "p_win_lock": round(a.p_win_lock, 4),
+                     "ev_action": a.ev_action, "threshold_action": a.thr_action,
+                     "bench_option": None if a.alt_pid is None else {
+                         "player_id": a.alt_pid, "name": name[a.alt_pid].name if a.alt_pid in name else a.alt_pid,
+                         "mean": round(a.alt_mean, 1), "tip": a.alt_day.isoformat(timespec="minutes")},
+                     "lock_question_applies": pw.question is not None, "lock_question": pw.question,
+                     "p_win_lock": round(a.p_win_lock, 4),
                      "p_win_wait": round(a.p_win_wait, 4), "p_win_defer": round(a.p_win_defer, 4),
                      "ev_lock": round(a.ev_lock, 2), "ev_wait": round(a.ev_wait, 2), "v_next": round(a.v_next, 2),
                      "deadline": None if a.deadline is None else a.deadline.isoformat(timespec="minutes"),

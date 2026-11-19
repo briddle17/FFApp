@@ -138,3 +138,35 @@ def test_speed_and_sanity():
     assert 0.0 <= adv.p_win <= 1.0 and adv.total["mean"] > 200
     for a in adv.locks:
         assert a.action in ("LOCK", "WAIT")
+
+
+def test_bench_option_makes_wait_beat_a_good_lock_and_reason_says_so():
+    # A banked 21 (threshold 14 if he plays on) but a bench PG projects 24 in a later game: releasing the slot
+    # lets the bench player use it. The single-player threshold says LOCK, the plan says WAIT.
+    n = 200
+    a = Player("A", ("PG",), [Game(tip(0), "final", points=21.0, started=True, slot=0), fut(2, 10, n), fut(3, 14, n)])
+    b = Player("B", ("PG",), [fut(3, 24, n)])
+    state = WeekState([a, b], tip(1), {}, ("PG",))
+    adv = advise(state, np.full(n, 23.0), names={"A": "Ann", "B": "Bea"})
+    c = adv.locks[0]
+    assert c.thr_action == "LOCK" and c.v_next == 14.0 and c.action == "WAIT" and c.ev_action == "WAIT"
+    assert c.alt_pid == "B" and c.alt_mean == 24.0 and c.ev_wait > c.ev_lock
+    assert "frees this slot for Bea" in c.reason and "Don't lock 21.0" in c.reason
+
+
+def test_headline_equals_every_cards_recommended_branch():
+    # three pending players, shared slots: the headline P(win) is the full plan's, and each card's recommended
+    # branch (evaluated with all other cards at their final call, same random numbers) equals it
+    rng = np.random.default_rng(3)
+    n = 400
+    pl = []
+    for k, pts in enumerate((26.0, 19.0, 22.0)):
+        pl.append(Player(f"P{k}", ("PG", "SG"), [Game(tip(0), "final", points=pts, started=True, slot=k),
+                                                  Game(tip(2 + k), "future", samples=rng.normal(20, 8, n))]))
+    pl.append(Player("B", ("PG", "SG"), [Game(tip(3), "future", samples=rng.normal(24, 9, n))]))
+    state = WeekState(pl, tip(1), {}, ("PG", "SG", "G"))
+    adv = advise(state, rng.normal(62, 14, n))
+    assert len(adv.locks) == 3
+    for c in adv.locks:
+        chosen = c.p_win_lock if c.action == "LOCK" else c.p_win_wait
+        assert abs(chosen - adv.p_win) < 1e-9

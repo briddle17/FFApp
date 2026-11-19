@@ -100,8 +100,12 @@ class LockAdvice:
     ev_lock: float
     ev_wait: float
     v_next: float
-    ev_action: str
+    ev_action: str                    # what maximizing expected WEEK points says (bench players included)
     reason: str
+    thr_action: str = ""              # the single-player threshold rule: LOCK iff score >= v_next
+    alt_pid: str | None = None        # best bench option that waiting frees this slot for
+    alt_mean: float | None = None
+    alt_day: dt.datetime | None = None
 
 
 @dataclass
@@ -421,9 +425,56 @@ def _opp_totals(opp, n):
     return a[:n]
 
 
+def _alt(tm: _Team, i: int):
+    """The best other player who could use pending player i's slot if it is released: eligible, not locked, not
+    pending and not already started in a live game, with a future game. Returns (pid, mean of his best game, tip)
+    or None. This is the opportunity cost the single-player threshold V ignores."""
+    s = tm.init_pend[i][0]
+    best = None
+    for j in range(tm.P):
+        if j == i or j in tm.res or not (tm.sl.elig[j] >> s & 1) or not tm.gx[j]:
+            continue
+        k = max(range(len(tm.gx[j])), key=lambda g: tm.gx[j][g].mean())
+        m = float(tm.gx[j][k].mean())
+        if best is None or m > best[1]:
+            best = (tm.pids[j], m, tm.gtip[j][k])
+    return best
+
+
+def _when(t: dt.datetime) -> str:
+    return f"{t:%a} {t.hour % 12 or 12}:{t:%M} {'AM' if t.hour < 12 else 'PM'}"
+
+
+def plain_reason(name: str, S: float, v_next: float, action: str, p_lock: float, p_wait: float, ev_lock: float,
+                 ev_wait: float, dl, alt_name: str | None, alt_mean: float | None, alt_tip) -> str:
+    """The recommendation in plain English (every number comes from the simulation)."""
+    if dl is None:
+        return (f"Lock {S:.1f}: {name} has no games left this week, so there is nothing to wait for and locking "
+                "keeps the slot's score.")
+    pl, pw = f"{p_lock:.0%}", f"{p_wait:.0%}"
+    tail = f" Decide before {_when(dl)}."
+    if action == "LOCK":
+        why = (f"{S:.1f} beats the {v_next:.1f} he is expected to be worth if you wait" if S >= v_next else
+               f"He is expected to be worth {v_next:.1f} if you wait, but taking the sure {S:.1f} fits your "
+               "position better")
+        chance = (f"locking raises your win chance from {pw} to {pl}." if p_lock - p_wait > 0.005 else
+                  f"the win chances are about the same ({pl} locking vs {pw} waiting).")
+        return f"Lock {S:.1f}. {why}; {chance}{tail}"
+    if alt_name and ev_wait > ev_lock + 0.05:
+        return (f"Don't lock {S:.1f}. Waiting frees this slot for {alt_name}, who is projected for {alt_mean:.1f} "
+                f"on {_when(alt_tip)}, and the slot is then worth about {ev_wait - ev_lock:.1f} more points than "
+                f"banking {S:.1f}; your win chance goes from {pl} (lock) to {pw} (wait).{tail}")
+    if S < v_next:
+        return (f"Don't lock {S:.1f}: he is expected to be worth {v_next:.1f} if he plays on. Waiting moves your "
+                f"win chance from {pl} to {pw}.{tail}")
+    return (f"Don't lock {S:.1f}. It beats the {v_next:.1f} he is expected to be worth, but you need upside to win "
+            f"this week, and waiting moves your win chance from {pl} to {pw}.{tail}")
+
+
 def advise(state: WeekState, opponent, policy: str = "rollout", rule7: str = "started",
-           end_fill: bool = True, tie_tol: float = 1e-3) -> Advice:
-    """See module docstring. policy: "rollout" (win-prob lookahead), "ev" (threshold), "never", "first"."""
+           end_fill: bool = True, tie_tol: float = 1e-3, names: dict | None = None) -> Advice:
+    """See module docstring. policy: "rollout" (win-prob lookahead), "ev" (threshold), "never", "first".
+    `names`: {pid: display name} for the plain-English reasons."""
     first = [g for p in state.players for g in p.games if g.samples is not None]
     n = len(first[0].samples) if first else (len(opponent) if not isinstance(opponent, WeekState) else 1)
     mode = {"rollout": "ev", "ev": "ev", "never": "never", "first": "first"}[policy]
@@ -431,35 +482,64 @@ def advise(state: WeekState, opponent, policy: str = "rollout", rule7: str = "st
     opp = _opp_totals(opponent, n)
     kw = dict(rule7=rule7, end_fill=end_fill)
     pend_ids = sorted(tm.init_pend, key=lambda i: tm.gdays[i][0] if tm.gdays[i] else BIG)
-    decisions, advs = {}, []
-    for i in pend_ids:
+    def card(i, others):
+        """Evaluate pending player i's branches with every other pending decision fixed at `others`."""
         pid = tm.pids[i]
-        s, S = tm.init_pend[i]
+        s_, S = tm.init_pend[i]
         v_next = float(tm.vtab("ev")[i][0]) if tm.gdays[i] else 0.0
-        ev_action = "LOCK" if S >= v_next else "WAIT"
+        thr_action = "LOCK" if S >= v_next else "WAIT"
         res = {}
         for name, dec in (("lock", "lock"), ("wait", "release"), ("defer", "defer")):
-            t = _run(tm, mode, {**decisions, pid: dec}, **kw)
+            t = _run(tm, mode, {**others, pid: dec}, **kw)
             res[name] = (win_prob(t, opp), float(t.mean()))
+        # expected week points, bench included: releasing the slot lets a bench player use it, which the
+        # single-player threshold cannot see
+        ev_action = "LOCK" if res["lock"][1] >= res["wait"][1] else "WAIT"
         if policy == "rollout":
             diff = res["lock"][0] - res["wait"][0]
             action = ev_action if abs(diff) < tie_tol else ("LOCK" if diff > 0 else "WAIT")
         elif policy == "ev":
-            action = ev_action
+            action = thr_action
         else:
             action = "LOCK" if policy == "first" else "WAIT"
-        decisions[pid] = "lock" if action == "LOCK" else "release"
+        return res, action, ev_action, thr_action, v_next, S
+
+    # pass 1: sequential in deadline order (earlier answers fixed, later pending players on the base policy);
+    # then up to 3 more passes with ALL other cards at their current recommendation until nothing changes, so each
+    # card's recommended branch is evaluated inside the final plan
+    decisions = {}
+    for i in pend_ids:
+        _, action, *_ = card(i, decisions)
+        decisions[tm.pids[i]] = "lock" if action == "LOCK" else "release"
+    for _ in range(3):
+        changed = False
+        for i in pend_ids:
+            pid = tm.pids[i]
+            others = {k: v for k, v in decisions.items() if k != pid}
+            _, action, *_ = card(i, others)
+            new_dec = "lock" if action == "LOCK" else "release"
+            if new_dec != decisions[pid]:
+                decisions[pid], changed = new_dec, True
+        if not changed:
+            break
+    advs = []
+    for i in pend_ids:
+        pid = tm.pids[i]
+        res, action, ev_action, thr_action, v_next, S = card(i, {k: v for k, v in decisions.items() if k != pid})
+        if ("lock" if action == "LOCK" else "release") != decisions[pid]:
+            action = "LOCK" if decisions[pid] == "lock" else "WAIT"     # a capped, oscillating pair: keep the plan
         game_idx = max(k for k, g in enumerate(state.players[i].games) if g.status == "final")
         dl = tm.gtip[i][0] if tm.gdays[i] else None
-        reason = (f"Banked {S:.1f} vs value of playing on {v_next:.1f} (EV threshold -> {ev_action}). "
-                  f"P(win) lock {res['lock'][0]:.1%} vs wait {res['wait'][0]:.1%}; expected week points "
-                  f"{res['lock'][1]:.1f} vs {res['wait'][1]:.1f}. ")
-        if dl is None:
-            reason += "No games left: nothing to wait for, locking secures the slot."
-        else:
-            reason += f"Deadline {dl:%a %H:%M}; deciding later (defer) gives {res['defer'][0]:.1%}."
+        alt = _alt(tm, i) if tm.gdays[i] else None
+        nm = (names or {}).get(pid, pid)
+        reason = plain_reason(nm, S, v_next, action, res["lock"][0], res["wait"][0], res["lock"][1], res["wait"][1],
+                              dl, None if alt is None else (names or {}).get(alt[0], alt[0]),
+                              None if alt is None else alt[1], None if alt is None else alt[2])
         advs.append(LockAdvice(pid, game_idx, S, dl, action, res["lock"][0], res["wait"][0], res["defer"][0],
-                               res["lock"][1], res["wait"][1], v_next, ev_action, reason))
+                               res["lock"][1], res["wait"][1], v_next, ev_action, reason, thr_action,
+                               None if alt is None else alt[0], None if alt is None else alt[1],
+                               None if alt is None else alt[2]))
+    plan = _run(tm, mode, decisions, **kw)          # the whole recommended plan, same random numbers
     # lineup / projection under the recommendations (pending players with later deadlines stay reserved)
     next_dd = min((g[0] for g in tm.gdays if g), default=None)
     dec2 = {}
@@ -474,5 +554,4 @@ def advise(state: WeekState, opponent, policy: str = "rollout", rule7: str = "st
         rows, counts = np.unique(trace["slot"], axis=0, return_counts=True)
         row = rows[np.argmax(counts)]
         lineup = {int(s): tm.pids[p] for p, s in enumerate(row) if s >= 0}
-    return Advice(advs, lineup, tm.days[0] if tm.days else None, win_prob(totals, opp), _summ(totals),
-                  _summ(opp))
+    return Advice(advs, lineup, tm.days[0] if tm.days else None, win_prob(plan, opp), _summ(plan), _summ(opp))
