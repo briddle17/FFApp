@@ -277,6 +277,136 @@ for (const p of PAGES) {
   add("shell", "10 Escape closes sport popover, focus returns", "1280", "light", closed2 && back2, `closed ${closed2}; focus back ${back2}`);
   await ctx.close();
 }
+// ---- 11 Lock-In redesign states: decide-now strip, rule headline, undo toast, live slot, injury chip, plain words.
+// The API responses are real; the states the real league is not in right now (a live game, an injury with news and a
+// minutes limit, a stale injury feed) are mocked on top of them. POST / DELETE of locks are always mocked, so these
+// checks never write to the journal.
+if (!filter || "lockin".includes(filter) || "matchup".includes(filter) || "waivers".includes(filter) || "leagues".includes(filter) || "states".includes(filter)) {
+  const lockRe = /\/api\/nba\/lockin(\?|$)/;
+  const mutateLockin = (fn) => async (r) => { const j = await (await r.fetch()).json(); fn(j); await r.fulfill({ json: j }); };
+  const newPage = async (w = 390, h = 844, theme = "light") => { const ctx = await ctxFor(browser, w, h, theme); const page = await ctx.newPage(); return { ctx, page }; };
+  const minsAgo = (m) => new Date(Date.now() - m * 60_000).toISOString().replace(/\.\d+Z$/, "Z");
+  const LOCKIN = { id: "lockin", path: "/nba/lockin", ready: "Lock decisions|Nothing to lock" };
+  const wants = (id) => !filter || id.includes(filter) || "states".includes(filter);
+
+  if (wants("lockin")) {
+    // 11a decide-now strip: one row per call, next deadline, tap scrolls to the card
+    {
+      const { ctx, page } = await newPage();
+      const recs = [];
+      await page.route(lockRe, mutateLockin((j) => recs.push(...j.recommendations)));
+      await load(page, LOCKIN);
+      const strip = await page.evaluate(() => {
+        const el = document.querySelector("[data-testid=decide-now]");
+        return el ? { rows: el.querySelectorAll("ul a").length, text: el.innerText } : null;
+      });
+      let detail = strip ? `${strip.rows} rows for ${recs.length} calls` : "no strip";
+      let pass = !!strip && strip.rows === recs.length && /Next deadline|No game left/.test(strip.text) && /LOCK|WAIT/.test(strip.text);
+      if (pass && strip.rows > 0) {
+        await page.locator("[data-testid=decide-now] ul a").last().click();
+        await page.waitForTimeout(900);
+        const vis = await page.evaluate(() => { const a = document.activeElement; const r = a?.getBoundingClientRect(); return { id: a?.id ?? "", inView: !!r && r.top >= 0 && r.top < window.innerHeight }; });
+        pass = /^decision-/.test(vis.id) && vis.inView;
+        detail += `; tap -> focus ${vis.id || "none"} in view ${vis.inView}`;
+      }
+      add("lockin", "11 decide-now strip", "390", "light", pass, detail);
+      // headline rule on every visible card, the win-chance change said once per card
+      const cards = await page.evaluate(() => [...document.querySelectorAll("[id^=decision-]")].filter((c) => c.offsetParent).map((c) => ({ rule: /Lock only at [\d.]+ or more/.test(c.innerText), chance: (c.innerText.match(/points of win chance|about the same/g) ?? []).length })));
+      add("lockin", "11 rule headline + one chance line", "390", "light", cards.length > 0 && cards.every((c) => c.rule && c.chance === 1), `${cards.length} cards, ${cards.filter((c) => !c.rule).length} without the rule, ${cards.filter((c) => c.chance !== 1).length} without exactly one chance line`);
+      const words = await page.evaluate(() => document.querySelector("[data-testid=win-words]")?.innerText ?? "");
+      add("lockin", "11 headline in words", "390", "light", /\d+% chance to win: you would win (about \d+ weeks? in 10|almost|fewer|nearly)/.test(words), words);
+      await ctx.close();
+    }
+
+    // 11b undo toast: "I already locked this" -> toast with Undo -> DELETE is sent
+    {
+      const { ctx, page } = await newPage();
+      const calls = [];
+      await page.route(/\/api\/nba\/lockin\/lock/, async (r) => {
+        const req = r.request(); calls.push(`${req.method()} ${new URL(req.url()).search}`);
+        await r.fulfill({ json: req.method() === "DELETE" ? { ok: true, removed: [{ week: 5, slot: "PG:0", player_id: "x", game_date: "2026-11-16", points: 1 }] } : { ok: true, lock: { week: 5, slot: "PG:0", player_id: "x", game_date: "2026-11-16", points: 1 } } });
+      });
+      // every deadline an hour away, so no group is collapsed
+      await page.route(lockRe, mutateLockin((j) => { for (const r of j.recommendations) if (r.deadline) r.deadline = new Date(new Date(j.now.slice(0, 16) + "Z").getTime() + 3600_000).toISOString().slice(0, 16); }));
+      await load(page, LOCKIN);
+      const btn = page.getByRole("button", { name: "I already locked this" }).first();
+      let pass = false, detail = "";
+      if (await btn.count()) {
+        await btn.click();
+        const toast = page.locator("[data-testid=undo-toast]");
+        await toast.waitFor({ timeout: 5000 }).catch(() => {});
+        const shown = (await toast.count()) > 0 && /Recorded .* as locked/.test(await toast.innerText());
+        const undoBtn = toast.getByRole("button", { name: "Undo" });
+        const size = await undoBtn.boundingBox();
+        await undoBtn.click().catch(() => {});
+        await page.waitForTimeout(700);
+        const undone = calls.some((c) => c.startsWith("DELETE") && /player_id=/.test(c));
+        pass = shown && undone && !!size && size.height >= 43.5;
+        detail = `toast ${shown}; undo button ${size ? Math.round(size.height) : "?"}px; calls ${calls.join(" | ")}`;
+      } else detail = "no lock button (nothing to lock)";
+      add("lockin", "11 undo toast", "390", "light", pass, detail);
+      await ctx.close();
+    }
+
+    // 11c live slot, injury chip with news, amber stale injury line, data age, unmatched notice (mocked on the real response)
+    {
+      const { ctx, page } = await newPage();
+      await page.route(lockRe, mutateLockin((j) => {
+        const s = j.slots.find((x) => x.player);
+        s.state = "live"; s.locked_game = null; s.credited = 12.5;
+        s.games = [{ game_id: "live1", date: j.now.slice(0, 10), tip: j.now, opp: "MIA", home: true, status: "live", points: null, started: true, partial: 12.5, frac_left: 0.41, p_play: 1, proj: { mean: 31.2, p10: 22, p90: 40 } }];
+        s.player = { ...s.player, injury: "GTD", injury_info: { status_label: "Game-time decision", status: "gtd", detail: "Right hip soreness", body_part: "Hip", return_date: null, news: "Listed questionable for tonight with right hip soreness.", news_time: minsAgo(12), source: "espn", source_label: "ESPN", reason: "NBA injury report lists him questionable", minutes_cap: { cap: 24, games: 1, why: "minutes restriction" } } };
+        j.injury_updated_at = minsAgo(45); j.injury_stale = false;
+        j.unmatched = { rostered: ["Test Rookie"], free_agents: [], n_rostered: 1, n_free_agents: 0 };
+        j.freshness.age_seconds = 130;
+      }));
+      await load(page, LOCKIN);
+      const t = await page.evaluate(() => ({
+        live: document.querySelector("[data-testid=live-slot]")?.innerText ?? "",
+        news: document.querySelector("[data-testid=injury-news]")?.innerText ?? "",
+        main: document.querySelector("main")?.innerText ?? "",
+        freshWarn: (() => { const e = document.querySelector("[data-testid=injury-fresh]"); return e ? { text: e.innerText, amber: /text-warn/.test(e.className) } : null; })(),
+        age: document.querySelector("[data-testid=data-age]")?.innerText ?? "",
+      }));
+      add("lockin", "11 live slot: projected final + clock", "390", "light", /projected final 31\.2/.test(t.live) && /41% of the game left/.test(t.live) && /12\.5 so far/.test(t.live), t.live.replace(/\n/g, " "));
+      add("lockin", "11 injury chip + news line", "390", "light", /Game-time decision/.test(t.main) && !/\bGTD\b/.test(t.main) && /12 min ago/.test(t.news) && /minutes limit/.test(t.news), t.news.replace(/\n/g, " ").slice(0, 140));
+      add("lockin", "11 injury freshness amber after 30 min", "390", "light", !!t.freshWarn && t.freshWarn.amber && /Injury news updated 45 min ago/.test(t.freshWarn.text), JSON.stringify(t.freshWarn));
+      add("lockin", "11 data age from the server", "390", "light", /Numbers from (2|3) min ago/.test(t.age), t.age);
+      add("lockin", "11 unmatched notice", "390", "light", /1 player couldn't be matched to a projection: Test Rookie/.test(t.main), "");
+      await ctx.close();
+    }
+  }
+
+  // 11d matchup view switch and heading order; waivers sort statement; leagues format chip
+  if (wants("matchup")) {
+    const { ctx, page } = await newPage();
+    await load(page, { path: "/nba/matchup", ready: "How the week could go" });
+    const sw = await page.evaluate(() => { const g = document.querySelector("[role=group][aria-label='Which lineup to show']"); return g ? [...g.querySelectorAll("button")].map((b) => ({ t: b.innerText, h: Math.round(b.getBoundingClientRect().height) })) : null; });
+    const before = await page.evaluate(() => document.querySelectorAll("ul[aria-label$='starting slots']").length);
+    await page.getByRole("button", { name: "Both", exact: true }).click();
+    const both = await page.evaluate(() => document.querySelectorAll("ul[aria-label$='starting slots']").length);
+    const heads = await page.evaluate(() => [...document.querySelectorAll("main h1, main h2, main h3")].map((h) => +h.tagName[1]));
+    let skip = false; for (let i = 1; i < heads.length; i++) if (heads[i] - heads[i - 1] > 1) skip = true;
+    add("matchup", "11 You/Opponent/Both switch", "390", "light", !!sw && sw.length === 3 && sw.every((b) => b.h >= 44) && before === 1 && both === 2, `${JSON.stringify(sw)}; one side by default on a phone: ${before === 1}; both: ${both === 2}`);
+    add("matchup", "11 heading order", "390", "light", !skip, `levels ${heads.join("")}`);
+    await ctx.close();
+  }
+  if (wants("waivers")) {
+    const { ctx, page } = await newPage();
+    await load(page, { path: "/nba/waiver-wire", ready: "Free agents|Waiver" });
+    const t = await page.evaluate(() => document.querySelector("main")?.innerText ?? "");
+    add("waivers", "11 sort stated, one net headline", "390", "light", /sorted by net points/i.test(t) && /Net points, about 4 weeks/.test(t) && !/vs your best drop/.test(t) && !/loses about 0\.0/.test(t), "");
+    await ctx.close();
+  }
+  if (wants("leagues")) {
+    const { ctx, page } = await newPage();
+    await load(page, { path: "/leagues?sport=nba", ready: "Leagues" });
+    const t = await page.evaluate(() => document.querySelector("main")?.innerText ?? "");
+    add("leagues", "11 format chip", "390", "light", /Weekly lock-in/.test(t), "");
+    await ctx.close();
+  }
+}
+
 await browser.close();
 
 // ------------------------------------------------------------------ report

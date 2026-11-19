@@ -101,3 +101,38 @@ export const slug = (s: string) => s.replace(/[^a-z0-9]+/gi, "-").toLowerCase();
 /** API sentences into house style: true minus sign, "projected" rather than "expected". */
 export const tidy = (s: string | null | undefined): string =>
   (s ?? "").replace(/(^|[\s(])-(?=\d)/g, `$1${MINUS}`).replace(/\bexpected (points|pts)\b/gi, "projected $1");
+
+/** A win chance in words a person can picture: 0.3 -> "about 3 weeks in 10". */
+export function weeksInTen(p: N): string {
+  if (!ok(p)) return EM;
+  const n = Math.round(p * 10);
+  if (n <= 0) return p < 0.02 ? "almost never" : "fewer than 1 week in 10";
+  if (n >= 10) return p > 0.98 ? "almost every week" : "nearly 10 weeks in 10";
+  return `about ${n} ${n === 1 ? "week" : "weeks"} in 10`;
+}
+
+/** Whole points of win chance between two probabilities, e.g. 0.33 vs 0.20 -> 13. */
+export const pointsOfChance = (a: N, b: N) => (ok(a) && ok(b) ? Math.round((a - b) * 100) : null);
+
+/** Milliseconds since a UTC ISO timestamp ("...Z" or with an offset) at `now` (epoch ms); null when it is missing. */
+export function sinceUtc(iso: string | null | undefined, now: number): number | null {
+  if (!iso) return null;
+  const t = Date.parse(iso);
+  return Number.isFinite(t) ? Math.max(0, now - t) : null;
+}
+
+/** "2 min ago" for ages from a minute to days (ago() is for the "just now" end of the scale). */
+export function agoLong(ms: number): string {
+  const m = Math.round(ms / 60_000);
+  if (m < 1) return "just now";
+  if (m < 60) return `${m} min ago`;
+  const h = Math.round(m / 60);
+  if (h < 48) return `${h} h ago`;
+  return `${Math.round(h / 24)} days ago`;
+}
+
+/** Plain words for the injury code the older tables carry (used only when there is no injury_info). */
+export const INJURY_WORDS: Record<string, string> = {
+  GTD: "Game-time decision", DTD: "Day-to-day", IR: "Out (injured reserve)", Sus: "Suspended", SUS: "Suspended",
+  Q: "Questionable", D: "Doubtful", O: "Out", NA: "Not active", PUP: "Out (injury list)",
+};

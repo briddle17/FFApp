@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertCircle, CircleHelp, Clock, Lock, Radio, RotateCw, Swords, Timer, UserX } from "lucide-react";
@@ -6,16 +6,16 @@ import { CartesianGrid, Line, LineChart, ReferenceLine, ResponsiveContainer, XAx
 import { api } from "@/lib/api";
 import { useApp } from "@/app/context";
 import type { NbaMatchupResponse, NbaMatchupSide, NbaMatchupSlot, NbaMatchupState, NbaOpponentPending, NbaTimelineRow } from "@/lib/types";
-import { EM, d1, fmtDay, fmtTip, fmtWeekday, int, p1, rangeTxt, tidy, winPct, useNbaLeague } from "@/lib/nba";
+import { EM, d1, fmtDay, fmtTip, fmtWeekday, int, p1, rangeTxt, tidy, weeksInTen, winPct, useMedia, useNbaLeague } from "@/lib/nba";
 import { cn } from "@/lib/cn";
 import { useTitle } from "@/lib/useTitle";
 import { Badge, Card, SectionTitle } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
 import { EmptyState } from "@/components/ui/States";
 import { PageHeader } from "@/components/ui/PageHeader";
-import { InjuryTag, PositionChip } from "@/components/player";
+import { PositionChip } from "@/components/player";
 import { SideDot, WinProbabilityBar } from "@/components/stats";
-import { BlockSkeleton, DataStatus, NbaError, NbaNoLeague } from "@/components/nba";
+import { BlockSkeleton, DataStatus, InjuryChip, InjuryNews, NbaError, NbaNoLeague, UnmatchedNotice, ViewSwitch, injuryInfoOf } from "@/components/nba";
 
 // ------------------------------------------------------------------ slot state in plain words (always icon + text)
 
@@ -43,7 +43,11 @@ function SlotDetail({ s, mine }: { s: NbaMatchupSlot; mine: boolean }) {
   if (s.state === "locked" && s.locked_game) {
     bits.push(`${s.locked_game.source === "inferred" ? "Inferred lock" : "Lock you recorded"}${s.locked_game.opp ? `, vs ${s.locked_game.opp}` : ""}`);
   }
-  if (s.state === "live" && live) bits.push(live.partial != null ? `${p1(live.partial)} so far vs ${live.opp}` : `vs ${live.opp}, awaiting box score`);
+  if (s.state === "live" && live) {
+    bits.push(live.partial != null ? `${p1(live.partial)} so far vs ${live.opp}` : `vs ${live.opp}, awaiting box score`);
+    if (live.proj) bits.push(`projected final ${p1(live.proj.mean)}`);
+    if (live.frac_left != null) bits.push(`about ${Math.round(live.frac_left * 100)}% of the game left`);
+  }
   if (s.state !== "live" && next) {
     bits.push(`Next: ${fmtTip(next.tip)} ${next.home ? "vs" : "@"} ${next.opp}${next.proj ? `, projected ${p1(next.proj.mean)}` : ""}`);
     if (more > 0) bits.push(`${more} more ${more === 1 ? "game" : "games"} after`);
@@ -79,10 +83,11 @@ function SlotRow({ s, mine }: { s: NbaMatchupSlot; mine: boolean }) {
             </Link>
           ) : <span className="text-sm font-semibold italic text-muted">Nobody in this slot</span>}
           {s.player?.team && <span className="text-[12px] text-muted">{s.player.team}</span>}
-          {s.player && <InjuryTag status={s.player.injury} />}
+          {s.player && <InjuryChip info={injuryInfoOf(s.player)} legacy={s.player.injury} />}
         </div>
         <Badge tone={st.tone} className="mt-0.5"><Icon className="size-3" aria-hidden />{st.label}</Badge>
         <div className="mt-1.5"><SlotDetail s={s} mine={mine} /></div>
+        {s.player && <InjuryNews info={injuryInfoOf(s.player)} className="mt-1.5" />}
       </div>
       <div className="text-right">
         <div className="num text-lg font-bold leading-tight">{hasScore ? p1(s.banked) : EM}</div>
@@ -296,7 +301,6 @@ function Timeline({ d }: { d: NbaMatchupResponse }) {
 // ------------------------------------------------------------------ hero
 
 function Hero({ d }: { d: NbaMatchupResponse }) {
-  const wins = Math.round(d.p_win * 10);
   const gap = d.me.banked - d.opponent.banked;
   return (
     <Card className="mb-5">
@@ -307,7 +311,7 @@ function Hero({ d }: { d: NbaMatchupResponse }) {
       </div>
       <WinProbabilityBar fmt={winPct} a={{ label: d.me.name, win: d.p_win }} b={{ label: d.opponent.name, win: 1 - d.p_win }} />
       <p className="mt-3 text-sm">
-        <span className="num font-bold">{winPct(d.p_win)}</span> chance to win. If this week were played 10 times, you would win about {wins}.
+        <span className="num font-bold">{winPct(d.p_win)}</span> chance to win: you would win {weeksInTen(d.p_win)}.
       </p>
       <p className="mt-1 text-[12px] text-muted">
         <span className="num">{d.freshness.n_sim}</span> simulated weeks, using the lock calls from the Lock-In page for you and our best guess at his.
@@ -338,6 +342,10 @@ export default function NbaMatchup() {
     onSuccess: (data) => qc.setQueryData(["nba-matchup", league, week], data),
   });
   const d = q.data;
+  // Both lineups stacked made this page 12,000 px tall on a phone: show one side at a time there.
+  const phone = useMedia("(max-width: 1023px)");
+  const [picked, setPicked] = useState<"you" | "opp" | "both" | null>(null);
+  const view = picked ?? (phone ? "you" : "both");
 
   const header = (
     <PageHeader
@@ -365,10 +373,22 @@ export default function NbaMatchup() {
         <>
           <DataStatus q={q} />
           <Hero d={d} />
-          <div className="mb-6 grid gap-4 lg:grid-cols-2">
-            <TeamCard side={d.me} mine label="You" />
-            <TeamCard side={d.opponent} mine={false} label="Opponent" />
-          </div>
+          <UnmatchedNotice unmatched={d.unmatched} className="mb-4" />
+          <section className="mb-6" aria-labelledby="lineups-h">
+            <SectionTitle
+              title={<span id="lineups-h">Lineups</span>}
+              actions={(
+                <ViewSwitch
+                  label="Which lineup to show" value={view} onChange={setPicked}
+                  options={[{ value: "you", label: "You" }, { value: "opp", label: "Opponent" }, { value: "both", label: "Both" }]}
+                />
+              )}
+            />
+            <div className={cn("grid gap-4", view === "both" && "lg:grid-cols-2")}>
+              {view !== "opp" && <TeamCard side={d.me} mine label="You" />}
+              {view !== "you" && <TeamCard side={d.opponent} mine={false} label="Opponent" />}
+            </div>
+          </section>
           <Pending list={d.opponent.pending ?? []} name={d.opponent.name} now={d.now} />
           <Timeline d={d} />
           <details className="mb-8 rounded-xl border border-line bg-surface px-4 py-3 text-[12px] text-muted">

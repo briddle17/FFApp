@@ -345,9 +345,14 @@ def _drop_reason(pw, dm, ros, keep, keep_ros) -> str:
     inj = (f" Note: he is listed {pw.injury}; his value counts only the games the model expects him to play, and a "
            "cut throws away whatever he would fetch in a trade (not priced)." if pw.injury and pw.injury not in (
                "Questionable", "Probable") else "")
+    def cost(x: float) -> str:        # "loses about 0.0" reads like a computation error: say it plainly
+        return "nothing" if x < 0.05 else f"about {x:.1f} points"
+    if keep < 0.05 and keep_ros < 0.05:
+        loses = "cutting him costs you nothing, this week or later"
+    else:
+        loses = f"cutting him costs you {cost(keep)} this week and {cost(keep_ros)} over {ROS_WEEKS} weeks"
     return (f"{pw.name} is the cheapest cut for this add: the swap is {dm:+.1f} expected points this week and "
-            f"{ros:+.1f} over the next {ROS_WEEKS} weeks; without him your lineup loses about {keep:.1f} "
-            f"this week and {keep_ros:.1f} over {ROS_WEEKS} weeks." + inj)
+            f"{ros:+.1f} over the next {ROS_WEEKS} weeks; {loses}." + inj)
 
 
 def lockin_team(code):
