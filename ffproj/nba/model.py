@@ -59,10 +59,14 @@ SCORING_VOL = ("fga", "tpa", "fta")
 POS = {"G": "G", "PG": "G", "SG": "G", "F": "F", "SF": "F", "PF": "F", "C": "C"}
 MIN_FEATS = ["m0", "m1", "m2", "st", "b2b", "rest2", "home", "miss_short", "miss_long", "back1", "back2",
              "early", "early_m"]
-PLAY_FEATS = ["pe6", "pe20", "m1", "st", "b2b", "rest2", "lcm", "back1", "early"]
+CM_FLAGS = ("cm1", "cm2", "cm3", "cm47", "cm8", "cm20")      # current absence streak: 1, 2, 3, 4-7, 8+, 20+ games
+PLAY_FEATS = (["pe6", "pe20", "m1", "st", "b2b", "rest2", "lcm", "back1", "early"]
+              + list(CM_FLAGS) + ["srl", "b2b_m", "b2b_ok", "late"]
+              + [c + "_m" for c in CM_FLAGS] + [c + "_p" for c in CM_FLAGS])
+LATE_GAMES = 65              # team games played: the stretch where stars sit (rest, tanking, nursing)
 EARLY_TAU = 6.0              # team games; early = exp(-games played this season / tau), see build_state
 BLOW_FEATS = ["bw", "bw_m", "bl", "bl_m"]   # blowout terms of the minutes model (realised margin in training)
-MODEL_VER = 2                # bump when Params / feature layout changes: older cached fits are refitted
+MODEL_VER = 3                # bump when Params / feature layout changes: older cached fits are refitted
 HL_TEAM = 20.0               # half-life (team games) of the points-for / points-against form
 SD_MARGIN = 13.4             # sd of (final margin - line); research/nba2/games.py (8,500 games, 2019-20..2026-27)
 SD_PACE = 0.04               # sd of the shared per-game log production factor (loading 0.51 x sd(log total/line) 0.078)
@@ -98,10 +102,11 @@ def event_probs(x: np.ndarray) -> dict:
 
 # ------------------------------------------------------------------------------------------- state / features
 
-def build_state(box: pd.DataFrame, tg: pd.DataFrame, hl_rate: float = HL_RATE) -> pd.DataFrame:
+def build_state(box: pd.DataFrame, tg: pd.DataFrame, hl_rate: float = HL_RATE, tail: int = 0) -> pd.DataFrame:
     """Sorted per-(player, game) frame with PRE-game features. Rows whose `played` is NaN are upcoming games: they
-    get the player's latest state and schedule-derived rest, nothing else."""
-    df = box[box["season_type"] == 2].copy()
+    get the player's latest state and schedule-derived rest, nothing else. Team games a player sat out WITHOUT a
+    box row become DNP rows first (`D.fill_absences`; `tail` = fitting-time extension past his last row)."""
+    df = D.fill_absences(box[box["season_type"] == 2], tg, tail).copy()
     t2 = tg.sort_values(["team_id", "game_date_time"]).copy()
     t2["gs"] = t2.groupby(["team_id", "season"]).cumcount().astype(float)     # team games already played this season
     df = df.merge(t2[["game_id", "team_id", "rest_days", "b2b", "home", "gs"]], on=["game_id", "team_id"], how="left")
@@ -172,15 +177,36 @@ def build_state(box: pd.DataFrame, tg: pd.DataFrame, hl_rate: float = HL_RATE) -
     df["st"] = (df["Ss"] + 1.0 * 0.2) / (df["Ws"] + 1.0)
     df["rest2"] = (df["rest_days"] >= 2).astype(float)
     df["home"] = df["home"].astype(float)
-    df["miss_short"] = ((df["cm"] >= 1) & (df["cm"] <= 3)).astype(float)
-    df["miss_long"] = (df["cm"] >= 4).astype(float)
-    df["back1"] = ((df["cm"] == 0) & (df["sr"] == 1)).astype(float)
-    df["back2"] = ((df["cm"] == 0) & (df["sr"] == 2)).astype(float)
-    df["lcm"] = np.log1p(df["cm"])
     df["early"] = np.exp(-df["gs"].fillna(60.0) / EARLY_TAU)
     df["early_m"] = df["early"] * (df["m1"] - 24.0)
+    derive_absence(df)
     df["bw_m"] = df["bw"] * (df["m1"] - 24.0) / 10.0
     df["bl_m"] = df["bl"] * (df["m1"] - 24.0) / 10.0
+    return df
+
+
+def derive_absence(df: pd.DataFrame) -> pd.DataFrame:
+    """In place: every column derived from the absence streak `cm`, the played streak `sr`, `pe20`, the minutes
+    level and the schedule (b2b, games played). One function so build_state and apply_absence (live: games missed
+    after the last box row) produce the same features. The streak enters as flags with a minutes and an
+    availability interaction because a one-game absence, a stretch and a season-long one behave differently, and a
+    rotation star out for a game is likelier to be back than a fringe player (research/pp)."""
+    cm, sr = df["cm"].to_numpy(), df["sr"].to_numpy()
+    mc = ((df["m1"] - 24.0) / 10.0).to_numpy()
+    df["miss_short"] = ((cm >= 1) & (cm <= 3)).astype(float)
+    df["miss_long"] = (cm >= 4).astype(float)
+    df["back1"] = ((cm == 0) & (sr == 1)).astype(float)
+    df["back2"] = ((cm == 0) & (sr == 2)).astype(float)
+    df["lcm"] = np.log1p(cm)
+    flags = {"cm1": cm == 1, "cm2": cm == 2, "cm3": cm == 3, "cm47": (cm >= 4) & (cm <= 7), "cm8": cm >= 8,
+             "cm20": cm >= 20}
+    for k, f in flags.items():
+        f = f.astype(float)
+        df[k], df[k + "_m"], df[k + "_p"] = f, f * mc, f * df["pe20"].to_numpy()
+    df["srl"] = np.log1p(sr)
+    df["b2b_m"] = df["b2b"].to_numpy() * mc
+    df["b2b_ok"] = df["b2b"].to_numpy() * (cm == 0)
+    df["late"] = (df["gs"].fillna(0.0).to_numpy() >= LATE_GAMES) * mc
     return df
 
 
@@ -352,7 +378,7 @@ def load_fit(season: int | None = None, force: bool = False, box: pd.DataFrame |
         box = D.load_player_box(range(D.FIRST_SEASON, season + 1))
     if sched is None:
         sched = D.load_schedule([season - 1, season])
-    df = build_state(box, D.team_games(box, sched))
+    df = build_state(box, D.team_games(box, sched), tail=D.TAIL_GAMES)
     priors = priors_for(df)
     params = fit(df, priors, list(range(D.FIRST_SEASON + 1, season + 1)))
     params.fitted_on = str(box["game_date"].max().date())
@@ -579,12 +605,7 @@ def apply_absence(rows: pd.DataFrame) -> pd.DataFrame:
     cm = rows["cm"].to_numpy() + k
     rows["cm"] = cm
     rows["sr"] = np.where(k > 0, 0, rows["sr"])
-    rows["miss_short"] = ((cm >= 1) & (cm <= 3)).astype(float)
-    rows["miss_long"] = (cm >= 4).astype(float)
-    rows["back1"] = ((cm == 0) & (rows["sr"] == 1)).astype(float)
-    rows["back2"] = ((cm == 0) & (rows["sr"] == 2)).astype(float)
-    rows["lcm"] = np.log1p(cm)
-    return rows
+    return derive_absence(rows)
 
 
 def project_games(start, end, box: pd.DataFrame | None = None, sched: pd.DataFrame | None = None,
