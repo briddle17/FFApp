@@ -356,3 +356,20 @@ drift from the number. It is tested in `tests/test_changes.py`. Triggers come fr
 snapshot does not store the environment multiplier separately. History starts when the app first runs.
 **Where:** snapshotting is in `api/state.projections`. Also `GET /api/nfl/changes`,
 `GET /api/nfl/players/{id}/history`, the `/nfl/changes` page, and the player-page history strip.
+
+## 2026-11-19 · NBA model v2: early-season fix, shared game factor, opponent defence, tail calibration
+
+**Decision:** (1) Early-season terms (`exp(-team games / 6)` and its interaction with recent minutes) in the minutes
+ridge and the P(play) logistic. (2) Per game and sim, one shared final margin and pace factor; the margin
+drives starters' minutes (blowouts), the pace factor scales both teams. (3) The opponent's points allowed scales each
+counting-stat rate (slopes fitted per stat). (4) Shooting-volume "hot night" sd 0.15 to 0.07. The expected margin comes
+from team scoring form, NOT from betting lines. Market lines are built (`ffproj/nba/odds.py`, 99.9 percent
+historical coverage) and tested, but off by default (`project_games(use_lines=True)`).
+**Why:** First-5-games bias was +0.4 to +1.3 in every season (stale carried-over minutes), now about 0.1. RMSE
+7.0764 to 7.0385 overall; same-game residual correlations went from 0.017 to 0.03 (data: 0.03 to 0.04); 40+
+over-statement 1.5x to 1.07x. Lines did not improve RMSE over team ratings (7.0396 vs 7.0385) and add a network call
+to the hot path.
+**Trade-offs:** Team totals are slightly over-dispersed (z sd 0.92). The minutes correlation between teammates is
+still low (0.07 vs 0.10). Triple-doubles are 12 percent under-predicted. Cached fits from before are refitted once
+(`MODEL_VER`). The `Projection` interface is unchanged.
+**Where:** `ffproj/nba/model.py`, `ffproj/nba/odds.py`, METHODOLOGY section 14.6.

@@ -585,14 +585,79 @@ cover 83-84 percent (6-7 percent below p10, about 10 percent above p90). Double-
 constant, and the sampler over-states 40+/50+ by about 1.3x, so tail bonuses are good to roughly +-30 percent. The
 residual correlations between stats are reproduced to within 0.02.
 
-**Open:** no pace / blowout / opponent effect (players and games are independent given their state); the early
-2026-27 season is over-projected by about 0.7 points; newcomers (no history) use the position prior and were not
-backtested; the daily hoopR mirror can lag or be down (a stale cache is used).
+**Open:** newcomers (no history) use the position prior and were not backtested; the daily hoopR mirror can lag or
+be down (a stale cache is used). The numbers above are the v1 model; section 14.6 covers v2 (early-season fix,
+game context, tail calibration), which is what runs now.
 
 **Cost:** fitting (~270k player-games, 8 seasons) takes about 4 s and is cached in
 `data_cache/nba_model_<season>.pkl` for a week; projecting a week for every player (about 1,250 player-games x 500
 sims) takes about 1 s, because the state pass only needs the last two seasons. Cold start including downloads:
 about 14 s; warm: 0.2 s.
+
+### 14.6 Early season, game context and tails (v2; research in `research/nba2/`)
+
+All numbers are walk-forward (fit on strictly earlier seasons), 2022-23 to 2026-27, rows = the fantasy-relevant
+population (about 108k player-games), 200-300 sims. "v1" = the model of 14.1 as shipped before.
+
+**Early-season over-projection (the +0.74).** Cause: a player's state is carried over from last season and the
+population is selected on last season's minutes, so early games regress: players come back with fewer minutes
+than their old average. The bias was +0.4 to +1.3 points in a player's first 5 games in EVERY season; 2026-27
+just has mostly early games. Almost all of it is minutes (about +1.5 to 2 minutes per player-game), not per-minute
+rates. Fix: `early = exp(-team games played / 6)` and `early x (m1 - 24)` in the minutes ridge and `early` in the
+P(play) logistic; the fit learns how much of the carried-over average to trust at game 1, 5, 15.
+
+| first 15 team games of | v1 bias / RMSE | v2 bias / RMSE |
+|---|---|---|
+| 2022-23 | +0.36 / 6.786 | +0.09 / 6.744 |
+| 2023-24 | +0.20 / 6.858 | -0.11 / 6.837 |
+| 2024-25 | +0.43 / 7.305 | +0.07 / 7.248 |
+| 2025-26 | +0.25 / 7.191 | -0.10 / 7.141 |
+| 2026-27 (to date) | +0.72 / 6.830 | +0.17 / 6.791 |
+
+All rows of those seasons: RMSE 7.0764 to 7.0655 from this change alone; the 2026-27 overall bias +0.71 to +0.17.
+
+**Game context.** ESPN odds exist for 99.9 percent of games back to 2019-20 (`ffproj/nba/odds.py`; median of the
+pre-game books). On 8,500 games: the line explains margins (corr 0.48, sd of margin around the line 13.4) and
+totals (corr 0.45, sd 18.1; the realised total vs the line has sd 7.8 percent in log). Fantasy points rise with the
+game total but at elasticity ~0.4 on a 3 percent sd (a 1 percent effect). The realised total moves everyone
+together (loading ~0.5, so a shared factor with sd 4 percent), and a blowout (margin past 10) takes starters' minutes
+(a favourite's starter loses 2 minutes at a 15+ spread; rotation players gain). What ships:
+- per game and sim, one final margin ~ N(expected margin, 13.4) and one lognormal pace factor (sd 0.04) shared by
+  every player in the game (`simulate_rows`); the margin enters the minutes through the terms `bw`, `bl` (margin
+  past +/-10, times starter-ness), fitted on realised margins from the box score; the noise pools are the residual
+  around that blowout-aware prediction;
+- the opponent effect: each counting stat's rate times exp(slope x opp_def), opp_def = log(opponent points allowed /
+  league), exponentially weighted (half-life 20 games); slopes fitted in `fit` per stat (fga 0.53, tpa 0.47, fta
+  0.94, reb 0.62, ast 0.93, stl 1.33, blk 1.72, tov -0.11);
+- the expected margin comes from the two teams' scoring form (each side scores the mean of its own points for and
+  the opponent's points against, home +1.5). Market lines (`odds.game_lines`, `project_games(use_lines=True)`) work
+  but are OFF by default: they did not beat the team ratings.
+
+| variant (all rows) | RMSE | bias | first-15 RMSE / bias | 80% cov | team-total z sd | corr teammates act / sim | corr opponents act / sim |
+|---|---|---|---|---|---|---|---|
+| v1 (original) | 7.0764 | -0.042 | 6.9945 / +0.39 | - | - | - | - |
+| early fix only | 7.0655 | -0.059 | 6.9526 / +0.03 | 0.833 | 0.96 | 0.031 / 0.017 | 0.017 / 0.016 |
+| + game factor, lines | 7.0584 | -0.106 | 6.9713 / -0.09 | 0.827 | 0.94 | 0.040 / 0.034 | 0.030 / 0.035 |
+| + game factor, team ratings | 7.0585 | -0.037 | 6.9645 / -0.04 | 0.826 | 0.95 | 0.037 / 0.032 | 0.026 / 0.032 |
+| + game + opponent defence, lines | 7.0396 | -0.089 | 6.9608 / -0.07 | 0.828 | 0.92 | 0.034 / 0.035 | 0.028 / 0.034 |
+| **shipped: game + defence, team ratings** | **7.0385** | **-0.016** | **6.9599 / -0.02** | 0.828 | 0.92 | 0.031 / 0.033 | 0.024 / 0.033 |
+
+Reading it: the same-game residual correlations (teammates, opponents) were 0.017 / 0.016 against 0.03 to 0.04 /
+0.02 to 0.03 in the data and are now within 0.01 (the minutes residual correlation is 0.07 vs 0.10: still low). The
+opponent-defence term is the larger RMSE gain (about 0.02); the pace / margin factor mainly buys the correlations
+(about 0.007 RMSE). Market lines gave no RMSE gain over team ratings (7.0396 vs 7.0385) and a worse bias, so they
+are not on the default path. Team totals (the sum of fantasy points of a team's modelled players) are slightly
+OVER-dispersed (z sd 0.92 vs 1; it was 0.96 before the game factor); not tuned further. Same-game correlations
+matter for the win probabilities of the week simulations, which is why this precedes categories. Not tried: opponent
+effects beyond a log-linear slope per stat, and using the line total for pace (no gain once the opponent term is in).
+
+**Tails (40+ / 50+).** The per-player "hot night" factor (sd 0.15, shared by all stats) was split: shooting volume
+(fga, 3pa, fta) now has sd 0.07, the other stats keep 0.15. Predicted / observed frequency over the five seasons:
+40+ 1.5 down to 1.07, 50+ 2.2 down to 1.27 (both measured in the same runs, with the game factor on), triple-doubles
+0.88, double-doubles 0.96. Brier scores of the events do not move. Not worth more tuning: 50+ is 0.07 percent of games.
+
+**Cost.** Projecting 7 days for the whole league (1,449 player-games x 500 sims): 1.2 s before, 1.3 s now (+10
+percent); refit 4.3 s to 4.9 s. No network on the default path (lines are opt-in).
 
 ### 14.5 Injury news (`injuries.py`, `officialreport.py`)
 
