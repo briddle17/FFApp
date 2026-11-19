@@ -391,6 +391,731 @@ unavailable. Typical latency: 4 s uncached once the inputs are warm, 14 s on a c
 * `freshness`: `box_through` (last day in the hoopR box scores), `model_fitted_on`, `n_sim`, `loaded_seconds`,
   `box_sources` (`hoopR`, `espn`), `games_missing_box`, `advise_seconds`.
 
+## `GET /matchup?league=<key>&roster=<id>&week=<n>&sims=500&fresh=false`
+
+Both teams of this week's matchup side by side. It reads the SAME cached computation as `/lockin` (policy `rollout`), so
+`p_win` equals `/lockin`'s headline `p_win` and the totals equal its `total` / `opp_total`. Errors as `/lockin`.
+Cached 2 minutes with the lock-in (a few ms once `/lockin` or `/waivers` has run for the same league / roster / week / sims).
+
+* `p_win`: P(my week total beats the opponent's) under my recommended plan and the opponent's base policy (lock a banked
+  score iff it is at least what he is worth if he plays on). `me` / `opponent`: `{roster_id, name, banked (Sleeper's points now),
+  total (mean sd q05 q25 q50 q75 q95 of the week total), games_left {starters, bench}, slots[]}`.
+* `slots[]` (one per starting slot): `state` `locked | pending | live | open | unknown | empty` (`unknown` = Sleeper shows an
+  earlier game's score while a newer one has tipped and the snapshot log cannot yet say whether it was locked; modeled as
+  unlocked), `banked` (the locked game, else Sleeper's credited score), `locked_game` (same as `/lockin`, null if none),
+  `remaining_games[]` (his games not yet final: `status`, `date`, `tip`, `opp`, `p_play` and `proj` {mean p10 p90} of that
+  game's fantasy points), `lock_question`, and for the OPPONENT `base_call` when the slot is pending (below).
+* `opponent.pending[]`: the opponent's lockable players and what the base policy expects of them: `score`, `v_next` (his
+  value if he plays on), `expected_action` `LOCK | WAIT` (deterministic: the score is known), `deadline`, `reason`.
+  Opponent locks are inferred exactly like ours (snapshot log); manual locks only apply to the saved user's roster.
+* `timeline[]`: row 0 `now` (Sleeper's current points), row 1 `start` (the model's expectation before the next game
+  day: games in progress counted at their sampled final scores, unsettled locks treated as unlocked, so it can differ from
+  Sleeper's number), then one row per game day with games left. Each row: `me` / `opp` `{banked_mean, games_today
+  {starters, bench}, games_left (after that day)}`, `p_ahead` (P(my score is higher at the end of that day), ties half)
+  and `p_win_if_ahead` / `p_win_if_behind` (P(I win the week | I lead / trail after that day); null under 20 sims).
+  `banked_mean` is the score if the week ended after that day (locked + pending scores, plus free players' last started
+  game in leftover slots), so the last row equals the mean week total. From row 1 on it is non-decreasing. A per-day
+  "P(win)" is deliberately not a single number: averaged over every way the early days can go it is the final `p_win`;
+  the informative curve is who leads and what leading is worth.
+
+### Example (synthetic two-slot league, Tuesday night)
+
+```json
+{
+ "league": "Test League",
+ "season": 2026,
+ "week": 5,
+ "now": "2026-11-17T23:00",
+ "p_win": 1.0,
+ "policy": "rollout",
+ "me": {
+  "roster_id": "1",
+  "name": "me",
+  "banked": 39.0,
+  "total": {
+   "mean": 36.0,
+   "sd": 0.0,
+   "q05": 36.0,
+   "q25": 36.0,
+   "q50": 36.0,
+   "q75": 36.0,
+   "q95": 36.0
+  },
+  "slots": [
+   {
+    "index": 0,
+    "slot": "PG",
+    "player": {
+     "id": "p1",
+     "name": "Pat One",
+     "team": "LAL",
+     "positions": [
+      "PG"
+     ],
+     "injury": null
+    },
+    "state": "unknown",
+    "banked": 15.0,
+    "locked_game": null,
+    "remaining_games": [
+     {
+      "game_id": "g_lal_thu",
+      "date": "2026-11-19",
+      "tip": "2026-11-19T19:00",
+      "opp": "MIA",
+      "home": true,
+      "status": "future",
+      "points": null,
+      "started": false,
+      "partial": null,
+      "p_play": 0.95,
+      "proj": {
+       "mean": 12.0,
+       "p10": 12.0,
+       "p90": 12.0
+      }
+     }
+    ],
+    "lock_question": "Did you lock Pat One's Mon 15? Sleeper still shows it, but there is not enough history to tell a lock from a lagging score",
+    "lock_question_applies": true,
+    "notes": [
+     "Sleeper still shows 15 from his Mon game, but there are not enough reads yet to tell a lock from Sleeper lagging"
+    ],
+    "base_call": null
+   },
+   {
+    "index": 1,
+    "slot": "SG",
+    "player": {
+     "id": "p2",
+     "name": "Sam Two",
+     "team": "BOS",
+     "positions": [
+      "SG"
+     ],
+     "injury": "Questionable"
+    },
+    "state": "pending",
+    "banked": 24.0,
+    "locked_game": null,
+    "remaining_games": [
+     {
+      "game_id": "g_bos_wed",
+      "date": "2026-11-18",
+      "tip": "2026-11-18T19:00",
+      "opp": "ATL",
+      "home": true,
+      "status": "future",
+      "points": null,
+      "started": false,
+      "partial": null,
+      "p_play": 0.95,
+      "proj": {
+       "mean": 12.0,
+       "p10": 12.0,
+       "p90": 12.0
+      }
+     },
+     {
+      "game_id": "g_bos_fri",
+      "date": "2026-11-20",
+      "tip": "2026-11-20T19:00",
+      "opp": "NYK",
+      "home": true,
+      "status": "future",
+      "points": null,
+      "started": false,
+      "partial": null,
+      "p_play": 0.95,
+      "proj": {
+       "mean": 12.0,
+       "p10": 12.0,
+       "p90": 12.0
+      }
+     }
+    ],
+    "lock_question": null,
+    "lock_question_applies": false,
+    "notes": [],
+    "base_call": null
+   }
+  ],
+  "games_left": {
+   "starters": 3,
+   "bench": 1
+  }
+ },
+ "opponent": {
+  "roster_id": "2",
+  "name": "rival",
+  "banked": 28.0,
+  "total": {
+   "mean": 30.0,
+   "sd": 0.0,
+   "q05": 30.0,
+   "q25": 30.0,
+   "q50": 30.0,
+   "q75": 30.0,
+   "q95": 30.0
+  },
+  "slots": [
+   {
+    "index": 0,
+    "slot": "PG",
+    "player": {
+     "id": "p3",
+     "name": "Tom Three",
+     "team": "BOS",
+     "positions": [
+      "PG"
+     ],
+     "injury": null
+    },
+    "state": "pending",
+    "banked": 10.0,
+    "locked_game": null,
+    "remaining_games": [
+     {
+      "game_id": "g_bos_wed",
+      "date": "2026-11-18",
+      "tip": "2026-11-18T19:00",
+      "opp": "ATL",
+      "home": true,
+      "status": "future",
+      "points": null,
+      "started": false,
+      "partial": null,
+      "p_play": 0.95,
+      "proj": {
+       "mean": 12.0,
+       "p10": 12.0,
+       "p90": 12.0
+      }
+     },
+     {
+      "game_id": "g_bos_fri",
+      "date": "2026-11-20",
+      "tip": "2026-11-20T19:00",
+      "opp": "NYK",
+      "home": true,
+      "status": "future",
+      "points": null,
+      "started": false,
+      "partial": null,
+      "p_play": 0.95,
+      "proj": {
+       "mean": 12.0,
+       "p10": 12.0,
+       "p90": 12.0
+      }
+     }
+    ],
+    "lock_question": null,
+    "lock_question_applies": false,
+    "notes": [],
+    "base_call": {
+     "player_id": "p3",
+     "name": "Tom Three",
+     "slot": "PG",
+     "slot_index": 0,
+     "score": 10.0,
+     "v_next": 12.0,
+     "expected_action": "WAIT",
+     "deadline": "2026-11-18T19:00",
+     "reason": "lets 10.0 go: he is worth 12.0 if he plays on",
+     "lock_question_applies": false
+    }
+   },
+   {
+    "index": 1,
+    "slot": "SG",
+    "player": {
+     "id": "p4",
+     "name": "Dan Four",
+     "team": "LAL",
+     "positions": [
+      "SG"
+     ],
+     "injury": null
+    },
+    "state": "pending",
+    "banked": 18.0,
+    "locked_game": null,
+    "remaining_games": [
+     {
+      "game_id": "g_lal_thu",
+      "date": "2026-11-19",
+      "tip": "2026-11-19T19:00",
+      "opp": "MIA",
+      "home": true,
+      "status": "future",
+      "points": null,
+      "started": false,
+      "partial": null,
+      "p_play": 0.95,
+      "proj": {
+       "mean": 12.0,
+       "p10": 12.0,
+       "p90": 12.0
+      }
+     }
+    ],
+    "lock_question": null,
+    "lock_question_applies": false,
+    "notes": [],
+    "base_call": {
+     "player_id": "p4",
+     "name": "Dan Four",
+     "slot": "SG",
+     "slot_index": 1,
+     "score": 18.0,
+     "v_next": 12.0,
+     "expected_action": "LOCK",
+     "deadline": "2026-11-19T19:00",
+     "reason": "banks 18.0: it is at least the 12.0 he is worth if he plays on",
+     "lock_question_applies": false
+    }
+   }
+  ],
+  "games_left": {
+   "starters": 3,
+   "bench": 0
+  },
+  "pending": [
+   {
+    "player_id": "p3",
+    "name": "Tom Three",
+    "slot": "PG",
+    "slot_index": 0,
+    "score": 10.0,
+    "v_next": 12.0,
+    "expected_action": "WAIT",
+    "deadline": "2026-11-18T19:00",
+    "reason": "lets 10.0 go: he is worth 12.0 if he plays on",
+    "lock_question_applies": false
+   },
+   {
+    "player_id": "p4",
+    "name": "Dan Four",
+    "slot": "SG",
+    "slot_index": 1,
+    "score": 18.0,
+    "v_next": 12.0,
+    "expected_action": "LOCK",
+    "deadline": "2026-11-19T19:00",
+    "reason": "banks 18.0: it is at least the 12.0 he is worth if he plays on",
+    "lock_question_applies": false
+   }
+  ]
+ },
+ "timeline": [
+  {
+   "date": null,
+   "label": "now",
+   "me": {
+    "banked_mean": 39.0,
+    "games_today": {
+     "starters": 0,
+     "bench": 0
+    },
+    "games_left": {
+     "starters": 3,
+     "bench": 1
+    }
+   },
+   "opp": {
+    "banked_mean": 28.0,
+    "games_today": {
+     "starters": 0,
+     "bench": 0
+    },
+    "games_left": {
+     "starters": 3,
+     "bench": 0
+    }
+   },
+   "p_ahead": 1.0,
+   "p_win_if_ahead": null,
+   "p_win_if_behind": null,
+   "note": "Sleeper's points right now"
+  },
+  {
+   "date": null,
+   "label": "start",
+   "me": {
+    "banked_mean": 34.0,
+    "games_today": {
+     "starters": 0,
+     "bench": 0
+    },
+    "games_left": {
+     "starters": 3,
+     "bench": 1
+    }
+   },
+   "opp": {
+    "banked_mean": 28.0,
+    "games_today": {
+     "starters": 0,
+     "bench": 0
+    },
+    "games_left": {
+     "starters": 3,
+     "bench": 0
+    }
+   },
+   "p_ahead": 1.0,
+   "p_win_if_ahead": null,
+   "p_win_if_behind": null,
+   "note": "the model's expectation before the next game day: games in progress finished, unsettled locks treated as unlocked"
+  },
+  {
+   "date": "2026-11-18",
+   "label": "Wed Nov 18",
+   "me": {
+    "banked_mean": 34.0,
+    "games_today": {
+     "starters": 1,
+     "bench": 0
+    },
+    "games_left": {
+     "starters": 2,
+     "bench": 1
+    }
+   },
+   "opp": {
+    "banked_mean": 30.0,
+    "games_today": {
+     "starters": 1,
+     "bench": 0
+    },
+    "games_left": {
+     "starters": 2,
+     "bench": 0
+    }
+   },
+   "p_ahead": 1.0,
+   "p_win_if_ahead": 1.0,
+   "p_win_if_behind": null
+  },
+  {
+   "date": "2026-11-19",
+   "label": "Thu Nov 19",
+   "me": {
+    "banked_mean": 36.0,
+    "games_today": {
+     "starters": 1,
+     "bench": 1
+    },
+    "games_left": {
+     "starters": 1,
+     "bench": 0
+    }
+   },
+   "opp": {
+    "banked_mean": 30.0,
+    "games_today": {
+     "starters": 1,
+     "bench": 0
+    },
+    "games_left": {
+     "starters": 1,
+     "bench": 0
+    }
+   },
+   "p_ahead": 1.0,
+   "p_win_if_ahead": 1.0,
+   "p_win_if_behind": null
+  },
+  {
+   "date": "2026-11-20",
+   "label": "Fri Nov 20",
+   "me": {
+    "banked_mean": 36.0,
+    "games_today": {
+     "starters": 1,
+     "bench": 0
+    },
+    "games_left": {
+     "starters": 0,
+     "bench": 0
+    }
+   },
+   "opp": {
+    "banked_mean": 30.0,
+    "games_today": {
+     "starters": 1,
+     "bench": 0
+    },
+    "games_left": {
+     "starters": 0,
+     "bench": 0
+    }
+   },
+   "p_ahead": 1.0,
+   "p_win_if_ahead": 1.0,
+   "p_win_if_behind": null
+  }
+ ],
+ "warnings": [],
+ "freshness": {
+  "n_sim": 200
+ }
+}
+```
+
+## `GET /waivers?league=<key>&roster=<id>&week=<n>&sims=500&fresh=false`
+
+Free agents ranked for this roster (default: the saved username's), each with the drop that costs least. Same errors as
+`/lockin`. Cold (data cache warm, lock-in not yet computed) about 8 s on the real league, about 3 s on top of a cached
+`/lockin`, tens of ms cached. No FAAB price is estimated (it would be an outcome claim needing validation in `research/` first).
+
+* `rules`: the league's waiver settings (`waiver_type`, `daily_waivers`, `waiver_clear_days`, `waiver_after_game_start`), the
+  nightly run (`03:09 ET`) and `faab: null`. `me.waiver_position` is the roster's waiver priority.
+* `baseline`: `p_win` (= `/lockin`) and expected week points before any move. `considered` free agents were pre-scored with
+  a cheap lineup model and the best `simulated` (25) were simulated. `not_droppable[]`: my players who cannot be cut and why
+  (locked; lock unsettled; game in progress; already played a game this week from a starting slot, so a cut would forfeit
+  his banked / lockable score). `open_roster_spot`: when true a drop is optional (`drops[].player` can be null).
+* `candidates[]` (best first, `rank`): `player` (`id` Sleeper id, `team`, `positions`, `injury`, `injury_note`),
+  `availability` {`state` `free_agent | waivers`, `active_from` (first moment his games count for me), `reason`},
+  `trending_adds` (Sleeper's 24-hour add count across all leagues, null if not trending / unavailable), `games_left` and
+  `games[]` (only games that tip off after `active_from`; `proj` mean / p10 / p90 of fantasy points), `proj_per_game`,
+  `ev_this_week` (what a starting slot gets from his remaining games under optimal locking), `this_week`
+  {`drop`, `d_p_win`, `d_exp_points`, `use` `starts | bench`} (change in P(win) and in expected week points from adding him
+  and dropping `drop`, simulated on the advisor's random numbers; `use` = whether the engine starts him or he is best left
+  on the bench; the value is never below "add and bench him"), `ros` {`weeks[]` {week, games, ev_slot, per_game} for the next 4
+  weeks, `points` = the sum of `ev_slot`, `delta_vs_best_drop`: lineup points gained over the 4 weeks}, `value_points`
+  (this-week expected points + the 4-week lineup delta, the ranking key; ties by `ros.points`).
+* `drops[]` (up to 3, best first by `combined_points`, ties by the lowest keep value): `player`, `this_week` (as above for
+  this drop), `ros_points`, `combined_points`, `keep_value` {this_week_lineup, ros_lineup} (what the lineup loses without
+  him, nobody added) and a plain `reason` (injured players carry a note: their value is only the games the model expects,
+  and a trade return is not priced).
+* Units: everything is points ("points" labeled, never dollars). `d_p_win` has Monte Carlo noise of roughly 0.5-1 point of
+  win chance at 500 sims; rank by `value_points` and use `d_p_win` as the this-week tiebreak.
+
+### Example (synthetic league, trimmed to two candidates)
+
+```json
+{
+ "league": "Test League",
+ "season": 2026,
+ "week": 5,
+ "now": "2026-11-17T23:00",
+ "me": {
+  "roster_id": "1",
+  "name": "me",
+  "waiver_position": null
+ },
+ "rules": {
+  "waiver_type": null,
+  "daily_waivers": false,
+  "waiver_clear_days": 2,
+  "waiver_after_game_start": false,
+  "nightly_run": "03:09 ET",
+  "faab": null,
+  "note": "Free agents are added instantly until their team's game tips off; after that, and for players dropped in the last waiver_clear_days days, a claim runs at the next 3:09 am ET waiver run and only later games count. FAAB prices are not estimated (no validated price model for basketball yet)."
+ },
+ "baseline": {
+  "p_win": 1.0,
+  "exp_points": 36.0
+ },
+ "candidates": [
+  {
+   "player": {
+    "id": "fa_star",
+    "name": "fa_star",
+    "team": "BOS",
+    "positions": [
+     "PG",
+     "SG"
+    ],
+    "injury": null,
+    "injury_note": null
+   },
+   "availability": {
+    "state": "free_agent",
+    "active_from": "2026-11-17T23:00",
+    "reason": null
+   },
+   "trending_adds": 321,
+   "games_left": 2,
+   "games": [
+    {
+     "date": "2026-11-18",
+     "tip": "2026-11-18T19:00",
+     "opp": "XXX",
+     "p_play": 0.95,
+     "proj": {
+      "mean": 34.0,
+      "p10": 34.0,
+      "p90": 34.0
+     }
+    }
+   ],
+   "proj_per_game": 34.0,
+   "ev_this_week": 34.0,
+   "this_week": {
+    "drop": "p5",
+    "d_p_win": 0.0,
+    "d_exp_points": 22.0,
+    "use": "starts"
+   },
+   "ros": {
+    "weeks": [
+     {
+      "week": 6,
+      "games": 2,
+      "ev_slot": 34.0,
+      "per_game": 34.0
+     },
+     {
+      "week": 7,
+      "games": 0,
+      "ev_slot": 0.0,
+      "per_game": 0.0
+     }
+    ],
+    "points": 34.0,
+    "delta_vs_best_drop": 22.0
+   },
+   "value_points": 44.0,
+   "drops": [
+    {
+     "player": {
+      "id": "p5",
+      "name": "Bo Five",
+      "team": "LAL",
+      "positions": [
+       "PG",
+       "SG"
+      ],
+      "injury": null
+     },
+     "this_week": {
+      "d_p_win": 0.0,
+      "d_exp_points": 22.0,
+      "use": "starts"
+     },
+     "ros_points": 22.0,
+     "combined_points": 44.0,
+     "keep_value": {
+      "this_week_lineup": 0.0,
+      "ros_lineup": 0.0
+     },
+     "reason": "Bo Five is the cheapest cut for this add: the swap is +22.0 expected points this week and +22.0 over the next 4 weeks; without him your lineup loses about 0.0 this week and 0.0 over 4 weeks."
+    }
+   ],
+   "rank": 1
+  },
+  {
+   "player": {
+    "id": "fa_late",
+    "name": "fa_late",
+    "team": "BOS",
+    "positions": [
+     "SG"
+    ],
+    "injury": null,
+    "injury_note": null
+   },
+   "availability": {
+    "state": "waivers",
+    "active_from": "2026-11-20T03:09",
+    "reason": "dropped Tue 12:00 PM: on waivers for 2 days"
+   },
+   "trending_adds": null,
+   "games_left": 1,
+   "games": [
+    {
+     "date": "2026-11-20",
+     "tip": "2026-11-20T19:00",
+     "opp": "XXX",
+     "p_play": 0.95,
+     "proj": {
+      "mean": 29.0,
+      "p10": 29.0,
+      "p90": 29.0
+     }
+    }
+   ],
+   "proj_per_game": 29.0,
+   "ev_this_week": 29.0,
+   "this_week": {
+    "drop": "p5",
+    "d_p_win": 0.0,
+    "d_exp_points": 0.0,
+    "use": "starts"
+   },
+   "ros": {
+    "weeks": [
+     {
+      "week": 6,
+      "games": 2,
+      "ev_slot": 29.0,
+      "per_game": 29.0
+     },
+     {
+      "week": 7,
+      "games": 0,
+      "ev_slot": 0.0,
+      "per_game": 0.0
+     }
+    ],
+    "points": 29.0,
+    "delta_vs_best_drop": 17.0
+   },
+   "value_points": 17.0,
+   "drops": [
+    {
+     "player": {
+      "id": "p5",
+      "name": "Bo Five",
+      "team": "LAL",
+      "positions": [
+       "PG",
+       "SG"
+      ],
+      "injury": null
+     },
+     "this_week": {
+      "d_p_win": 0.0,
+      "d_exp_points": 0.0,
+      "use": "starts"
+     },
+     "ros_points": 17.0,
+     "combined_points": 17.0,
+     "keep_value": {
+      "this_week_lineup": 0.0,
+      "ros_lineup": 0.0
+     },
+     "reason": "Bo Five is the cheapest cut for this add: the swap is +0.0 expected points this week and +17.0 over the next 4 weeks; without him your lineup loses about 0.0 this week and 0.0 over 4 weeks."
+    }
+   ],
+   "rank": 2
+  }
+ ],
+ "not_droppable": [
+  {
+   "player_id": "p1",
+   "name": "Pat One",
+   "reason": "his lock is unsettled (you may have locked him), so dropping could forfeit a banked game"
+  },
+  {
+   "player_id": "p2",
+   "name": "Sam Two",
+   "reason": "he already played a game this week from a starting slot: dropping him would forfeit his banked / lockable score (rule 6)"
+  }
+ ],
+ "open_roster_spot": false,
+ "considered": 3,
+ "simulated": 3,
+ "warnings": [],
+ "freshness": {
+  "waivers_seconds": 0.1
+ }
+}
+```
+
 ## `POST /lockin/lock`
 
 Records a lock you made in Sleeper (Sleeper does not expose them; inference is the fallback and a recorded lock

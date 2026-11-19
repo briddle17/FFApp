@@ -11,6 +11,34 @@ Entry format: date, title, then **Decision**, **Why**, **Trade-offs**, **Where**
 
 ---
 
+## 2026-11-19 · Basketball: matchup view and waiver wire share the lock-in computation; waiver value is points, never prices
+
+**Decision:** `/api/nba/matchup` (both teams side by side, a by-day timeline) and `/api/nba/waivers` (free agents ranked for my
+team) read the same cached `WeekBundle` as `/lockin`, so every page quotes the same P(win). The timeline reports the expected
+score after each game day and who leads (`p_ahead`, `p_win_if_ahead / behind`), not a per-day "P(win)" (that is the final
+P(win) again). Waiver value has two parts kept apart: the change in P(win) and expected points this week (the lock-in engine
+re-run with the candidate added and the drop removed on the advisor's own random numbers, only games after he can be activated)
+and a rest-of-season value in points (best-lineup value of the next four weeks, a slot's weekly value being the optimal-locking
+`ev_lock`). Three drops per add, never a locked player or one whose banked / lockable game a cut would forfeit. Activation
+timing comes from the league's own transactions: free agents are instant until their team tips off, then on waivers until the
+next 03:09 ET run. Sleeper trending adds are a column. No FAAB price.
+**Why:** The engine already answers "what is this roster worth this week"; re-running it with one swap is the same question at
+the same price (about 8 ms per swap, so 25 candidates x a few drops fits in a second), and one shared computation cannot
+disagree with `/lockin`. In a lock-in league `mean x games` is the wrong ROS measure (a slot scores one game), and a
+positions-blind sum would suggest a center for a roster that needs a guard, so the ROS value is a lineup assignment. FAAB:
+this league has `waiver_type` 0 and no bids in its transactions (priority waivers in practice), and a price would be an
+outcome claim that needs validation in `research/` first (see the FAAB entries below for how long that took in football).
+**Trade-offs:** The engine's greedy start rule can lose to benching the new player, so the add is floored at "add and bench
+him". Losing a claim (priority) is not modeled. The recently-dropped waiver rule is from the setting, not observed. No trade
+value for basketball: a long-term-injured star can look like a free drop (the reason says so). Pre-scoring is a cheap lineup
+model, so a candidate whose value is only in the simulated week could be missed outside the top 80 by it. The opponent is
+simulated under the base policy only. Unsettled locks are modeled as unlocked and the matchup timeline shows that jump
+(`now` vs `start`).
+**Where:** `ffproj/nba/{matchup,waivers,service,lockin}.py`, `api/routers/nba.py`, `docs/NBA_API.md`, `docs/METHODOLOGY.md` 14.4,
+`tests/test_nba_ui.py`.
+
+---
+
 ## 2026-11-18 · Basketball: a second sport with a lock-in advisor, built on public data only
 
 **Decision:** Fantasy basketball (sport id `nba`, Sleeper leagues) is added as a second sport with its own engine

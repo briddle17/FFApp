@@ -644,3 +644,56 @@ failure mode, and the API reports each one in `warnings`.
    the first sequential pass the cards are re-evaluated until no call changes (at most 3 passes). A card can also
    recommend WAIT although banking beats the single-player threshold, because releasing a slot lets a bench player use
    it (`bench_option`, and the reason says so).
+### 14.4 The matchup view and the waiver wire (`matchup.py`, `waivers.py`)
+
+Both read one shared computation (`service.WeekBundle`, cached by the router): the two `WeekState`s and the advisor's
+result, including the recommended plan's week totals, the opponent's totals and the pending decisions. `/lockin`,
+`/matchup` and `/waivers` therefore quote the same numbers (a test checks that the headlines are equal).
+
+**Matchup timeline.** Inside the one simulation the score each side would have if the week ended after each game day is
+recorded (locked + pending scores, plus free players' last started game in leftover slots). The expected score is
+non-decreasing from the model's starting point on (Sleeper's current number can be higher: games in progress are
+replaced by their sampled final score and an unsettled lock is modeled as unlocked, which is why row 1 `start` exists). A
+single "P(win) at the end of day d" would be the final P(win) again (a martingale), so the per-day columns are P(I lead
+after d) and P(win | lead) / P(win | trail). The opponent is simulated under the base policy only (lock a banked score
+iff it is at least his value if he plays on), so its "expected action" per pending player is deterministic; an opponent
+who locks on gut feel can differ.
+
+**When can an added player be used (derived from the league's 27 transactions; the settings are `daily_waivers` 0,
+`waiver_clear_days` 2, `waiver_after_game_start` 1, `waiver_type` 0).** Every `free_agent` add was instant; every
+`waiver` add (5 of 5) was for a player whose team's game had tipped off 0.2-7.9 hours earlier, and every claim processed
+at 03:09 ET the next morning (Wed 10-21, Thu 10-22, Sat 10-24, Mon 11-16 03:09). All 19 instant adds were of players
+whose team had no game that day, had not tipped yet, or whose last game was 13-16 hours earlier (after the 03:09 run). So: a free agent whose team has not tipped off
+today is added instantly and every game that tips off after the add counts for me; once his team's game has started he is
+on waivers until the next 03:09 ET run, and a claim made now activates then (only later games count). A player a team
+dropped in the last `waiver_clear_days` days is on waivers the same way (rounded up to the next run); that rule is from the
+setting, not observed (no instant add of a recently dropped player and no waiver add after a league drop in the history
+to confirm or contradict it). Not modeled: losing the claim (priority `waiver_position`), and the add being blocked
+by a full roster (the drop is part of every suggestion). **FAAB:** the league has `waiver_budget` 100 but `waiver_type` 0
+and every waiver transaction carries a sequence number and no bid (`waiver_budget_used` is 0 for all rosters), so it
+behaves like priority waivers; no FAAB price is estimated in any case (an outcome claim needing validation first).
+
+**Waiver value, this week.** The candidate's games are the model's samples for the games he can play after activation (same
+sims as everyone else); he joins my `WeekState`, the dropped player leaves it, the pending lock decisions stay at the
+advisor's recommendation, and the week is re-simulated on the same random numbers. The reported change in P(win) and
+in expected points is relative to the advisor's plan. The engine starts players by its greedy marginal-value rule, which
+can do worse than simply leaving the new player on the bench; since a manager can do that, the value of an add is floored at
+"add him and bench him" (`this_week.use` says which). Cost control: every free agent with a projection is pre-scored with a
+cheap lineup model (below), the best 25 are simulated, each against up to six cheap-ranked drops (top four of the cheap
+ranking plus the two cheapest cuts on their own) from which the best three are kept.
+
+**Waiver value, the next four weeks.** A slot scores ONE game a week, so a player's weekly value is `ev_lock`: optimal-locking
+backward induction over that week's games (not mean x games). The roster's weekly value is the best lineup (max-weight
+slot assignment with the slots' eligibility) of those values over the next four weeks (one projection of all four weeks, 200
+sims, major injuries only). The value of a swap is the change in that lineup value, which respects positions: a center
+does not help a roster that needs a guard. The same numbers rank the drops (`keep_value`: what the lineup loses without
+him, nobody added). The ranking key is this-week expected points + the four-week lineup delta, both in points; weeks are
+equally weighted (no playoff weighting, no discounting); ties go to the player's own four-week points. It
+is "what he is worth to MY lineup", so most free agents score 0 on a deep roster; that is a feature, not a bug.
+**Not droppable:** players locked, with an unsettled lock, in a game on now, or who already started a game this week (the
+cut would forfeit a banked or lockable score, rule 6), and IR players are not roster spots. Injured players are valued only
+on the games the model expects them to play, and there is no trade-market value for basketball, so a long-term-injured
+star can look like a free cut; the reason line says so.
+
+**Open / not validated:** the waiver and trending signals have not been scored against outcomes; the engine's start rule is greedy
+(above); `d_p_win` carries Monte Carlo noise of about 0.5-1 point of win chance at 500 sims.
