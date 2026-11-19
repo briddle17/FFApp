@@ -20,6 +20,48 @@ Your roster is found through the saved `sleeper_username` (`PATCH /api/settings`
 | `GET /leagues/lookup?username` | the user's Sleeper NBA leagues `{league_id, name, platform, saved}`. |
 | `GET /leagues/{key}?week` | `{key, name, season, week, scoring, lineup_slots, my_team_id, teams: [{team_id, name, owner, wins, losses, ties, points_for}], matchups: [{a: {team_id, name, points}, b: {...}, is_mine}]}` (current scores, no win odds: use `/lockin`). |
 
+## Injury news (`injury_info`, `injury_updated_at`)
+
+Injury data comes from ESPN's NBA injuries feed (refreshed every 12 minutes, every 4 minutes from 45 minutes before to
+15 minutes after any tipoff today), with the official NBA injury report laid over it for tonight's game (game days only,
+needs `pip install pdfplumber`) and Sleeper's daily copy as the fallback for players ESPN does not list. Precedence:
+official report (before that game tips) > ESPN > Sleeper. The model's P(play) uses the same statuses.
+
+**Every row of `GET /projections` and the `player` of `GET /players/{id}` carries:**
+
+| Field | Meaning |
+| --- | --- |
+| `injury` | unchanged legacy short code the football-shaped tables read: `""` (healthy / cleared), `Out`, `IR`, `GTD`, `Questionable`, `Doubtful`, `Probable`, ... Now fed from the fresh status. Do not show it to people: use `injury_info.status_label`. |
+| `injury_info` | `null` for a healthy player, else the object below. (Named `injury_info`, not `injury`, so the existing string keeps working in the current tables.) |
+
+`injury_info`: `{status_label, status, detail, body_part, return_date, news, news_time, source, source_label, reason, minutes_cap}`
+
+* `status_label`: plain words: `Out`, `Out for the season`, `Game-time decision`, `Questionable`, `Doubtful`, `Probable`, `Available`,
+  `Day-to-day` (Sleeper), `Suspended`, ... Never a code like GTD / DTD.
+* `status`: the same as a lowercase machine key (`out`, `ir`, `gtd`, `questionable`, `doubtful`, `probable`, `available`, `dtd`, `sus`, ...).
+* `detail`: "Right hip inflammation"; `body_part`: "Hip"; `return_date`: ESPN's expected return `YYYY-MM-DD` or null.
+* `news` / `news_time`: ESPN's one-sentence news headline (RotoWire-style; keep the credit when quoting) and when it was
+  posted (UTC ISO, `...Z`). Show it as a muted line with a relative time.
+* `source`: `espn`, `nba_official` or `sleeper`; `source_label`: "ESPN", "NBA official report", "Sleeper".
+* `reason`: why the chance to play is what it is, e.g. "NBA injury report (12:30 ET) lists him questionable: Injury/Illness:
+  Left Hip Soreness". Show it next to `p_play`.
+* `minutes_cap`: `null`, or `{cap, games, why}` when the news says "minutes restriction / limit" (or a return under a
+  limit): his first `games` games this week are capped at `cap` minutes.
+
+**Freshness.** `GET /projections`, `GET /players/{id}`, `GET /lockin`, `GET /matchup` and `GET /waivers` all return
+`injury_updated_at` (when the ESPN data was last refreshed, UTC ISO, null if never) and `injury_stale` (true when ESPN
+could not be refreshed and the last good copy, or Sleeper's, is in use). `/projections` and `/players/{id}` also return
+`injury_notes` (strings, e.g. "official NBA report skipped (pdfplumber is not installed)"). Suggested UI: "Injury news
+updated 4 min ago", amber after 30 minutes or when `injury_stale`.
+
+**Players the Sleeper-to-ESPN match missed.** `GET /lockin`, `/matchup` and `/waivers` return `unmatched`:
+`{rostered: [names], free_agents: [names], n_rostered, n_free_agents}`: players with no ESPN id (newly signed, two-way, a
+spelling the name key misses) have no projection. `/lockin` also adds a line to `warnings` when any rostered player is
+unmatched. Fix one by adding its ids to `MANUAL_IDS` in `ffproj/nba/data.py`. (`freshness.unmatched` and
+`freshness.injury_updated_at` carry the same values.)
+
+In lock-in slots, bench and waiver candidates the existing `injury` string now follows the fresh status too.
+
 ## `GET /lockin?league=<key>&roster=<id>&week=<n>&sims=500&policy=rollout&fresh=false`
 
 Advice for `roster` (default: the saved username's roster) against its opponent this week. `sims` 100-2000;

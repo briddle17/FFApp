@@ -57,6 +57,29 @@ full share in the engine). Quarterbacks have their own base rate and recency wei
 **Where:** `ffproj/injuries.py` (`play_prob`, `filter_payload`, windows, practice parsing, `player_blocks`),
 `ffproj/live.py` (`player_pool`, `project_week`), `ffproj/variance.py`, `ffproj/ros.py`, `ffproj/matchups.py`,
 `api/alerts_job.py`, `api/routers/nfl.py`, `scripts/play_model.py`, tests in `tests/test_injuries.py`.
+## 2026-11-19 · Basketball injuries: ESPN feed first, official report as tie-breaker, Sleeper as fallback; constants kept until logged data exists
+
+**Decision:** The NBA model reads injuries from ESPN's NBA injuries feed (12 min cache, 4 min near tipoff, last good copy on
+failure) instead of Sleeper's 24-hour copy. On game days the official NBA injury report (PDF) replaces ESPN's tier for that
+night's game. Sleeper stays for ids and as the fallback for players ESPN does not list. ESPN's `returnDate` drives the
+"major injury" rule (Out with a return date after the week = out every game this week); a plain Out is still next game
+only. ESPN marks many ruled-out players "Day-To-Day", so the headline sentence ("has been ruled out for...") is read, but
+only while under 30 hours old and only when the return date is after his next game. Each pre-game status is logged by the
+background poller (`journal/nba_injury_log.jsonl`); `scripts/nba_injury_rates.py` fits play rates from it. **The P(play)
+constants (Doubtful 0.10, Questionable 0.55, Probable 0.90, DTD 0.60, GTD 0.50) are unchanged**, plus "Available" 0.95
+for an official clearance, until the log has enough games to replace them. A minutes cap (24, 1-2 games) is read from news
+text by regex. The API adds `injury_info` and `injury_updated_at`.
+**Why:** A player ruled out at 3 PM was "healthy" in the app until the next day's Sleeper refresh. ESPN's feed is current to the
+minute, has return dates (Sleeper's `injury_start_date` is empty for every player) and is keyed by the id the model uses.
+**Trade-offs:** ESPN's endpoint is undocumented (cached, falls back). The official PDF needs `pdfplumber` (optional: without
+it the app says so and runs on ESPN) and its layout could change (parsed from word positions; tested on four real reports).
+The minutes-cap phrases were checked for false positives on the live feed (none) but no real restriction blurb existed that
+day to test recall. Injury statuses apply to a player's next game in the projection window, as before: a status for a game
+that has already tipped is not told apart. The legacy `injury` string was kept (the web tables read it) and the new object is
+`injury_info`.
+**Where:** `ffproj/nba/injuries.py`, `officialreport.py`, `data.py::injury_p_play`, `service.py` (`injury_statuses`,
+`injury_overrides`, `project_week`, `player_table`, `unmatched_players`), `pointsjob.py`, `api/routers/nba.py`,
+`docs/NBA_API.md`, METHODOLOGY 14.5, `tests/test_nba_injuries.py`.
 
 ---
 
