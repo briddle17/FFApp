@@ -117,7 +117,7 @@ function Lens({ d, leagueKey }: { d: PlayoffLensResponse; leagueKey: string }) {
 
       <section aria-labelledby="grid-h">
         <SectionTitle title={<span id="grid-h">Your roster, week by week</span>} hint="Bold: in your best lineup that week. Shading compares each week to that position's starter level." actions={<HeatLegend unlined={unlined.length > 0} />} />
-        <Card padded={false} className="overflow-x-auto">
+        <Card padded={false} className="overflow-x-auto" tabIndex={0} role="region" aria-label="Your roster week by week, scrolls sideways">
           <table className="w-full min-w-[560px] border-separate border-spacing-1 text-[13px]">
             <thead>
               <tr className="text-[11px] font-semibold uppercase tracking-wide text-muted">
@@ -130,7 +130,7 @@ function Lens({ d, leagueKey }: { d: PlayoffLensResponse; leagueKey: string }) {
               {players.map((p) => (
                 <tr key={p.player_id}>
                   <td className="w-[40%] min-w-[150px] px-2 py-0.5">
-                    <div className={cn("flex items-center gap-2", p.starts === 0 && "opacity-60")}>
+                    <div className={cn("flex items-center gap-2", p.starts === 0 && "text-muted")}>
                       <PositionChip position={p.position} />
                       <span className="min-w-0 truncate font-semibold">{p.name}</span>
                       {p.slot === "IR" && <Badge tone="bad">IR</Badge>}
@@ -142,8 +142,8 @@ function Lens({ d, leagueKey }: { d: PlayoffLensResponse; leagueKey: string }) {
                       <td key={w.week}>
                         {c ? (
                           <HeatCell tier={c.tier} lined={c.lined} title={c.bye ? "Bye" : `vs ${c.opp}${c.injury ? ` · ${c.injury}` : ""}${c.start ? " · starts" : " · bench"}`}>
-                            <span className={cn(c.start ? "font-bold" : "text-muted")}>{c.bye ? "BYE" : pts(c.proj)}</span>
-                            {!c.bye && <span className="text-[10px] text-muted">{c.opp}</span>}
+                            <span className={cn(c.start ? "font-bold" : "font-normal")}>{c.bye ? "BYE" : pts(c.proj)}</span>
+                            {!c.bye && <span className="text-[10px]">{c.opp}</span>}
                           </HeatCell>
                         ) : null}
                       </td>

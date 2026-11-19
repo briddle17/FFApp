@@ -50,7 +50,7 @@ function Summary({ d }: { d: ReceiptsResponse }) {
   const n = d.league.length;
   const median = d.league.length ? [...d.league].map((r) => r.bench).sort((a, b) => a - b)[Math.floor(n / 2)] : null;
   return (
-    <div className="grid gap-3">
+    <div className="grid grid-cols-1 gap-3">
       <div className="flex items-center gap-4">
         <Grade g={s.grade} />
         <div className="min-w-0">
@@ -213,7 +213,7 @@ function PickupRow({ p, horizon }: { p: ReceiptPickup; horizon: number }) {
 
 function LeagueTable({ d }: { d: ReceiptsResponse }) {
   return (
-    <div className="overflow-x-auto">
+    <div className="overflow-x-auto" tabIndex={0} role="region" aria-label="League table, scrolls sideways">
       <table className="w-full text-[13px]">
         <thead>
           <tr className="text-left text-[11px] uppercase tracking-wide text-muted">
@@ -345,7 +345,7 @@ export default function Receipts() {
           Add your Sleeper league and Receipts will grade every week you've played.
         </EmptyState>
       ) : (
-        <div className="grid gap-4 xl:grid-cols-2">
+        <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
           {leagues.map((l) => <LeagueReceipts key={l.key} league={l} />)}
         </div>
       )}

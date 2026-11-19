@@ -85,6 +85,9 @@ export function DataTable<T>({
   return (
     <div
       ref={scrollRef}
+      tabIndex={0}
+      role="region"
+      aria-label={caption ? `${caption}, scrolls sideways` : "Table, scrolls sideways"}
       className="overflow-auto rounded-xl border border-line bg-surface shadow-card"
       style={virtual ? { maxHeight } : undefined}
     >

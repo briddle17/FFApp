@@ -5,7 +5,7 @@ import type { LineupRow, OptLineupRow } from "@/lib/types";
 import { cn } from "@/lib/cn";
 import { DASH, pts, range } from "@/lib/format";
 import { Badge } from "@/components/ui/Card";
-import { PlayerCell, RangeBar } from "./player";
+import { PlayerCell, RangeBar, readable } from "./player";
 
 /** Normalised lineup slot used by every lineup view. */
 export interface SlotRow {
@@ -43,7 +43,7 @@ export function SlotBadge({ slot }: { slot: string }) {
   return (
     <span
       className={cn("inline-flex h-6 min-w-[44px] items-center justify-center rounded-md px-1.5 text-[11px] font-bold tracking-wide", !c && "bg-surface-3 text-muted")}
-      style={c ? { color: c, background: `color-mix(in srgb, ${c} 16%, transparent)` } : undefined}
+      style={c ? { color: readable(c), background: `color-mix(in srgb, ${c} 16%, transparent)` } : undefined}
     >
       {slot === "SUPERFLEX" ? "SFLEX" : slot}
     </span>
@@ -58,14 +58,14 @@ export function LineupTable({ rows, compact, scaleMax, className }: {
   const hasActual = rows.some((r) => r.actual !== null);
   const minW = compact ? 400 : 640;
   return (
-    <div className={cn("overflow-x-auto rounded-xl border border-line bg-surface", className)}>
+    <div tabIndex={0} role="region" aria-label="Lineup, scrolls sideways" className={cn("overflow-x-auto rounded-xl border border-line bg-surface", className)}>
       <table className="w-full border-collapse text-[13px]" style={{ minWidth: minW }}>
         <thead>
           <tr className="border-b border-line bg-surface-2 text-[11px] font-semibold uppercase tracking-wide text-muted">
             <th className="h-9 w-[60px] pl-3 text-left">Slot</th>
             <th className="text-left">Player</th>
             <th className="w-[64px] pr-3 text-right">Proj</th>
-            {!compact && <th className="hidden w-[190px] px-3 text-left md:table-cell">P10 &ndash; P90</th>}
+            {!compact && <th className="hidden w-[190px] px-3 text-left md:table-cell">Likely range</th>}
             {compact && <th className="w-[84px] pr-3 text-right">Range</th>}
             {hasActual && <th className="w-[64px] pr-3 text-right">Actual</th>}
           </tr>
@@ -118,7 +118,7 @@ export function LineupTable({ rows, compact, scaleMax, className }: {
         </tbody>
         <tfoot>
           <tr className="border-t border-line-strong bg-surface-2 font-semibold">
-            <td className="h-10 pl-3 text-[11px] uppercase tracking-wide text-muted" colSpan={2}>Sum of slots</td>
+            <td className="h-10 pl-3 text-[11px] uppercase tracking-wide text-muted" colSpan={2}>Sum of slots<span className="num ml-2 text-[13px] normal-case tracking-normal text-fg md:hidden">{pts(total)}</span></td>
             <td className="num pr-3 text-right">{pts(total)}</td>
             <td colSpan={(compact ? 1 : 1) + (hasActual ? 1 : 0)} className={cn(!compact && "hidden md:table-cell")} />
           </tr>

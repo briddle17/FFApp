@@ -82,7 +82,7 @@ export function NeedsTable({ data }: { data: NeedsResponse }) {
   const n = data.n_teams;
   const teams = [...data.teams].sort((a, b) => b.lineup_ppw - a.lineup_ppw);
   return (
-    <div className="overflow-x-auto">
+    <div className="overflow-x-auto" tabIndex={0} role="region" aria-label="Team needs, scrolls sideways">
       <table className="w-full min-w-[640px] text-[13px]">
         <thead>
           <tr className="text-left text-[11px] uppercase tracking-wide text-subtle">
@@ -107,7 +107,7 @@ export function NeedsTable({ data }: { data: NeedsResponse }) {
                       <span className={cn("num inline-block min-w-[3.5rem] rounded px-1.5 py-0.5 text-[12px]",
                         tone === "good" ? "bg-good-soft text-good" : tone === "bad" ? "bg-bad-soft text-bad" : "text-muted")}
                         title={`${pts(x.starter_ppw)} pts/wk, ${ordinal(x.rank)} of ${n}; an average starter would add ${pts(x.upgrade_ppw)}/wk`}>
-                        {ordinal(x.rank)} <span className="text-[11px] opacity-80">{pts(x.starter_ppw)}</span>
+                        {ordinal(x.rank)} <span className="text-[11px]">{pts(x.starter_ppw)}</span>
                       </span>
                     )}
                   </td>
