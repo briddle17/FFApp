@@ -5,6 +5,7 @@ lockin.py; this file is the only one that touches the network, and the API route
 from __future__ import annotations
 
 import datetime as dt
+import time
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -155,6 +156,20 @@ class WeekBundle:
     policy: str
     freshness: dict
     advise_seconds: float = 0.0
+    built_ts: float = field(default_factory=time.time)   # wall clock of the build
+
+    def urgent(self, now: dt.datetime | None = None, window: float = 3600.0) -> bool:
+        """Is a decision close? True when any game of either roster is live or unresolved (tipped off, no final box
+        score yet) or tips off within `window` seconds, i.e. a lock deadline is near. The router then refuses to serve
+        a stale bundle (api/routers/nba.py), so advice near a tipoff is never a quarter-hour old."""
+        from .calendar import _aware
+        limit = (now or now_utc()).timestamp() + window
+        for team in (self.me, self.opp):
+            for pw in team.players.values():
+                for g in pw.games:
+                    if g.status != "final" and _aware(g.tip).timestamp() <= limit:
+                        return True
+        return False
 
 
 def build_bundle(league_id: str, inp: Inputs, roster: str | None = None, week: int | None = None,

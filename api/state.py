@@ -137,10 +137,13 @@ def _refresh(fk: tuple, ttl: float, stale_for: float, fn: Callable[[], Any]) -> 
             _refreshing.discard(fk)
 
 
-def cached(key: tuple, ttl: float, fn: Callable[[], Any], stale_for: float = 0.0) -> Any:
+def cached(key: tuple, ttl: float, fn: Callable[[], Any], stale_for: float = 0.0,
+           stale_ok: Callable[[Any, float], bool] | None = None) -> Any:
     """`fn()` memoised for `ttl` seconds under `key` (plus the engine's code version). With `stale_for`, an entry
     up to ttl + stale_for old is still returned immediately while a background thread rebuilds it; use it for the
-    expensive keys, where a slightly old answer beats a 20 s wait."""
+    expensive keys, where a slightly old answer beats a 20 s wait. `stale_ok(value, age_seconds)` can veto a stale
+    answer (return False and the caller waits for a fresh build): Lock-In and Today use it so a decision near a
+    tipoff or during a live game never rests on a 15-minute-old answer."""
     fk = key + (code_version(),)
     now = time.time()
     with _lock:
@@ -150,10 +153,15 @@ def cached(key: tuple, ttl: float, fn: Callable[[], Any], stale_for: float = 0.0
             _stats["hits"] += 1
             return hit[2]
         serve_stale = bool(hit and ttl > 0 and stale_for > 0 and now - hit[0] < ttl + stale_for)
-        if serve_stale:
+    if serve_stale and stale_ok is not None:
+        try:
+            serve_stale = bool(stale_ok(hit[2], now - hit[0]))      # outside the lock: it may read the calendar
+        except Exception:
+            serve_stale = False
+    if serve_stale:
+        with _lock:
             _cache.move_to_end(fk)
             _stats["stale"] += 1
-    if serve_stale:
         _refresh(fk, ttl, stale_for, fn)
         return hit[2]
     return _build(fk, ttl, stale_for, fn)

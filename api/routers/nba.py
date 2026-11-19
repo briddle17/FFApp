@@ -3,6 +3,7 @@ the existing web pages work (fields that do not apply are null); the lock-in adv
 from __future__ import annotations
 
 import datetime as dt
+import time
 
 import numpy as np
 import pandas as pd
@@ -185,6 +186,21 @@ def league(key: str, season: int | None = None, week: int | None = None):
 
 # ---------------------------------------------------------------------------- lock-in advisor
 
+URGENT_MAX_AGE = 180.0     # seconds: the oldest a bundle may be when a game is live or a tipoff is within an hour
+
+
+def _stale_ok(b: S.WeekBundle, age: float) -> bool:
+    """A stale bundle (past its 2 minute ttl) may be served while it rebuilds only when no decision is close."""
+    return age <= URGENT_MAX_AGE or not b.urgent(S.now_utc())
+
+
+def _aged(b: S.WeekBundle, rep: dict) -> dict:
+    """The report plus how old its numbers are (the bundle is cached, so this is computed per response)."""
+    age = round(time.time() - b.built_ts, 1)
+    return {**rep, "freshness": {**rep.get("freshness", {}), "built_at": dt.datetime.fromtimestamp(
+        b.built_ts, dt.timezone.utc).isoformat(), "age_seconds": age, "stale": age > 120}}
+
+
 def _bundle(league: str, roster: str | None, week: int, sims: int, policy: str, fresh: bool = False) -> S.WeekBundle:
     """The week computed once per (league, roster, week, sims, policy): /lockin, /matchup and /waivers all read this
     same object, so their numbers agree (cached 2 minutes; a recorded lock changes the key)."""
@@ -202,7 +218,7 @@ def _bundle(league: str, roster: str | None, week: int, sims: int, policy: str, 
         state.clear(("league", "nba"))
     else:
         fresh = False
-    return state.cached(key, 120, build, stale_for=900)
+    return state.cached(key, 120, build, stale_for=900, stale_ok=_stale_ok)
 
 
 def _memo(b: S.WeekBundle, name: str, fn):
@@ -221,7 +237,7 @@ def lockin(league: str, roster: str | None = None, week: int | None = None, sims
     the next game day, upcoming games per player, and warnings about everything that was inferred or missing."""
     _, week = _when(None, week)
     b = _bundle(league, roster, week, sims, policy, fresh)
-    return _memo(b, "lockin", lambda: state.clean(S.lockin_from(b)))
+    return _aged(b, _memo(b, "lockin", lambda: state.clean(S.lockin_from(b))))
 
 
 @router.get("/matchup")
@@ -231,7 +247,7 @@ def matchup(league: str, roster: str | None = None, week: int | None = None,
     distributions, P(win) (the same number as /lockin's headline) and a by-day timeline."""
     _, week = _when(None, week)
     b = _bundle(league, roster, week, sims, "rollout", fresh)
-    return _memo(b, "matchup", lambda: state.clean(matchup_report(b)))
+    return _aged(b, _memo(b, "matchup", lambda: state.clean(matchup_report(b))))
 
 
 @router.get("/waivers")
@@ -249,7 +265,7 @@ def waivers(league: str, roster: str | None = None, week: int | None = None,
         drops = state.cached(("league", "nba", "drops", league, week), 300, lambda: S.drop_times(e["league_id"], week))
         trend = state.cached(("league", "nba", "trending"), 300, sl.trending_adds)
         return state.clean(S.build_waivers(b, inp, ros, drops, trend))
-    return _memo(b, "waivers", build)
+    return _aged(b, _memo(b, "waivers", build))
 
 
 class LockIn(BaseModel):

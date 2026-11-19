@@ -102,3 +102,14 @@ def test_clear_by_prefix_tuple():
 
 def test_fresh_throttle():
     assert state.fresh_ok("x", 30) and not state.fresh_ok("x", 30) and state.fresh_ok("y", 30)
+
+
+def test_stale_ok_can_veto_a_stale_answer():
+    state.cached(("v",), 0.05, lambda: "old", stale_for=30)
+    time.sleep(0.1)
+    assert state.cached(("v",), 0.05, lambda: "new", stale_for=30, stale_ok=lambda v, age: False) == "new"
+    time.sleep(0.1)
+    seen = []
+    assert state.cached(("v",), 0.05, lambda: "newer", stale_for=30,
+                        stale_ok=lambda v, age: seen.append((v, age)) or True) == "new"    # allowed: served stale
+    assert seen and seen[0][0] == "new" and seen[0][1] >= 0.05

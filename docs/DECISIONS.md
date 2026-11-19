@@ -25,8 +25,10 @@ basketball points log; opening Lock-In or Matchup no longer adds rows.
 visitor paid for every simulation. Repeated Refresh taps repeated full rebuilds, and every open device appended
 to the points log.
 **Trade-offs:** The old cache was the simplest thing that could not race; this one has more moving parts and a
-worker pool of 4. A stale answer can be up to ttl + stale_for old (Today 30 + 5 minutes at most; the Lock-In
-bundle 2 + 15) until the rebuild lands. Startup now does background work (turn it off with FFAPP_NO_PREWARM=1 or
+worker pool of 4. A stale answer can be up to ttl + stale_for old (Today 5 + 30 minutes, the Lock-In bundle 2 + 15) until the
+rebuild lands, EXCEPT when a decision is close: the Lock-In bundle must be at most 3 minutes old when any rostered or
+opposing player's game is live or tips within 60 minutes, and Today at most 6 minutes old from 1 hour before to 3.5
+hours after any kickoff (`stale_ok`). Lock-In/Matchup/Waivers responses carry `freshness.age_seconds`/`built_at`, Today `built_at`. Startup now does background work (turn it off with FFAPP_NO_PREWARM=1 or
 FFAPP_NO_ALERTS=1). Build D's user scoping is not part of this (single user).
 **Where:** `api/state.py` (`cached`, `clear`, `fresh_ok`), `api/prewarm.py`, `api/main.py` lifespan,
 `api/routers/nba.py::_bundle`, `ffproj/nba/service.py::build_bundle`, `tests/test_cache.py`.
