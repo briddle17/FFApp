@@ -22,6 +22,7 @@ import requests
 
 from ..config import CACHE_DIR
 from .calendar import nba_team
+from .formats import detect as detect_format
 from .scoring import NbaScoring, translate_scoring
 
 BASE = "https://api.sleeper.app/v1"
@@ -143,6 +144,7 @@ class NbaLeague:
     matchups: list[NbaMatchup]
     settings: dict
     faab_budget: float | None
+    format: dict = field(default_factory=dict)   # formats.detect(): lock-in / best ball / categories and why
 
     def slot_eligibility(self) -> dict[str, set[str]]:
         return {s: SLOT_ELIGIBLE.get(s, set()) for s in dict.fromkeys(self.slots)}
@@ -211,7 +213,7 @@ def build_league(lg: dict, rosters: list[dict], users: list[dict], matchup_rows:
     return NbaLeague(str(lg.get("league_id", "")), lg.get("name", ""), int(lg.get("season") or 0), week,
                      translate_scoring(lg.get("scoring_settings") or {}), slots, positions.count("BN"),
                      int(st.get("reserve_slots") or 0), teams, build_matchups(matchup_rows), st,
-                     None if not budget else float(budget))
+                     None if not budget else float(budget), detect_format(st, lg))
 
 
 def load_league(league_id: str, week: int | None = None) -> NbaLeague:
