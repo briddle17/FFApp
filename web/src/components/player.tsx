@@ -38,13 +38,15 @@ export function PlayerAvatar({ name, src, position, size = 36, className }: {
 }
 
 export function PositionChip({ position, className }: { position: string | null | undefined; className?: string }) {
-  const { color } = useApp();
+  const { color, sport } = useApp();
   if (!position) return null;
   const c = color(position);
+  // Basketball: pull the text colour toward the page's text colour so every position reads at 4.5:1 in both themes.
+  const text = sport.id === "nba" ? `color-mix(in srgb, ${c} 38%, var(--fg))` : c;
   return (
     <span
       className={cn("inline-flex min-w-[34px] items-center justify-center rounded-md px-1.5 py-0.5 text-[11px] font-bold leading-tight tracking-wide", className)}
-      style={{ color: c, background: `color-mix(in srgb, ${c} 16%, transparent)` }}
+      style={{ color: text, background: `color-mix(in srgb, ${c} 16%, transparent)` }}
     >
       {position}
     </span>
@@ -112,12 +114,13 @@ export function RangeBar({ p10, p90, proj, actual, max, position, labels = false
   p10: number | null; p90: number | null; proj: number | null; actual?: number | null; max: number;
   position?: string | null; labels?: boolean; className?: string;
 }) {
-  const { color } = useApp();
-  if (p10 === null || p90 === null || proj === null || !max) return <span className="text-subtle">{"–"}</span>;
+  const { color, sport } = useApp();
+  const nba = sport.id === "nba";
+  if (p10 === null || p90 === null || proj === null || !max) return <span className="text-subtle">{nba ? "—" : "–"}</span>;
   const c = color(position);
   const x = (v: number) => `${Math.min(100, Math.max(0, (v / max) * 100))}%`;
   const hasActual = actual !== null && actual !== undefined;
-  const title = `P10–P90: ${fmtRange(p10, p90)}  |  Projection ${pts(proj)}${hasActual ? `  |  Actual ${pts(actual)}` : ""}`;
+  const title = `${nba ? "Likely range" : "P10–P90"}: ${fmtRange(p10, p90)}  |  Projection ${pts(proj)}${hasActual ? `  |  Actual ${pts(actual)}` : ""}`;
   return (
     <div className={cn("flex items-center gap-2", className)} title={title} role="img" aria-label={title}>
       <div className="relative h-5 min-w-[72px] flex-1">

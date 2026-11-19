@@ -70,9 +70,10 @@ export function DistributionChart({ hist, aLabel, bLabel, aMean, bMean, height =
 
 /** Actual points per game (bars) with the model's pre-game projection overlaid (line) when present. */
 export function GameLogChart({ log, height = 260 }: { log: GameLogRow[]; height?: number }) {
+  // Football rows are keyed by season/week; basketball rows (week can be null) by game date.
   const data = log.map((g) => ({
-    label: `'${String(g.season).slice(-2)} W${g.week}`,
-    sub: `${g.season} W${g.week}${g.opp ? ` vs ${g.opp}` : ""}`,
+    label: g.date ? g.date.slice(5).replace("-", "/") : `'${String(g.season).slice(-2)} W${g.week}`,
+    sub: g.date ? `${g.date}${g.opp ? ` vs ${g.opp}` : ""}` : `${g.season} W${g.week}${g.opp ? ` vs ${g.opp}` : ""}`,
     points: g.points,
     proj: g.model_proj ?? null,
   }));

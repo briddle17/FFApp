@@ -51,4 +51,20 @@ NFL = Sport(
                      "DST": "#94a3b8"},
 )
 
-SPORTS: dict[str, Sport] = {s.id: s for s in [NFL]}
+def _nba_current() -> dict:
+    from .nba.service import current
+    return current()
+
+
+NBA = Sport(
+    id="nba", name="Basketball", icon="dribbble",   # the web app falls back to its default icon for names it lacks
+    positions=["PG", "SG", "SF", "PF", "C"],
+    lineup_positions=["PG", "SG", "SF", "PF", "C"],
+    scoring_presets=["League"],
+    features=["lockin", "nba_matchup", "projections", "players", "nba_waivers", "leagues"],
+    first_season=2019,
+    current=_nba_current,
+    position_colors={"PG": "#60a5fa", "SG": "#34d399", "SF": "#fbbf24", "PF": "#f87171", "C": "#a78bfa"},
+)
+
+SPORTS: dict[str, Sport] = {s.id: s for s in [NFL, NBA]}

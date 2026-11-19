@@ -500,3 +500,215 @@ This week's posted lines matched ESPN's odds on every game but one half-point mo
 rise 0.139-0.146 per point of implied total in the backtest against 0.138 in real games; a finer grid on
 `td_env_exp` (0.6-1.0) found no accuracy gain over 1.0. Weeks without posted lines use the team's own recent
 scoring (section 12).
+
+
+## 14. Basketball (NBA): per-game stat lines and the lock-in advisor
+
+Basketball (`ffproj/nba/`, `/api/nba`) is validated in `research/` (never committed) the same way as football:
+walk-forward, tuned on one season (2021-22), the rest only scored. Two layers: a per-game stat-line
+distribution for every player, and a lock-in decision engine on top of it.
+
+### 14.1 The per-game model (`model.py`)
+
+- **Data:** the hoopR / sportsdataverse ESPN parquet releases (free, like nflverse): player box scores
+  including inactive / DNP rows, and the schedule. Refreshed about daily, so tonight's games are missing until
+  tomorrow (the lock-in builder falls back to ESPN's box score endpoint, section 14.3).
+- **P(play):** logistic on availability averages (half-lives 6 and 20 games), recent minutes, starter share,
+  back-to-back, rest, current absence streak. Sleeper `injury_status` overrides it (`data.injury_p_play`; judgment
+  calls, not fitted). "Out" is 0 for the player's NEXT game only, unless the injury is major: a long-term status
+  (IR, Sus, NA, PUP, DNR), or Out with `injury_start_date` at least 14 days old, or a body part / note naming surgery,
+  a fracture, a tear or rupture, ACL, Achilles, a season-ending injury (Sleeper's NBA feed carries no
+  `injury_start_date` today, 0 of 92 Out, so the status and the keywords do the work). Major injuries are 0 for every
+  game of the week. For a short-term Out player's later games the model's own P(play) is used (its absence-streak
+  features already know that a player who keeps missing games keeps missing them). Doubtful 0.10, Questionable /
+  DTD 0.55-0.60, GTD 0.50, Probable 0.90, all next game only. Players missing from the latest box score (the mirror lists only part of the
+  inactive list) keep their own last state plus the team games they missed (`apply_absence`).
+- **Minutes | play:** ridge on exponentially weighted minutes (half-lives 4 / 12 / 40) plus role / rest / return
+  flags; the noise is resampled from empirical residual pools by predicted-minutes bucket.
+- **Rates:** per-minute rates (half-life 25 games) shrunk toward a position prior (60 pseudo-minutes; shooting
+  percentages with 100 pseudo-attempts).
+- **Sampler "P" (the default):** attempts, rebounds, assists, steals, blocks, turnovers ~ Poisson(rate x minutes x
+  Gamma) with a Gaussian copula on the Gamma latents, makes ~ Binomial(attempts, shrunk percentage), one shared
+  "hot night" factor (sd 0.15). Draw k of every (player, game) is one coherent world, so team totals and the
+  lock-in rollouts use the same sims. (The research code also has a resampling sampler "R"; it under-covers the
+  tails, so it was not ported.)
+- **Scoring:** league `scoring_settings` applied to the sampled lines (`scoring.py`): bonuses dd / td and 40p / 50p
+  are cumulative (verified against Sleeper: 474 of 486 non-zero `players_points` reproduce). tf / ff (technicals,
+  flagrants) have no data in box scores and are ignored in projections.
+
+Backtest (RMSE of one player-game's fantasy points, league scoring minus tf / ff; baseline = trailing-10 games with
+DNP counted as 0, the fair baseline since the model also predicts availability):
+
+| Season | n | model | trailing-10 | bias (model) |
+|---|---|---|---|---|
+| 2022-23 | 26,064 | 6.854 | 7.103 | -0.03 |
+| 2023-24 | 25,537 | 6.977 | 7.209 | -0.12 |
+| 2024-25 | 25,504 | 7.315 | 7.593 | -0.07 |
+| 2025-26 | 26,114 | 7.182 | 7.450 | -0.08 |
+| 2026-27 (partial) | 4,564 | 6.873 | 7.300 | +0.74 |
+
+About 3.5-4 percent lower RMSE than the baseline (about 5 percent against trailing-10 of played games only).
+Minutes RMSE including DNP 7.7-8.3 vs 8.8-9.7. P(play) is calibrated (mean 0.88 vs 0.88 observed). 80 percent bands
+cover 83-84 percent (6-7 percent below p10, about 10 percent above p90). Double-double Brier beats the constant by
+8-10 percent and ties the player's own trailing rate; triple-double, 40+ and 50+ events are too rare to beat a
+constant, and the sampler over-states 40+/50+ by about 1.3x, so tail bonuses are good to roughly +-30 percent. The
+residual correlations between stats are reproduced to within 0.02.
+
+**Open:** no pace / blowout / opponent effect (players and games are independent given their state); the early
+2026-27 season is over-projected by about 0.7 points; newcomers (no history) use the position prior and were not
+backtested; the daily hoopR mirror can lag or be down (a stale cache is used).
+
+**Cost:** fitting (~270k player-games, 8 seasons) takes about 4 s and is cached in
+`data_cache/nba_model_<season>.pkl` for a week; projecting a week for every player (about 1,250 player-games x 500
+sims) takes about 1 s, because the state pass only needs the last two seasons. Cold start including downloads:
+about 14 s; warm: 0.2 s.
+
+### 14.2 Lock-in decision engine (`lockin.py`)
+
+Rules (confirmed by the user): Monday-Sunday weeks; each starting slot scores ONE game; after a game a player who
+started it can be locked (permanent); the deadline is his next tipoff; an unlocked slot scores its occupant's latest
+game played while starting; benching a player (or letting the next game pass) forfeits the lock.
+
+- **Per player, exact optimal stopping:** V_k = E[X_k], V_j = E[max(X_j, V_{j+1})]; lock after game j iff the score is
+  at least V_{j+1}. This maximizes expected points.
+- **Lineup-wide, win probability:** a vectorized simulator of the rest of the week for both teams (slot matching with
+  eligibility, bench alternatives, pending slots held until the deadline) and a one-step lookahead rollout: each
+  pending LOCK / WAIT decision is simulated both ways with common random numbers under the EV threshold policy for
+  everything else, and the action with the higher P(win) is recommended (the EV answer is reported next to it).
+- **Validation** (synthetic weeks, `research/`): the EV-threshold policy beats never locking by +46 points per week
+  and +22 percentage points of win rate; the win-probability rollout beats the EV threshold by +3.4 percentage
+  points of win rate (standard error 0.8). The rollout earns it by locking safe scores when ahead and waiting for
+  upside when behind. These are simulator numbers: they assume the model's sample distributions are right and the
+  rules above are exact, so treat them as an upper bound on the real-world gain.
+
+### 14.3 Rebuilding the week state from public data (`week.py`)
+
+Sleeper does not expose lock state, so the engine's inputs are reconstructed. Every inference below has a known
+failure mode, and the API reports each one in `warnings`.
+
+1. **Games and actual points.** Games this week and tipoffs come from the ESPN schedule (`calendar.py`). Finished
+   games are scored from hoopR box scores with league scoring. A game that tipped off but is not in hoopR yet is
+   fetched from ESPN's `/summary` (cached once final); if that fails too it is a "missing box" game: treated as live
+   (sampled) for 3.5 hours after tipoff, and after that, if it is the player's latest started game, scored with
+   Sleeper's credited number. Failure: technicals / flagrants are not in box scores, so a box can be 2-4 points above
+   Sleeper's number (matches use a tolerance, and where Sleeper's credited number is known it replaces the box number).
+2. **Started in a slot?** Sleeper's `players_points` for a starter is ONE game (the locked one, else the latest played
+   while starting). It keeps showing the last FINAL started game while the next one is live, and for a while after
+   it ends (a Monday 28.0 stayed credited after the Tuesday game was final), so the credited number is NOT the live
+   running total. Which games were played from a starting slot comes
+   from the undocumented GraphQL setting `last_substituted_as_starter:regular:<season>:<week>` (epoch ms of the last
+   move into a starting slot): current starters with no timestamp are assumed to have started all week, a timestamp
+   after a game's tipoff means that game was played from the bench, and a player on the bench now never started
+   (benching after a game forfeits the lock anyway). A starter credited exactly 0 although he played (a free-agent
+   add straight into a slot sets no timestamp) is treated as moved in after those games. Failure: bench-and-restart
+   within the week looks like "started late"; slot history is not available, so a player is assumed to have been in
+   his current slot.
+3. **Locks, from a series of reads.** One read of `players_points` proves nothing: Sleeper shows the previous game for
+   an unlocked player for a while after a new game starts (a Monday 28.0 stayed after Tuesday's game was final), single
+   reads of the matchups endpoint can be stale cached copies (28.0 read 23.0 and then 28.0 an hour later, which a lock
+   could never do), and an unlocked player's credited score does follow the live game's running total. So the app
+   keeps a snapshot log (`ffproj/nba/pointslog.py`, `journal/nba_points_log.jsonl`, gitignored): a background poller
+   (`pointsjob.py`, off with `FFAPP_NO_ALERTS`) reads every saved basketball league's matchups every 5 minutes while a
+   game is on or within an hour of tipoff and every 30 minutes otherwise, and each advisor call adds a read too; only
+   changes are stored. For a starter whose credited score equals an earlier banked game G_old while a newer started
+   game G_new has tipped:
+   * **unlocked** if at least one read after G_new tipped shows credited following G_new
+     (its final score, or at most its running total and not G_old's score) while he has points in G_new;
+   * **locked on G_old** if at least 6 reads spanning 45 minutes or more after G_new tipped ALL show G_old's score
+     while his G_new points differ from it by more than the tolerance (4 points: technicals);
+   * otherwise **unknown**, treated as unlocked. Before G_new tips nothing is inferred and the card stays open until the
+     deadline (correct behaviour: nothing can be known yet). Once G_new has tipped (the lock deadline for G_old has
+     passed) and the answer is still unknown, the slot gets `lock_question` ("Did you lock X's Mon 26?") so the user
+     is asked once.
+   A finished week has no lag, so the earlier-game-match rule is applied to the consensus of the last 5 reads (one
+   read if there is no log). Manual locks (`POST /api/nba/lockin/lock`) override inference. Failures: with no log (the
+   app was not running during the game) everything is unknown; a lock on the LATEST game cannot be told from "not
+   locked yet"; the thresholds (one fresh read proves unlocked; 6 reads over 45 minutes with no fresh read for locked) are judgment
+   calls set from live data. Sleeper flip-flops for UNLOCKED players: Wiggins alternated 24.0 / 2.0 every few minutes
+   for 45 minutes, Lendeborg 28.0 / 5.5 / 8.5, and user-confirmed unlocked Coward read 5.0 once and then showed his old
+   26.0 on every read for 40 more minutes. A short run of old scores is therefore not evidence of a lock, and a single fresh
+   read is proof of no lock. A player who showed the old score on all 21 reads over 46 minutes (Fears, 28.0 against a
+   Monday box of 30) is inferred locked: unconfirmed, ask the user.
+4. **Future games** are sampled from section 14.1. **A game in progress is conditioned on what has happened**: ESPN's
+   partial box gives the running line and the clock (`espn._frac_left`: share of the 48 minutes left; minutes played vs
+   projected minutes when there is no clock), the rest of the game is the model's full-game sample THINNED
+   (Binomial(count, share left) for makes and attempts separately, points rebuilt from them; sims where the model had him
+   sit out are replaced by ones where he plays), and the final is running line + remainder (`week.condition_live`). So
+   every counting stat finishes at least at its running value, E[final] = line + share left x E[full game], and DD / TD /
+   40+ / 50+ come out of current + remaining. Without a partial box (ESPN down) the game is sampled unconditionally. The
+   opponent gets exactly the same treatment from its roster in this week's matchup.
+5. **Checks.** Ground truth from the user: Coward (credited 26.0 = his Monday game while Wednesday's game was live) was
+   NOT locked, which a single read cannot tell and the snapshot rule handles as "not enough reads" (his later reads follow
+   the live total, 5.0). On the finished weeks 1-4 (lag irrelevant) 172 starter-weeks have credited equal to an earlier
+   started game: 172 inferred locks (167 exact, 5 within the technical-foul tolerance), 135 equal to the latest game, 20
+   unknown. The locked score beats the player's latest game 83 percent of the time (mean 30.3 vs 22.2 points), which
+   is what deliberate locking looks like and what a coincidence or a wrong "started" inference would not. Sleeper's
+   `starters_games` hint cannot confirm it (Sleeper-internal game ids), so there is still no true ground truth for past
+   locks.
+6. **One plan.** The headline P(win) is the win chance of the FULL recommended plan, and each card's recommended
+   branch is evaluated with every other card at its final call (same random numbers), so the two always agree; after
+   the first sequential pass the cards are re-evaluated until no call changes (at most 3 passes). A card can also
+   recommend WAIT although banking beats the single-player threshold, because releasing a slot lets a bench player use
+   it (`bench_option`, and the reason says so).
+### 14.4 The matchup view and the waiver wire (`matchup.py`, `waivers.py`)
+
+Both read one shared computation (`service.WeekBundle`, cached by the router): the two `WeekState`s and the advisor's
+result, including the recommended plan's week totals, the opponent's totals and the pending decisions. `/lockin`,
+`/matchup` and `/waivers` therefore quote the same numbers (a test checks that the headlines are equal).
+
+**Matchup timeline.** Inside the one simulation the score each side would have if the week ended after each game day is
+recorded (locked + pending scores, plus free players' last started game in leftover slots). The expected score is
+non-decreasing from the model's starting point on (Sleeper's current number can be higher: games in progress are
+replaced by their sampled final score and an unsettled lock is modeled as unlocked, which is why row 1 `start` exists). A
+single "P(win) at the end of day d" would be the final P(win) again (a martingale), so the per-day columns are P(I lead
+after d) and P(win | lead) / P(win | trail). The opponent is simulated under the base policy only (lock a banked score
+iff it is at least his value if he plays on), so its "expected action" per pending player is deterministic; an opponent
+who locks on gut feel can differ.
+
+**When can an added player be used (derived from the league's 27 transactions; the settings are `daily_waivers` 0,
+`waiver_clear_days` 2, `waiver_after_game_start` 1, `waiver_type` 0).** Every `free_agent` add was instant; every
+`waiver` add (5 of 5) was for a player whose team's game had tipped off 0.2-7.9 hours earlier, and every claim processed
+at 03:09 ET the next morning (Wed 10-21, Thu 10-22, Sat 10-24, Mon 11-16 03:09). All 19 instant adds were of players
+whose team had no game that day, had not tipped yet, or whose last game was 13-16 hours earlier (after the 03:09 run). So: a free agent whose team has not tipped off
+today is added instantly and every game that tips off after the add counts for me; once his team's game has started he is
+on waivers until the next 03:09 ET run, and a claim made now activates then (only later games count). A player a team
+dropped in the last `waiver_clear_days` days is on waivers the same way (rounded up to the next run); that rule is from the
+setting, not observed (no instant add of a recently dropped player and no waiver add after a league drop in the history
+to confirm or contradict it). Not modeled: losing the claim (priority `waiver_position`), and the add being blocked
+by a full roster (the drop is part of every suggestion). **FAAB:** the league has `waiver_budget` 100 but `waiver_type` 0
+and every waiver transaction carries a sequence number and no bid (`waiver_budget_used` is 0 for all rosters), so it
+behaves like priority waivers; no FAAB price is estimated in any case (an outcome claim needing validation first).
+
+**Waiver value, this week.** The candidate's games are the model's samples for the games he can play after activation (same
+sims as everyone else); he joins my `WeekState`, the dropped player leaves it, the pending lock decisions stay at the
+advisor's recommendation, and the week is re-simulated on the same random numbers. The reported change in P(win) and
+in expected points is relative to the advisor's plan. The engine starts players by its greedy marginal-value rule, which
+can do worse than simply leaving the new player on the bench; since a manager can do that, the value of an add is floored at
+"add him and bench him" (`this_week.use` says which). Cost control: every free agent with a projection is pre-scored with a
+cheap lineup model (below), the best 25 are simulated, each against up to six cheap-ranked drops (top four of the cheap
+ranking plus the two cheapest cuts on their own) from which the best three are kept.
+
+**Waiver value, the next four weeks.** A slot scores ONE game a week, so a player's weekly value is `ev_lock`: optimal-locking
+backward induction over that week's games (not mean x games). The roster's weekly value is the best lineup (max-weight
+slot assignment with the slots' eligibility) of those values over the next four weeks (one projection of all four weeks, 200
+sims, major injuries only). The value of a swap is the change in that lineup value, which respects positions: a center
+does not help a roster that needs a guard. The same numbers rank the drops (`keep_value`: what the lineup loses without
+him, nobody added). The ranking key is this-week expected points + the four-week lineup delta, both in points; weeks are
+equally weighted (no playoff weighting, no discounting); ties go to the player's own four-week points. It
+is "what he is worth to MY lineup", so most free agents score 0 on a deep roster; that is a feature, not a bug.
+**Not droppable:** players locked, with an unsettled lock, in a game on now, or who already started a game this week (the
+cut would forfeit a banked or lockable score, rule 6), and IR players are not roster spots. Injured players are valued only
+on the games the model expects them to play, and there is no trade-market value for basketball, so a long-term-injured
+star can look like a free cut; the reason line says so.
+
+**Keeper league (`max_keepers` 1).** A player whose value once healthy (ev_lock over the next four weeks with sims
+where he does not play removed) is within 5 percent of the roster's 30th-percentile player is never offered as a drop and is
+listed in `not_droppable` as `protected` ("long-term injury, keeper value" when he is Out / IR). The check uses the player's
+health-adjusted value, so an injured star is protected even though the model projects him to miss games.
+**`waiver_type`:** docs.sleeper.com does not define it (the league `settings` object is a placeholder there). Its
+transactions doc says a FAAB claim carries `settings.waiver_bid`; this league's waiver transactions carry only
+`settings.seq`, so claims are ordered by priority (`waiver_position`, exposed in `/waivers`). 0 = rolling,
+1 = reverse standings, 2 = FAAB is the mapping commonly reported by third-party libraries; unverified here.
+
+**Open / not validated:** the waiver and trending signals have not been scored against outcomes; the engine's start rule is greedy
+(above); `d_p_win` carries Monte Carlo noise of about 0.5-1 point of win chance at 500 sims.

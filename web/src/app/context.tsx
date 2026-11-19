@@ -1,6 +1,7 @@
-import { createContext, useCallback, useContext, useMemo, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, type ReactNode } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
+import { homePage } from "./pages";
 import { api, type Ctx } from "@/lib/api";
 import type { LeagueSetting, Settings, Sport } from "@/lib/types";
 import { ErrorState } from "@/components/ui/States";
@@ -86,7 +87,13 @@ function Resolved({ sports, settings, children }: { sports: Sport[]; settings: S
   const [params, setParams] = useSearchParams();
 
   const first = location.pathname.split("/")[1];
-  const sport = sports.find((s) => s.id === first) ?? sports.find((s) => s.id === ls(LS_SPORT)) ?? sports[0];
+  // Global pages (/leagues) have no sport in the path: ?sport=, then the last sport page visited, then the only
+  // sport that has saved leagues, then the first sport.
+  const withLeagues = [...new Set(settings.leagues.map((l) => l.sport))];
+  const sport =
+    sports.find((s) => s.id === first) ?? sports.find((s) => s.id === params.get("sport")) ?? sports.find((s) => s.id === ls(LS_SPORT)) ??
+    (withLeagues.length === 1 ? sports.find((s) => s.id === withLeagues[0]) : undefined) ?? sports[0];
+  useEffect(() => { if (sports.some((s) => s.id === first)) lsSet(LS_SPORT, first); }, [sports, first]);
   const leagues = useMemo(() => settings.leagues.filter((l) => l.sport === sport.id), [settings, sport.id]);
   const defaultLeague = leagues.find((l) => l.key === settings.default) ?? null;
 
@@ -151,7 +158,11 @@ function Resolved({ sports, settings, children }: { sports: Sport[]; settings: S
         lsSet(LS_SCORING, JSON.stringify(s));
         patch(s.kind === "league" ? { league: s.value, scoring: null } : { scoring: s.value, league: null });
       },
-      setSport: (id) => { lsSet(LS_SPORT, id); navigate(href(`/${id}/today`, { league: null, scoring: null })); },
+      setSport: (id) => {
+        lsSet(LS_SPORT, id);
+        const target = sports.find((x) => x.id === id);
+        navigate(href(`/${id}/${(target && homePage(target.features)?.path) ?? "today"}`, { league: null, scoring: null }));
+      },
       href,
       sportHref: (rel, extra) => href(`/${sport.id}/${rel}`, extra),
       color: (pos) => (pos && sport.position_colors[pos]) || "#94a3b8",

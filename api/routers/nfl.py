@@ -46,6 +46,8 @@ def _when(season: int | None, week: int | None) -> tuple[int, int]:
 def _entry(key: str) -> dict:
     for x in settings.load()["leagues"]:
         if settings.league_key(x) == key:
+            if x.get("sport", "nfl") != "nfl":
+                raise HTTPException(404, f"league {key} is not a football league")
             return x
     raise HTTPException(404, f"league {key} is not saved")
 

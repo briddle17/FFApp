@@ -1,6 +1,6 @@
 import { Navigate, Outlet, Route, Routes, useParams } from "react-router-dom";
 import { AppProvider, useApp } from "./context";
-import { PAGES } from "./pages";
+import { PAGES, homePage } from "./pages";
 import { Shell } from "./Shell";
 import { EmptyState } from "@/components/ui/States";
 import { Button } from "@/components/ui/Button";
@@ -22,11 +22,12 @@ function SportRoute({ feature }: { feature?: string }) {
 
 function NotFound() {
   const { sport, href } = useApp();
+  const home = homePage(sport.features);
   return (
     <EmptyState
       icon={<Compass className="size-5" aria-hidden />}
       title="Page not found"
-      action={<Link to={href(`/${sport.id}/today`)}><Button variant="primary">Back to Today</Button></Link>}
+      action={<Link to={href(`/${sport.id}/${home?.path ?? "today"}`)}><Button variant="primary">Back to {home?.label ?? "Today"}</Button></Link>}
     >
       We couldn't find that page.
     </EmptyState>
@@ -35,7 +36,7 @@ function NotFound() {
 
 function Home() {
   const { sport, href } = useApp();
-  return <Navigate to={href(`/${sport.id}/today`)} replace />;
+  return <Navigate to={href(`/${sport.id}/${homePage(sport.features)?.path ?? "today"}`)} replace />;
 }
 
 function Routed() {

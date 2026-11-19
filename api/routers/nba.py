@@ -1,0 +1,292 @@
+"""Basketball endpoints, mounted at /api/nba. Response shapes for projections / players mirror the NFL router's so
+the existing web pages work (fields that do not apply are null); the lock-in advisor is new (docs/NBA_API.md)."""
+from __future__ import annotations
+
+import datetime as dt
+
+import numpy as np
+import pandas as pd
+from fastapi import APIRouter, HTTPException, Query
+from pydantic import BaseModel
+
+from ffproj import settings
+from ffproj.nba import calendar as cal
+from ffproj.nba import data as D
+from ffproj.nba import locks as locks_mod
+from ffproj.nba import model as M
+from ffproj.nba import service as S
+from ffproj.nba import sleeper as sl
+from ffproj.nba.matchup import matchup_report
+from ffproj.sports import SPORTS
+
+from .. import state
+
+router = APIRouter(prefix="/api/nba")
+SPORT = SPORTS["nba"]
+
+# The NFL PlayerRow columns the web tables read; basketball fills the ones that apply and nulls the rest.
+NFL_NULL = ["expert_rank", "model_proj", "team_implied", "game_total", "pass_att", "pass_cmp", "pass_yds", "pass_td",
+            "pass_int", "rush_att", "rush_yds", "rush_td", "targets", "rec", "rec_yds", "rec_td", "fg_made",
+            "pat_made", "dst_sacks", "dst_int", "dst_fum_rec", "points_allowed", "tshare", "cshare", "qshare"]
+PLAYER_COLS = ["player_id", "name", "position", "team", "opp", "game_id", "headshot", "proj", "actual", "p10", "p50",
+               "p90", "locked", "injury", "p_play", "low_data", "games", "ev_lock", "min"] + NFL_NULL
+
+
+def _when(season: int | None, week: int | None) -> tuple[int, int]:
+    cur = SPORT.current()
+    return int(season or cur["season"]), int(week or cur["week"])
+
+
+def _entry(key: str) -> dict:
+    for x in settings.load()["leagues"]:
+        if settings.league_key(x) == key:
+            if x.get("sport", "nfl") != "nba":
+                raise HTTPException(404, f"league {key} is not a basketball league")
+            return x
+    raise HTTPException(404, f"league {key} is not saved")
+
+
+def _inputs() -> S.Inputs:
+    try:
+        return state.cached(("pool", "nba", "inputs"), 900, S.load_inputs)
+    except Exception as err:
+        raise HTTPException(502, f"could not load NBA data: {err}")
+
+
+def _league(key: str, week: int, ttl: float = 300) -> sl.NbaLeague:
+    e = _entry(key)
+    try:
+        return state.cached(("league", "nba", key, week), ttl, lambda: sl.load_league(e["league_id"], week))
+    except Exception as err:
+        raise HTTPException(502, f"could not sync {e.get('name', key)}: {err}")
+
+
+def _scoring(scoring: str | None, league: str | None, week: int):
+    if league:
+        lg = _league(league, week)
+        return lg.scoring, lg.name
+    s = S.preset(scoring)
+    return s, s.name
+
+
+def _projection(week: int, n_sim: int = S.N_SIM) -> M.Projection | None:
+    """Samples for the week's unplayed games, or None when every game of the week already has a box score."""
+    inp = _inputs()
+
+    def build():
+        try:
+            return S.project_week(inp, week, n_sim)
+        except ValueError:
+            return None
+    return state.cached(("proj", "nba", week, n_sim), 900, build)
+
+
+def _table(week: int, scoring, name: str) -> pd.DataFrame:
+    proj = _projection(week)
+    if proj is None:
+        return pd.DataFrame(columns=PLAYER_COLS)
+    key = hash(tuple(sorted((k, v) for k, v in vars(scoring).items() if isinstance(v, float))))
+    df = state.cached(("proj", "nba", "table", week, key), 900, lambda: S.player_table(_inputs(), proj, scoring, week))
+    for c in PLAYER_COLS:
+        if c not in df:
+            df[c] = None
+    return df
+
+
+# ---------------------------------------------------------------------------- projections & players
+
+@router.get("/projections")
+def projections(season: int | None = None, week: int | None = None, scoring: str | None = None,
+                league: str | None = None):
+    season, week = _when(season, week)
+    sc, name = _scoring(scoring, league, week)
+    return {"season": season, "week": week, "scoring": name, "players": state.records(_table(week, sc, name), PLAYER_COLS)}
+
+
+@router.get("/players/{player_id}")
+def player(player_id: str, season: int | None = None, week: int | None = None, scoring: str | None = None,
+           league: str | None = None):
+    season, week = _when(season, week)
+    sc, name = _scoring(scoring, league, week)
+    t = _table(week, sc, name)
+    row = t[t.player_id == player_id]
+    if row.empty:
+        raise HTTPException(404, "player not in this week's projections")
+    inp, proj = _inputs(), _projection(week)
+    aid = inp.mapping.get(player_id)
+    ix = [i for i in range(len(proj.rows)) if proj.rows["athlete_id"].iloc[i] == aid]
+    fp = proj.fantasy(sc)
+    upcoming = [{"game_id": proj.rows["game_id"].iloc[i], "tipoff": str(proj.rows["tipoff"].iloc[i]),
+                 "opp": proj.rows["opp"].iloc[i], "home": bool(proj.rows["home"].iloc[i]),
+                 "p_play": float(proj.rows["p_play"].iloc[i]), "mean": float(fp[i].mean()),
+                 "p10": float(np.quantile(fp[i], 0.1)), "p90": float(np.quantile(fp[i], 0.9)),
+                 "events": {k: float(v) for k, v in M.event_probs(proj.samples[i]).items()}} for i in ix]
+    r = row.iloc[0]
+    nulls = {k: None for k in ("targets", "rush_att", "pass_att")}
+    breakdown = {"team": {"implied": None, "game_total": None},
+                 "role": {"target_share": None, "carry_share": None, "pass_share": None, "p_play": r["p_play"]},
+                 "volume": nulls, "efficiency": {k: None for k in (
+                     "catch_rate", "yards_per_target", "yards_per_carry", "yards_per_attempt", "rec_td_per_target",
+                     "rush_td_per_carry", "pass_td_rate")}}
+    nfl_keys = ["pass_att", "pass_yds", "pass_td", "pass_int", "rush_att", "rush_yds", "rush_td", "targets", "rec",
+                "rec_yds", "rec_td"]
+    log = [{**g, **{k: None for k in nfl_keys}} for g in S.game_log(inp, player_id, sc)]
+    return {"season": season, "week": week, "scoring": name, "player": state.records(row, PLAYER_COLS)[0],
+            "breakdown": breakdown, "game_log": state.clean(log),
+            "nba": state.clean({"upcoming": upcoming, "ev_lock": r["ev_lock"], "games": r["games"]})}
+
+
+@router.get("/players/{player_id}/history")
+def player_history(player_id: str, season: int | None = None, week: int | None = None, scoring: str | None = None,
+                   league: str | None = None):
+    """No projection snapshots are kept for basketball yet: an empty history."""
+    season, week = _when(season, week)
+    return {"season": season, "week": week, "points": []}
+
+
+# ---------------------------------------------------------------------------- leagues
+
+@router.get("/leagues/lookup")
+def lookup(username: str, season: int | None = None):
+    season, _ = _when(season, None)
+    try:
+        user = sl._get(f"/user/{username}")
+        if not user:
+            raise ValueError(f"Sleeper user '{username}' not found")
+        found = sl._get(f"/user/{user['user_id']}/leagues/nba/{season}") or []
+    except ValueError as err:
+        raise HTTPException(404, str(err))
+    saved = {settings.league_key(x) for x in settings.load()["leagues"]}
+    return [{"league_id": f["league_id"], "name": f["name"], "platform": "sleeper",
+             "saved": f"sleeper:{f['league_id']}" in saved} for f in found]
+
+
+@router.get("/leagues/{key}")
+def league(key: str, season: int | None = None, week: int | None = None):
+    """The league this week: standings and each matchup's current score."""
+    season, week = _when(season, week)
+    lg = _league(key, week)
+    mine = S.find_roster(lg, settings.load().get("sleeper_username"))
+    teams = [{"team_id": t.team_id, "name": t.name, "owner": t.owner, "wins": t.wins, "losses": t.losses,
+              "ties": t.ties, "points_for": round(t.points_for, 1)} for t in sl.standings(lg)]
+    pts = {m.team_id: m for m in lg.matchups}
+    pairs = []
+    for m in lg.matchups:
+        if m.opponent_id and m.team_id < m.opponent_id:
+            o = pts[m.opponent_id]
+            pairs.append({"a": {"team_id": m.team_id, "name": lg.teams[m.team_id].name, "points": m.points},
+                          "b": {"team_id": o.team_id, "name": lg.teams[o.team_id].name, "points": o.points},
+                          "is_mine": mine in (m.team_id, o.team_id)})
+    pairs.sort(key=lambda x: not x["is_mine"])
+    return {"key": key, "name": lg.name, "platform": "sleeper", "season": season, "week": week,
+            "scoring": lg.scoring.name, "unmapped": lg.scoring.unmapped, "lineup_slots": lg.slots,
+            "my_team_id": mine, "teams": teams, "matchups": pairs}
+
+
+# ---------------------------------------------------------------------------- lock-in advisor
+
+def _bundle(league: str, roster: str | None, week: int, sims: int, policy: str, fresh: bool = False) -> S.WeekBundle:
+    """The week computed once per (league, roster, week, sims, policy): /lockin, /matchup and /waivers all read this
+    same object, so their numbers agree (cached 2 minutes; a recorded lock changes the key)."""
+    e = _entry(league)
+    inp = _inputs()
+    lg = _league(league, week, ttl=0 if fresh else 120)
+
+    def build():
+        try:
+            return S.build_bundle(e["league_id"], inp, roster, week, n_sim=sims, policy=policy, league=lg)
+        except ValueError as err:
+            raise HTTPException(400, str(err))
+    key = ("league", "nba", "bundle", league, roster, week, sims, policy, len(locks_mod.load_locks(week)))
+    if fresh:
+        state.clear("league")
+    return state.cached(key, 120, build)
+
+
+def _memo(b: S.WeekBundle, name: str, fn):
+    """Render a bundle's JSON once (the bundle itself is cached by `_bundle`)."""
+    out = b.__dict__.setdefault("_json", {})
+    if name not in out:
+        out[name] = fn()
+    return out[name]
+
+
+@router.get("/lockin")
+def lockin(league: str, roster: str | None = None, week: int | None = None, sims: int = Query(S.N_SIM, ge=100, le=2000),
+           policy: str = Query("rollout", pattern="^(rollout|ev|never|first)$"), fresh: bool = False):
+    """Lock-in advice for `roster` (default: the roster of the saved Sleeper username) against this week's
+    opponent: P(win), per-slot lock state, LOCK/WAIT calls with the numbers behind them, the recommended lineup for
+    the next game day, upcoming games per player, and warnings about everything that was inferred or missing."""
+    _, week = _when(None, week)
+    b = _bundle(league, roster, week, sims, policy, fresh)
+    return _memo(b, "lockin", lambda: state.clean(S.lockin_from(b)))
+
+
+@router.get("/matchup")
+def matchup(league: str, roster: str | None = None, week: int | None = None,
+            sims: int = Query(S.N_SIM, ge=100, le=2000), fresh: bool = False):
+    """Both teams of this week's matchup side by side: slot states, banked scores, remaining games, week-total
+    distributions, P(win) (the same number as /lockin's headline) and a by-day timeline."""
+    _, week = _when(None, week)
+    b = _bundle(league, roster, week, sims, "rollout", fresh)
+    return _memo(b, "matchup", lambda: state.clean(matchup_report(b)))
+
+
+@router.get("/waivers")
+def waivers(league: str, roster: str | None = None, week: int | None = None,
+            sims: int = Query(S.N_SIM, ge=100, le=2000), fresh: bool = False):
+    """Free agents ranked for this roster: this-week change in P(win) / expected points and a points-only
+    rest-of-season value, with the three cheapest drops for each (docs/NBA_API.md). No FAAB prices."""
+    e = _entry(league)
+    _, week = _when(None, week)
+    b = _bundle(league, roster, week, sims, "rollout", fresh)
+    inp = _inputs()
+
+    def build():
+        ros = state.cached(("proj", "nba", "ros", week), 900, lambda: S.project_ros(inp, week))
+        drops = state.cached(("league", "nba", "drops", league, week), 300, lambda: S.drop_times(e["league_id"], week))
+        trend = state.cached(("league", "nba", "trending"), 300, sl.trending_adds)
+        return state.clean(S.build_waivers(b, inp, ros, drops, trend))
+    return _memo(b, "waivers", build)
+
+
+class LockIn(BaseModel):
+    league: str
+    player_id: str
+    game_date: str                 # YYYY-MM-DD, US Eastern date of the game being locked
+    week: int | None = None
+    points: float | None = None    # defaults to the box score scored with the league scoring
+    roster: str | None = None
+
+
+@router.post("/lockin/lock")
+def record_lock(body: LockIn):
+    """Record a lock you made in Sleeper (it does not expose them). The slot is the player's current starting slot,
+    stored as "<slot>:<index>" so the two UTIL slots stay distinct."""
+    _entry(body.league)
+    _, week = _when(None, body.week)
+    lg = _league(body.league, week)
+    rid = body.roster or S.find_roster(lg, S.saved_username())
+    mine = next((m for m in lg.matchups if m.team_id == rid), None)
+    if mine is None or body.player_id not in mine.starters:
+        raise HTTPException(400, "that player is not in a starting slot of this roster this week")
+    idx = mine.starters.index(body.player_id)
+    pts = body.points
+    if pts is None:
+        inp = _inputs()
+        rows = [g for g in S.game_log(inp, body.player_id, lg.scoring, 40) if g["date"] == body.game_date]
+        if not rows:
+            raise HTTPException(400, "no box score for that player and date yet: pass points explicitly")
+        pts = rows[0]["points"]
+    try:
+        row = locks_mod.record_lock(week, f"{lg.slots[idx]}:{idx}", body.player_id, body.game_date, pts)
+    except ValueError as err:
+        raise HTTPException(409, str(err))
+    state.clear("league")
+    return {"ok": True, "lock": row}
+
+
+@router.get("/lockin/locks")
+def list_locks(week: int | None = None):
+    _, week = _when(None, week)
+    return {"week": week, "locks": locks_mod.load_locks(week)}
