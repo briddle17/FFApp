@@ -70,3 +70,30 @@ def test_decisions_and_duel_contracts(client):
 def test_playoffs_and_streaming_need_a_saved_league(client):
     assert client.get("/api/nfl/leagues/sleeper:0/playoffs").status_code == 404
     assert client.get("/api/nfl/leagues/sleeper:0/streaming").status_code == 404
+
+
+def test_injury_info_is_additive_and_the_endpoints_say_when_injury_news_was_fetched(client):
+    r = client.get("/api/nfl/projections").json()
+    assert "injury_updated_at" in r
+    assert all("injury" in p and "injury_info" in p for p in r["players"])      # the old label stays
+    blocks = [p["injury_info"] for p in r["players"] if p["injury_info"]]
+    keys = {"status_label", "detail", "body_part", "return_date", "news", "news_time", "practice", "p_play", "source"}
+    assert all(set(b) == keys for b in blocks)
+    d = client.get(f"/api/nfl/players/{r['players'][0]['player_id']}").json()
+    assert "injury_updated_at" in d and "injury_info" in d["player"]
+
+
+def test_alert_check_sleeps_until_the_next_kickoff_window(monkeypatch):
+    from datetime import datetime, timedelta, timezone
+
+    from api import alerts_job
+    from ffproj import injuries
+    assert alerts_job.CHECK_FAST == 240 and alerts_job.NEAR_KICKOFF == 90 * 60
+    now = datetime.now(timezone.utc)
+    injuries.set_windows({now + timedelta(minutes=100)})     # window opens in 10 minutes
+    try:
+        wait = injuries.seconds_to_next_window(now)
+        assert 590 < wait < 610 and not injuries.in_window(now)
+        assert max(30, min(alerts_job.CHECK_SLOW, wait)) == pytest.approx(wait)   # check() wakes at the window start
+    finally:
+        injuries.set_windows(set())

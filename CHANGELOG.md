@@ -10,6 +10,15 @@ the single source (read by `ffproj.__version__`, the API, and the web build).
 Within 0.x, bump the minor version for a new feature area and the patch version for fixes.
 To release: edit `VERSION` (and `web/package.json`), add a section here, commit, then `git tag v<version>`.
 
+## Unreleased
+
+* **Football injuries.** Questionable players now carry a chance to play fitted on 2016-2026 history (by last practice and
+  position; held-out Brier 0.196 vs 0.329 for "always plays"), priced into this week's projections, ranges and simulations.
+  Player rows gain `injury_info` (status in words, body part, news and time, practice line such as "DNP Wed · Limited Thu",
+  chance to play, source) and the endpoints return `injury_updated_at`. From 90 minutes before each kickoff the alert job and
+  the ESPN feed refresh every 4 minutes (INACTIVE counts as out; verify on a real game day). The cached ESPN payload is cut
+  from 8.8 MB to about 0.2 MB. Refit with `python scripts/play_model.py`.
+
 ## 0.4.0-alpha.5 (2026-11-03)
 
 * **Today** replaces the dashboard as the first screen (`/nfl/today`; old `/dashboard` links land on it).

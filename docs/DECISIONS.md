@@ -32,6 +32,33 @@ hours after any kickoff (`stale_ok`). Lock-In/Matchup/Waivers responses carry `f
 FFAPP_NO_ALERTS=1). Build D's user scoping is not part of this (single user).
 **Where:** `api/state.py` (`cached`, `clear`, `fresh_ok`), `api/prewarm.py`, `api/main.py` lifespan,
 `api/routers/nba.py::_bundle`, `ffproj/nba/service.py::build_bundle`, `tests/test_cache.py`.
+## 2026-11-19 · Football injuries: Questionable is a chance to play, fitted on history; the feed refreshes around kickoff and is cut server-side
+
+**Decision:** A Questionable player (nflverse report status) now carries `p_avail`, his chance to play, from history by last
+practice (DNP / Limited / Full) and position (`scripts/play_model.py` -> `artifacts/play_model.json`, shrunk toward status x
+practice, then status). This week's projection becomes P(play) x points-if-he-plays, his P10/P50/P90 become the matching
+mixture (a (1 - p) chance of 0), and every matchup / optimizer simulation gives him 0 in the other draws
+(`VarianceModel.simulate` reads `p_avail`). The expert blend compares him on his if-he-plays number so it does not undo the
+discount. Applies only to the live week and only with the artifact present; past weeks, backtests and all other football
+numbers are unchanged. Doubtful stays "out": 0 of 43 held-out Doubtful players played. Player rows gain `injury_info`
+(status in words, detail, body part, return date, news and its time, practice line, p_play, source) and the endpoints say when
+the injury news was fetched (`injury_updated_at`). Game days: from 90 minutes before each kickoff through kickoff the alert
+job checks every 4 minutes and the ESPN feed cache (`injuries.FEED_TTL`) drops from 15 to 4 minutes; an INACTIVE designation
+counts as out. The cached ESPN payload keeps only non-Active entries, entries with a game designation, and the user's
+rostered players (8.8 MB -> about 0.2 MB).
+**Why:** Questionable players sat out about a third of the time, so counting them as playing overstated them (Brier 0.329 as
+"always plays" vs 0.196 fitted on held-out 2024-26 games). Practice pattern matters (Full 90%, Limited 70%, DNP 53%).
+**Trade-offs:** nflverse stores one practice status per player-week (the last), so history is fitted on the final practice
+status, not the Wed/Thu/Fri sequence; the day-by-day line shown on a row comes from ESPN blurbs and our own daily snapshots, and
+is only as good as how often the app ran that week. A Questionable player's teammates are not lifted when he sits (he keeps his
+full share in the engine). Quarterbacks have their own base rate and recency weighting (their Questionable play rate fell from about
+0.75 to 0.3 over 2016-2026); on the held-out seasons QBs are still over-predicted (51% vs 30% actual, 53 games, Brier 0.261 ->
+0.236), because the drop came after the fit window. Real game-day behaviour (ESPN flipping to INACTIVE) is covered by a stubbed test only; verify on a Sunday.
+**Where:** `ffproj/injuries.py` (`play_prob`, `filter_payload`, windows, practice parsing, `player_blocks`),
+`ffproj/live.py` (`player_pool`, `project_week`), `ffproj/variance.py`, `ffproj/ros.py`, `ffproj/matchups.py`,
+`api/alerts_job.py`, `api/routers/nfl.py`, `scripts/play_model.py`, tests in `tests/test_injuries.py`.
+
+---
 
 ## 2026-11-19 · Basketball: matchup view and waiver wire share the lock-in computation; waiver value is points, never prices
 
