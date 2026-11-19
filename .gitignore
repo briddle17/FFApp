@@ -25,3 +25,4 @@ artifacts/*_ridge*.json
 .idea/
 Thumbs.db
 .DS_Store
+docs/interview-prep/FFAPP-INTERVIEW-PREP.md
