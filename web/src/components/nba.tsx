@@ -7,7 +7,7 @@ import { ago, useTick } from "@/lib/nba";
 import { cn } from "@/lib/cn";
 import { Button } from "@/components/ui/Button";
 import { Card, Skeleton } from "@/components/ui/Card";
-import { EmptyState } from "@/components/ui/States";
+import { EmptyState, SlowNotice } from "@/components/ui/States";
 
 // Pieces shared by the basketball advice pages: the "no league / loading / error / stale" states and the
 // "updated X ago" line. Copy follows the design guide: say what happened and what to do, no stack traces.
@@ -85,6 +85,7 @@ export function BlockSkeleton({ heights, label }: { heights: number[]; label: st
         </Card>
       ))}
       <p className="text-center text-[12px] text-muted">Simulating the rest of the week. The first run can take up to 15 seconds.</p>
+      <SlowNotice />
     </div>
   );
 }

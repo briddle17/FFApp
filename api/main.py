@@ -12,7 +12,7 @@ from ffproj import __version__
 from ffproj.nba import pointsjob
 from ffproj.config import ROOT
 
-from . import alerts_job
+from . import alerts_job, prewarm
 from .routers import meta, nba, nfl
 
 
@@ -20,7 +20,9 @@ from .routers import meta, nba, nfl
 async def lifespan(_: FastAPI):
     alerts_job.start()  # pre-kickoff lineup alerts (FFAPP_NO_ALERTS=1 turns it off)
     pointsjob.start()   # basketball: Sleeper credited-points snapshots for lock inference (same switch)
+    prewarm.start()     # builds each saved league's slow pages in the background (FFAPP_NO_PREWARM=1 turns it off)
     yield
+    prewarm.stop()
     alerts_job.stop()
     pointsjob.stop()
 

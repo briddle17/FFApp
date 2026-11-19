@@ -88,6 +88,8 @@ def delete_league(key: str):
 @router.post("/refresh")
 def refresh():
     """Drop cached projections and league syncs (e.g. right after games finish)."""
+    if not state.fresh_ok("refresh"):      # taps within 30 s of the last one would only repeat the same rebuild
+        return {"ok": True, "throttled": True}
     for p in ("proj", "league", "pool"):
         state.clear(p)
     return {"ok": True}

@@ -11,6 +11,78 @@ Entry format: date, title, then **Decision**, **Why**, **Trade-offs**, **Where**
 
 ---
 
+## 2026-11-19 · Cache: per-key single-flight, stale-while-revalidate, startup prewarm
+
+**Decision:** `api.state.cached` no longer holds one lock while computing. Each key has its own lock (one build
+per key, other keys never wait), entries are bounded (LRU per size class plus an age sweep, history pinned), and
+the expensive keys take `stale_for`: past their ttl they are served at once while one worker thread rebuilds
+them; only an entry older than ttl + stale_for makes a request wait. A background pass (`api/prewarm.py`)
+builds each saved league's slow pages at startup and repeats every 10 minutes on game days (3 hours
+otherwise). `fresh=true` and `POST /api/refresh` rebuild at most once per 30 s (per league for basketball, and
+`fresh` now clears only basketball's league keys, not football's). Only the background poller writes the
+basketball points log; opening Lock-In or Matchup no longer adds rows.
+**Why:** One cold Today (28 s) froze every other request, warm hits included (13.9 s measured), and the first
+visitor paid for every simulation. Repeated Refresh taps repeated full rebuilds, and every open device appended
+to the points log.
+**Trade-offs:** The old cache was the simplest thing that could not race; this one has more moving parts and a
+worker pool of 4. A stale answer can be up to ttl + stale_for old (Today 5 + 30 minutes, the Lock-In bundle 2 + 15) until the
+rebuild lands, EXCEPT when a decision is close: the Lock-In bundle must be at most 3 minutes old when any rostered or
+opposing player's game is live or tips within 60 minutes, and Today at most 6 minutes old from 1 hour before to 3.5
+hours after any kickoff (`stale_ok`). Lock-In/Matchup/Waivers responses carry `freshness.age_seconds`/`built_at`, Today `built_at`. Startup now does background work (turn it off with FFAPP_NO_PREWARM=1 or
+FFAPP_NO_ALERTS=1). Build D's user scoping is not part of this (single user).
+**Where:** `api/state.py` (`cached`, `clear`, `fresh_ok`), `api/prewarm.py`, `api/main.py` lifespan,
+`api/routers/nba.py::_bundle`, `ffproj/nba/service.py::build_bundle`, `tests/test_cache.py`.
+## 2026-11-19 · Football injuries: Questionable is a chance to play, fitted on history; the feed refreshes around kickoff and is cut server-side
+
+**Decision:** A Questionable player (nflverse report status) now carries `p_avail`, his chance to play, from history by last
+practice (DNP / Limited / Full) and position (`scripts/play_model.py` -> `artifacts/play_model.json`, shrunk toward status x
+practice, then status). This week's projection becomes P(play) x points-if-he-plays, his P10/P50/P90 become the matching
+mixture (a (1 - p) chance of 0), and every matchup / optimizer simulation gives him 0 in the other draws
+(`VarianceModel.simulate` reads `p_avail`). The expert blend compares him on his if-he-plays number so it does not undo the
+discount. Applies only to the live week and only with the artifact present; past weeks, backtests and all other football
+numbers are unchanged. Doubtful stays "out": 0 of 43 held-out Doubtful players played. Player rows gain `injury_info`
+(status in words, detail, body part, return date, news and its time, practice line, p_play, source) and the endpoints say when
+the injury news was fetched (`injury_updated_at`). Game days: from 90 minutes before each kickoff through kickoff the alert
+job checks every 4 minutes and the ESPN feed cache (`injuries.FEED_TTL`) drops from 15 to 4 minutes; an INACTIVE designation
+counts as out. The cached ESPN payload keeps only non-Active entries, entries with a game designation, and the user's
+rostered players (8.8 MB -> about 0.2 MB).
+**Why:** Questionable players sat out about a third of the time, so counting them as playing overstated them (Brier 0.329 as
+"always plays" vs 0.196 fitted on held-out 2024-26 games). Practice pattern matters (Full 90%, Limited 70%, DNP 53%).
+**Trade-offs:** nflverse stores one practice status per player-week (the last), so history is fitted on the final practice
+status, not the Wed/Thu/Fri sequence; the day-by-day line shown on a row comes from ESPN blurbs and our own daily snapshots, and
+is only as good as how often the app ran that week. A Questionable player's teammates are not lifted when he sits (he keeps his
+full share in the engine). Quarterbacks have their own base rate and recency weighting (their Questionable play rate fell from about
+0.75 to 0.3 over 2016-2026); on the held-out seasons QBs are still over-predicted (51% vs 30% actual, 53 games, Brier 0.261 ->
+0.236), because the drop came after the fit window. Real game-day behaviour (ESPN flipping to INACTIVE) is covered by a stubbed test only; verify on a Sunday.
+**Where:** `ffproj/injuries.py` (`play_prob`, `filter_payload`, windows, practice parsing, `player_blocks`),
+`ffproj/live.py` (`player_pool`, `project_week`), `ffproj/variance.py`, `ffproj/ros.py`, `ffproj/matchups.py`,
+`api/alerts_job.py`, `api/routers/nfl.py`, `scripts/play_model.py`, tests in `tests/test_injuries.py`.
+## 2026-11-19 · Basketball injuries: ESPN feed first, official report as tie-breaker, Sleeper as fallback; constants kept until logged data exists
+
+**Decision:** The NBA model reads injuries from ESPN's NBA injuries feed (12 min cache, 4 min near tipoff, last good copy on
+failure) instead of Sleeper's 24-hour copy. On game days the official NBA injury report (PDF) replaces ESPN's tier for that
+night's game. Sleeper stays for ids and as the fallback for players ESPN does not list. ESPN's `returnDate` drives the
+"major injury" rule (Out with a return date after the week = out every game this week); a plain Out is still next game
+only. ESPN marks many ruled-out players "Day-To-Day", so the headline sentence ("has been ruled out for...") is read, but
+only while under 30 hours old and only when the return date is after his next game. Each pre-game status is logged by the
+background poller (`journal/nba_injury_log.jsonl`); `scripts/nba_injury_rates.py` fits play rates from it. **The P(play)
+constants (Doubtful 0.10, Questionable 0.55, Probable 0.90, DTD 0.60, GTD 0.50) are unchanged**, plus "Available" 0.95
+for an official clearance, until the log has enough games to replace them. A minutes cap (24, 1-2 games) is read from news
+text by regex. The API adds `injury_info` and `injury_updated_at`.
+**Why:** A player ruled out at 3 PM was "healthy" in the app until the next day's Sleeper refresh. ESPN's feed is current to the
+minute, has return dates (Sleeper's `injury_start_date` is empty for every player) and is keyed by the id the model uses.
+**Trade-offs:** ESPN's endpoint is undocumented (cached, falls back). The official PDF needs `pdfplumber` (optional: without
+it the app says so and runs on ESPN) and its layout could change (parsed from word positions; tested on four real reports).
+The minutes-cap phrases were checked for false positives on the live feed (none) but no real restriction blurb existed that
+day to test recall. Injury statuses apply to a player's next game in the projection window, as before: a status for a game
+that has already tipped is not told apart. The legacy `injury` string was kept (the web tables read it) and the new object is
+`injury_info`.
+**Where:** `ffproj/nba/injuries.py`, `officialreport.py`, `data.py::injury_p_play`, `service.py` (`injury_statuses`,
+`injury_overrides`, `project_week`, `player_table`, `unmatched_players`), `pointsjob.py`, `api/routers/nba.py`,
+`docs/NBA_API.md`, METHODOLOGY 14.5, `tests/test_nba_injuries.py`.
+
+---
+
 ## 2026-11-19 · Basketball: matchup view and waiver wire share the lock-in computation; waiver value is points, never prices
 
 **Decision:** `/api/nba/matchup` (both teams side by side, a by-day timeline) and `/api/nba/waivers` (free agents ranked for my

@@ -77,8 +77,8 @@ def client(tmp_path, monkeypatch):
     inp.mapping = {**inp.mapping, **{k: v[0] for k, v in FAS.items()}}
     monkeypatch.setattr(nba, "_inputs", lambda: inp)
     monkeypatch.setattr(nba, "_league", lambda key, week, ttl=300: lg)
-    monkeypatch.setattr(S, "project_week", lambda i, week, n_sim=500, seed=0: this_week(n_sim))
-    monkeypatch.setattr(S, "project_ros", lambda i, week, weeks=4, n_sim=200: ros_projection())
+    monkeypatch.setattr(S, "project_week", lambda i, week, n_sim=500, seed=0, **kw: this_week(n_sim))
+    monkeypatch.setattr(S, "project_ros", lambda i, week, weeks=4, n_sim=200, **kw: ros_projection())
     monkeypatch.setattr(S, "drop_times", lambda league_id, week: {"fa_late": dt.datetime(2026, 11, 17, 12)})
     monkeypatch.setattr(sl, "trending_adds", lambda hours=24, limit=100: {"fa_star": 321})
     monkeypatch.setattr(S, "now_utc", lambda: F.NOW)
@@ -266,7 +266,7 @@ def test_espn_clock_fraction():
 
 def test_keeper_value_protects_a_player_from_being_suggested(client, monkeypatch):
     # make the bench player the roster's best long-run value: protected, so nobody can be dropped
-    def ros(i, week, weeks=4, n_sim=200):
+    def ros(i, week, weeks=4, n_sim=200, **kw):
         d1, d2 = dt.datetime(2026, 11, 24, 19), dt.datetime(2026, 11, 26, 19)
         spec = []
         for aid, team, pts in (("a1", "LAL", 4), ("a2", "BOS", 4), ("a5", "LAL", 40), ("a10", "BOS", 60)):

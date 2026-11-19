@@ -7,6 +7,7 @@ import numpy as np
 import pandas as pd
 
 from .config import ARTIFACT_DIR
+from . import injuries
 from .data import POS_MAP, RELOCATED, load_injuries, load_roster_weekly
 from .model import Engine, Params, actual_dst
 from .scoring import Scoring, fantasy_points
@@ -45,7 +46,8 @@ def player_pool(season: int, week: int, players: pd.DataFrame, asof: int | None 
     than not}. Those players sit through that week (their volume goes to teammates) and are projected healthy
     after it, instead of "IR = out for the season, Out = back next week". `live` (this week, from
     injuries.Availability.live_status): {player_id: status} from the live injury feeds, which outranks the
-    nflverse report (it only carries the official practice-report designations, not game-day inactives)."""
+    nflverse report (it only carries the official practice-report designations, not game-day inactives).
+    With `live` set (this week), Questionable players also get `p_avail`: their chance to play from history."""
     asof = week if asof is None else min(asof, week)
     ros = load_roster_weekly(season)
     if len(ros):
@@ -65,20 +67,33 @@ def player_pool(season: int, week: int, players: pd.DataFrame, asof: int | None 
         pool["status"] = "ACT"
     inj = load_injuries(season)
     pool["injury"] = ""
+    pool["practice"] = None
     if len(inj):
         kind = inj.season_type if "season_type" in inj else inj.game_type  # older files lack season_type
         wk = inj[(inj.week == week) & (inj.week <= asof) & (kind == "REG")]
         status = wk.drop_duplicates("gsis_id", keep="last").set_index("gsis_id").report_status
         pool["injury"] = pool.player_id.map(status).fillna("")
+        last = wk.drop_duplicates("gsis_id", keep="last").set_index("gsis_id").practice_status
+        pool["practice"] = pool.player_id.map(last).map(injuries.practice_short)
     if live and week == asof:
         pool["injury"] = pool.player_id.map(live).fillna(pool.injury)
     # Roster status (IR, inactive) outranks the weekly report.
     pool["injury"] = pool.status.map(ROSTER_STATUS).replace("", np.nan).fillna(pool.injury)
+    # Chance to play for Questionable players (injuries.play_prob). Only the live week (`live` is passed): past
+    # weeks keep their old numbers, and with no fitted model the column is all 1.
+    pool["p_avail"] = 1.0
+    if live is not None and week == asof:
+        model = injuries.load_play_model()
+        q = pool.injury == "Questionable"
+        if model and q.any():
+            pp = [injuries.play_prob("Questionable", pr, po, model) for pr, po in zip(pool.practice[q], pool.position[q])]
+            pool.loc[q, "p_avail"] = pd.Series(pp, index=pool.index[q]).astype(float).fillna(1.0).clip(0.05, 1.0)
     if out_through:
         last = pool.player_id.map(out_through)
         timed = last.notna()
         pool.loc[timed & (week <= last), "injury"] = "Out"
         pool.loc[timed & (week > last) & pool.injury.isin(list(OUT_STATUSES)), "injury"] = ""
+    pool.loc[pool.injury.isin(list(OUT_STATUSES)), "p_avail"] = 1.0   # ruled out: handled as out, not as a discount
     return pool.drop(columns="status").drop_duplicates("player_id").reset_index(drop=True)
 
 
@@ -302,11 +317,16 @@ def project_week(players: pd.DataFrame, teams: pd.DataFrame, season: int, week: 
     pred["locked"] = pred.game_id.isin(done_games)
 
     out = pred
-    out = out.merge(pool[["player_id", "injury", "headshot_url", "espn_id", "sleeper_id"]].rename(
+    out = out.merge(pool[["player_id", "injury", "headshot_url", "espn_id", "sleeper_id", "p_avail"]].rename(
         columns={"headshot_url": "headshot"}), on="player_id", how="left")
     out["injury"] = out.injury.fillna("")
     out_mask = out.injury.isin(OUT_STATUSES) & ~out.locked
     out.loc[out_mask, "proj"] = 0.0
+    # Questionable: expected points = P(plays) x points if he plays. `full` keeps the if-he-plays number for the
+    # range below. (He still takes his usual share in the engine, so teammates are not lifted when he sits.)
+    out["p_avail"] = out.p_avail.fillna(1.0).where(~out.locked & ~out_mask, 1.0)
+    out["proj_full"] = out.proj
+    out.loc[out.p_avail < 1, "proj"] = out.proj * out.p_avail
     byes = bye[["player_id", "name", "position", "team"]].assign(proj=0.0, locked=True, injury="BYE",
                                                                  season=season, week=week)
     sits = sitting[["player_id", "name", "position", "team", "opp", "game_id", "injury"]].assign(
@@ -327,7 +347,10 @@ def project_week(players: pd.DataFrame, teams: pd.DataFrame, season: int, week: 
     # primary QB removed); everyone else's alternate is his projection.
     out = out.merge(alt, on=["player_id", "game_id"], how="left")
     flip = out.team.isin(set(qb1)) & out.game_id.isin(set(alt_target.game_id)) & (out.position != "DST")
+    out["p_avail"] = out.p_avail.fillna(1.0)
+    disc = (out.p_avail < 1).to_numpy()
     out["proj_alt"] = np.where(flip, out.proj_alt.astype(float).fillna(0.0), out.proj).astype(float).round(2)
+    out.loc[disc & flip.to_numpy(), "proj_alt"] = (out.proj_alt * out.p_avail)[disc & flip.to_numpy()]
     out["qb1"] = np.where(flip, out.team.map({t: q for t, (q, _) in qb1.items()}), None)
     out["qb1_starts"] = np.where(flip, out.team.map({t: s for t, (_, s) in qb1.items()}), True).astype(bool)
 
@@ -335,10 +358,16 @@ def project_week(players: pd.DataFrame, teams: pd.DataFrame, season: int, week: 
         pos = out.position.to_numpy()
         for q, name in [(0.1, "p10"), (0.5, "p50"), (0.9, "p90")]:
             out[name] = vm.quantile(out.proj, pos, q)
+            # A Questionable player's range is a mixture: a (1 - p) chance of 0, else his if-he-plays outcome.
+            for i in np.where(disc)[0]:
+                p_ = float(out.p_avail.iat[i])
+                out.iat[i, out.columns.get_loc(name)] = 0.0 if q <= 1 - p_ else float(
+                    vm.quantile(out.proj_full.iloc[[i]], pos[[i]], (q - (1 - p_)) / p_)[0])
         # Finished games keep their pre-game range (useful to see a boom/bust); only certain zeros collapse.
         zero = out.proj.to_numpy() <= 0
         for name in ("p10", "p50", "p90"):
             out.loc[zero, name] = 0.0
+    out = out.drop(columns="proj_full")
     out["proj"] = out.proj.round(2)
     out["actual"] = out.actual.round(2)
     out["low_data"] = out.n_prior.fillna(0) < 3

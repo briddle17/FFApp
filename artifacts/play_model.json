@@ -1,0 +1,173 @@
+{
+ "shrink": 12.0,
+ "status": {
+  "Doubtful": [
+   0.004784688995215311,
+   209
+  ],
+  "Questionable": [
+   0.7055144968732234,
+   1759
+  ]
+ },
+ "status_practice": {
+  "Doubtful|DNP": [
+   0.006331833939775951,
+   155
+  ],
+  "Doubtful|Full": [
+   0.002609830361026533,
+   10
+  ],
+  "Doubtful|Limited": [
+   0.0010252904989747093,
+   44
+  ],
+  "Questionable|DNP": [
+   0.5266649070088524,
+   268
+  ],
+  "Questionable|Full": [
+   0.9024491689797011,
+   260
+  ],
+  "Questionable|Limited": [
+   0.7013612532373192,
+   1212
+  ],
+  "Questionable|Unknown": [
+   0.7569733536283445,
+   19
+  ]
+ },
+ "pos_status": {
+  "Doubtful|QB": [
+   0.0,
+   51
+  ],
+  "Questionable|QB": [
+   0.4020727996706406,
+   241
+  ]
+ },
+ "cells": {
+  "Doubtful|DNP|QB": [
+   0.0,
+   31
+  ],
+  "Doubtful|DNP|RB": [
+   0.0012878306318188375,
+   47
+  ],
+  "Doubtful|DNP|TE": [
+   0.043039280291092455,
+   13
+  ],
+  "Doubtful|DNP|WR": [
+   0.0009997632536488344,
+   64
+  ],
+  "Doubtful|Full|QB": [
+   0.0,
+   3
+  ],
+  "Doubtful|Full|RB": [
+   0.0020878642888212265,
+   3
+  ],
+  "Doubtful|Full|TE": [
+   0.0024090741794091076,
+   1
+  ],
+  "Doubtful|Full|WR": [
+   0.0020878642888212265,
+   3
+  ],
+  "Doubtful|Limited|QB": [
+   0.0,
+   17
+  ],
+  "Doubtful|Limited|RB": [
+   0.00042425813750677626,
+   17
+  ],
+  "Doubtful|Limited|TE": [
+   0.0007237344698645007,
+   5
+  ],
+  "Doubtful|Limited|WR": [
+   0.0007237344698645007,
+   5
+  ],
+  "Questionable|DNP|QB": [
+   0.3669580263201732,
+   22
+  ],
+  "Questionable|DNP|RB": [
+   0.46085083919261943,
+   82
+  ],
+  "Questionable|DNP|TE": [
+   0.5264509317453622,
+   19
+  ],
+  "Questionable|DNP|WR": [
+   0.575286489707683,
+   145
+  ],
+  "Questionable|Full|QB": [
+   0.5973695552024405,
+   45
+  ],
+  "Questionable|Full|RB": [
+   0.8809011691916417,
+   65
+  ],
+  "Questionable|Full|TE": [
+   0.9397052785487892,
+   24
+  ],
+  "Questionable|Full|WR": [
+   0.9407926813605536,
+   126
+  ],
+  "Questionable|Limited|QB": [
+   0.34777427660884114,
+   172
+  ],
+  "Questionable|Limited|RB": [
+   0.7107965995667952,
+   360
+  ],
+  "Questionable|Limited|TE": [
+   0.7699748975263551,
+   134
+  ],
+  "Questionable|Limited|WR": [
+   0.7516421774889745,
+   546
+  ],
+  "Questionable|Unknown|QB": [
+   0.3840695399838955,
+   2
+  ],
+  "Questionable|Unknown|RB": [
+   0.8465094865021122,
+   7
+  ],
+  "Questionable|Unknown|TE": [
+   0.7389120162360089,
+   3
+  ],
+  "Questionable|Unknown|WR": [
+   0.7938779075547439,
+   7
+  ]
+ },
+ "seasons": [
+  2016,
+  2026
+ ],
+ "n": 1968,
+ "min_ppg": 7.0
+}

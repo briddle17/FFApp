@@ -3,6 +3,13 @@ import { api } from "@/lib/api";
 import type { StreamCost, TradeFindIn, TradeIn } from "@/lib/types";
 import { useApp } from "./context";
 
+/** Keep the last answer on screen while a refetch runs, but only for the same sport and league: moving to another
+ * league (or sport) must show a loading state, not the previous league's numbers. Week and team changes keep it. */
+function keepSameLeague<T>(prev: T | undefined, prevQuery: { queryKey: readonly unknown[] } | undefined, key: unknown, sport: string, teamId?: string | null) {
+  const k = prevQuery?.queryKey;
+  return k && k[1] === sport && k[2] === key && (teamId === undefined || k[3] === teamId) ? prev : undefined;
+}
+
 /** Data hooks. Every key carries the sport + season/week/scoring so changing context refetches automatically. */
 
 export function useProjections() {
@@ -35,6 +42,7 @@ export function useToday(key: string | null | undefined, teamId: string | null =
     queryKey: ["today", sport.id, key, teamId, season, week],
     queryFn: () => api.today(sport.id, key!, teamId, { season, week }),
     enabled: !!key,
+    placeholderData: (prev, prevQuery) => keepSameLeague(prev, prevQuery, key, sport.id, teamId),
     staleTime: 2 * 60_000,
     retry: false,
   });
@@ -70,6 +78,7 @@ export function useLeague(key: string | null | undefined) {
     queryKey: ["league", sport.id, key, season, week],
     queryFn: () => api.league(sport.id, key!, { season, week }),
     enabled: !!key,
+    placeholderData: (prev, prevQuery) => keepSameLeague(prev, prevQuery, key, sport.id),
     staleTime: 5 * 60_000,
     retry: false,
   });
@@ -81,6 +90,7 @@ export function useOptimizer(key: string | null | undefined, teamId: string | nu
     queryKey: ["optimizer", sport.id, key, teamId, season, week],
     queryFn: () => api.optimizer(sport.id, key!, teamId, { season, week }),
     enabled: !!key,
+    placeholderData: (prev, prevQuery) => keepSameLeague(prev, prevQuery, key, sport.id, teamId),
     staleTime: 5 * 60_000,
     retry: false,
   });
@@ -221,6 +231,7 @@ export function useNeeds(key: string | null | undefined) {
     queryKey: ["needs", sport.id, key, season, week],
     queryFn: () => api.needs(sport.id, key!, { season, week }),
     enabled: !!key,
+    placeholderData: (prev, prevQuery) => keepSameLeague(prev, prevQuery, key, sport.id),
     staleTime: 5 * 60_000,
   });
 }

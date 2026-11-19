@@ -5,6 +5,7 @@ lockin.py; this file is the only one that touches the network, and the API route
 from __future__ import annotations
 
 import datetime as dt
+import time
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -14,6 +15,7 @@ import requests
 from .. import settings as app_settings
 from . import calendar as cal
 from . import data as D
+from . import injuries as INJ
 from . import locks as locks_mod
 from . import model as M
 from . import pointslog
@@ -73,6 +75,7 @@ class Inputs:
     mapping: dict                            # sleeper id -> ESPN athlete id
     loaded_at: float = 0.0
     timings: dict = field(default_factory=dict)
+    names: dict = field(default_factory=dict)   # injuries.name_index: official-report names -> ESPN ids
 
 
 def load_inputs(force: bool = False) -> Inputs:
@@ -91,22 +94,45 @@ def load_inputs(force: bool = False) -> Inputs:
     meta = sl.players_meta()
     mapping = D.match_sleeper_to_espn(box[box["season"] == cur], meta)
     t["sleeper_calendar_match"] = time.time() - t0
-    return Inputs(box, sched, calendar, params, priors, meta, mapping, time.time(), t)
+    return Inputs(box, sched, calendar, params, priors, meta, mapping, time.time(), t,
+                  INJ.name_index(box[box["season"] == cur]))
 
 
-def injury_overrides(meta: dict, mapping: dict) -> tuple[dict, dict]:
-    """(p_play for every game, p_play for the first game only), keyed by ESPN athlete id, from Sleeper injury_status
-    (see ffproj.nba.data.injury_p_play)."""
+def injury_statuses(inp: Inputs, report: INJ.Report | None, week: int | None, now: dt.datetime | None = None,
+                    week_end: dt.date | None = None) -> dict:
+    """{ESPN athlete id: status dict} (ffproj.nba.injuries.statuses): the ESPN feed and the official report over
+    Sleeper's daily copy. `week_end` defaults to the last day of `week` (what makes an "Out" major)."""
+    if week_end is None and week is not None:
+        week_end = cal.week_range(week)[1]
+    return INJ.statuses(inp.meta, inp.mapping, report, now or now_utc(), inp.calendar, week_end,
+                        INJ.resolver(inp.names) if inp.names else None)
+
+
+def injury_overrides(meta: dict, mapping: dict, report: INJ.Report | None = None, now: dt.datetime | None = None,
+                     schedule=None, week_end: dt.date | None = None, resolve=None,
+                     sts: dict | None = None) -> tuple[dict, dict]:
+    """(p_play for every game, p_play for the first game only), keyed by ESPN athlete id. From the ESPN feed and the
+    official NBA report when `report` has them, Sleeper's injury_status otherwise (see ffproj.nba.injuries and
+    ffproj.nba.data.injury_p_play). Pass `sts` to reuse statuses already computed."""
+    if sts is None:
+        sts = INJ.statuses(meta, mapping, report, now, schedule, week_end, resolve)
     everything, first = {}, {}
-    for pid, info in meta.items():
-        aid = mapping.get(pid)
-        if not aid:
-            continue
-        p, all_games = D.injury_p_play(info.get("injury_status"), info.get("injury_start_date"),
-                                       info.get("injury_body_part"), info.get("injury_notes"))
-        if p is not None:
-            (everything if all_games else first)[aid] = p
+    for aid, st in sts.items():
+        if st["p_play"] is not None and not str(aid).startswith("name:"):
+            (everything if st["all_games"] else first)[aid] = st["p_play"]
     return everything, first
+
+
+def overlay_meta(meta: dict, mapping: dict, sts: dict) -> dict:
+    """A copy of Sleeper's player dictionary whose injury_status / injury_body_part follow `sts` (so the waiver and
+    lock-in code that reads them sees the fresh ESPN / official status). Players with no status are untouched."""
+    rev = {a: p for p, a in mapping.items()}
+    out = dict(meta)
+    for aid, st in sts.items():
+        pid = rev.get(aid)
+        if pid in out and st["source"] != "sleeper":
+            out[pid] = {**out[pid], "injury_status": INJ.legacy_tag(st) or None, "injury_body_part": st.get("body_part")}
+    return out
 
 
 def week_window(week: int) -> tuple[pd.Timestamp, pd.Timestamp]:
@@ -114,12 +140,19 @@ def week_window(week: int) -> tuple[pd.Timestamp, pd.Timestamp]:
     return pd.Timestamp(lo), pd.Timestamp(hi + dt.timedelta(days=1))
 
 
-def project_week(inp: Inputs, week: int, n_sim: int = N_SIM, seed: int = 0) -> M.Projection:
+def project_week(inp: Inputs, week: int, n_sim: int = N_SIM, seed: int = 0, report: INJ.Report | None = None,
+                 now: dt.datetime | None = None) -> M.Projection:
     """Samples for every player's games this week that have no box score yet (future, live, or finished but not in
-    hoopR). Sleeper injury news is injected through the P(play) overrides."""
+    hoopR). Injury news is injected through the P(play) overrides (ESPN feed + official report when `report` is
+    given, Sleeper's daily copy otherwise), and a minutes restriction read from the news caps his first games."""
     lo, hi = week_window(week)
-    allg, first = injury_overrides(inp.meta, inp.mapping)
-    return M.project_games(lo, hi, inp.box, inp.sched, inp.params, inp.priors, n_sim, seed, allg, first)
+    sts = injury_statuses(inp, report, week, now)
+    allg, first = injury_overrides(inp.meta, inp.mapping, sts=sts)
+    proj = M.project_games(lo, hi, inp.box, inp.sched, inp.params, inp.priors, n_sim, seed, allg, first)
+    caps = {a: st["minutes_cap"] for a, st in sts.items() if st.get("minutes_cap") and st["key"] not in ("Out", "IR")}
+    if caps:
+        INJ.apply_minutes_caps(proj, caps)
+    return proj
 
 
 def now_utc() -> dt.datetime:
@@ -132,6 +165,19 @@ def find_roster(league: sl.NbaLeague, username: str | None) -> str | None:
         if username and t.owner.lower() == username.lower():
             return tid
     return None
+
+
+def unmatched_players(league: sl.NbaLeague, inp: Inputs) -> dict:
+    """Sleeper players the ESPN id match missed (newly signed, two-way, a spelling the name key misses): they have no
+    box history and no projection. {"rostered": names on any roster of the league, "free_agents": names of active,
+    unrostered players with a team}. Add the id to ffproj.nba.data.MANUAL_IDS to fix one."""
+    rostered = {sp.player_id for t in league.teams.values() for sp in t.roster}
+    miss = sorted({sp.name for t in league.teams.values() for sp in t.roster
+                   if sp.player_id not in inp.mapping and sp.slot not in ("IR", "TAXI")})
+    fa = sorted({i["full_name"] for p, i in inp.meta.items()      # team-defence entries (ids like "ATL") are not players
+                 if p not in rostered and i.get("active") and i.get("team") and p not in inp.mapping
+                 and i.get("full_name") and i.get("position") != "DEF"})
+    return {"rostered": miss, "free_agents": fa, "n_rostered": len(miss), "n_free_agents": len(fa)}
 
 
 def saved_username() -> str | None:
@@ -155,12 +201,26 @@ class WeekBundle:
     policy: str
     freshness: dict
     advise_seconds: float = 0.0
+    built_ts: float = field(default_factory=time.time)   # wall clock of the build
+
+    def urgent(self, now: dt.datetime | None = None, window: float = 3600.0) -> bool:
+        """Is a decision close? True when any game of either roster is live or unresolved (tipped off, no final box
+        score yet) or tips off within `window` seconds, i.e. a lock deadline is near. The router then refuses to serve
+        a stale bundle (api/routers/nba.py), so advice near a tipoff is never a quarter-hour old."""
+        from .calendar import _aware
+        limit = (now or now_utc()).timestamp() + window
+        for team in (self.me, self.opp):
+            for pw in team.players.values():
+                for g in pw.games:
+                    if g.status != "final" and _aware(g.tip).timestamp() <= limit:
+                        return True
+        return False
 
 
 def build_bundle(league_id: str, inp: Inputs, roster: str | None = None, week: int | None = None,
                  now: dt.datetime | None = None, n_sim: int = N_SIM, policy: str = "rollout",
                  league: sl.NbaLeague | None = None, hints: dict | None = None,
-                 proj: M.Projection | None = None, fetch=None) -> WeekBundle:
+                 proj: M.Projection | None = None, fetch=None, report: INJ.Report | None = None) -> WeekBundle:
     """Both rosters' week states and the advisor result for `roster` (default: the saved Sleeper username's
     roster) against this week's opponent. Raises ValueError for an unknown roster / no opponent."""
     import time
@@ -183,12 +243,11 @@ def build_bundle(league_id: str, inp: Inputs, roster: str | None = None, week: i
     games = inp.calendar.week_games(week)
     kw = {} if fetch is None else {"fetch": fetch}
     results = W.load_results(inp.box, games, now, league.scoring, **kw)
-    proj = proj or project_week(inp, week, n_sim)
+    proj = proj or project_week(inp, week, n_sim, report=report, now=now)
     samples = W.Samples(proj, league.scoring)
     manual = locks_mod.load_locks(week)
-    try:     # every advisor call is also a snapshot of what Sleeper credits (min 60 s apart)
-        pointslog.record(week, league.matchups, now.timestamp(), min_gap=60)
-        snaplog = pointslog.load(week)
+    try:     # read-only: the background poller (ffproj.nba.pointsjob) is the log's only writer, so opening the page
+        snaplog = pointslog.load(week)   # on several devices cannot add rows
     except OSError:
         snaplog = None
     me = W.build_team_week(league.teams[rid], mine, league, week, now, inp.calendar, results, samples, inp.mapping,
@@ -197,8 +256,21 @@ def build_bundle(league_id: str, inp: Inputs, roster: str | None = None, week: i
                             inp.mapping, substituted, None, samples.n, snaplog)
     if substituted is None:
         results.warnings.append("lock hints (Sleeper GraphQL) unavailable")
+    sts = injury_statuses(inp, report, week, now)
+    for tw in (me, opp):                           # chips follow the fresh status, not Sleeper's daily copy
+        for pw in tw.players.values():
+            st = sts.get(pw.aid)
+            if st is not None and st["source"] != "sleeper":
+                pw.injury = INJ.legacy_tag(st) or None
+    unm = unmatched_players(league, inp)
+    if unm["rostered"]:
+        results.warnings.append(f"{unm['n_rostered']} rostered player(s) could not be matched to an ESPN player "
+                                f"(no projection): {', '.join(unm['rostered'])}")
     fresh = {"box_through": str(inp.box["game_date"].max().date()), "model_fitted_on": inp.params.fitted_on,
-             "n_sim": samples.n, "loaded_seconds": {k: round(v, 2) for k, v in inp.timings.items()}}
+             "n_sim": samples.n, "loaded_seconds": {k: round(v, 2) for k, v in inp.timings.items()},
+             "injury_updated_at": None if report is None else report.updated_at,
+             "injury_stale": None if report is None else report.stale,
+             "unmatched": unm}
     t0 = time.time()
     adv = advise(me.state, opp.state, policy=policy, names={pw.pid: pw.name for pw in me.players.values()})
     return WeekBundle(league, week, now, me, opp, results, adv, samples, proj, policy, fresh, time.time() - t0)
@@ -207,9 +279,10 @@ def build_bundle(league_id: str, inp: Inputs, roster: str | None = None, week: i
 def build_lockin(league_id: str, inp: Inputs, roster: str | None = None, week: int | None = None,
                  now: dt.datetime | None = None, n_sim: int = N_SIM, policy: str = "rollout",
                  league: sl.NbaLeague | None = None, hints: dict | None = None,
-                 proj: M.Projection | None = None, fetch=None) -> dict:
+                 proj: M.Projection | None = None, fetch=None, report: INJ.Report | None = None) -> dict:
     """The full advisor report (see `build_bundle`)."""
-    return lockin_from(build_bundle(league_id, inp, roster, week, now, n_sim, policy, league, hints, proj, fetch))
+    return lockin_from(build_bundle(league_id, inp, roster, week, now, n_sim, policy, league, hints, proj, fetch,
+                                    report))
 
 
 def lockin_from(b: WeekBundle) -> dict:
@@ -220,14 +293,18 @@ def lockin_from(b: WeekBundle) -> dict:
 
 # ------------------------------------------------------------------------------------ projections / players
 
-def player_table(inp: Inputs, proj: M.Projection, scoring: NbaScoring, week: int) -> pd.DataFrame:
+def player_table(inp: Inputs, proj: M.Projection, scoring: NbaScoring, week: int,
+                 report: INJ.Report | None = None, now: dt.datetime | None = None) -> pd.DataFrame:
     """One row per Sleeper player with a projected game this week, in the column names of the NFL PlayerRow where
     they apply (null otherwise). `proj` = mean fantasy points of ONE game, averaged over his games not yet
     played; `ev_lock` = what a starter slot is worth to an optimal locker (backward induction over those games);
-    p10 / p50 / p90 = quantiles of a single game pooled over those games."""
+    p10 / p50 / p90 = quantiles of a single game pooled over those games. `injury` stays the short status code the
+    web tables read; `injury_info` is the full object (ffproj.nba.injuries.player_injury) from the ESPN feed and
+    official report, Sleeper's daily copy where they have nothing."""
     fp = proj.fantasy(scoring)
     rows = proj.rows
     rev = {a: s for s, a in inp.mapping.items()}
+    sts = injury_statuses(inp, report, week, now)
     out = []
     for aid, idx in rows.groupby("athlete_id").indices.items():
         pid = rev.get(aid)
@@ -243,7 +320,8 @@ def player_table(inp: Inputs, proj: M.Projection, scoring: NbaScoring, week: int
                     "headshot": f"https://a.espncdn.com/i/headshots/nba/players/full/{aid}.png",
                     "proj": float(x.mean()), "actual": None, "p10": float(np.quantile(x, 0.1)),
                     "p50": float(np.quantile(x, 0.5)), "p90": float(np.quantile(x, 0.9)), "locked": False,
-                    "injury": info.get("injury_status") or "", "p_play": float(rows["p_play"].iloc[idx].mean()),
+                    "injury": INJ.legacy_tag(sts.get(aid)), "injury_info": INJ.player_injury(sts.get(aid)),
+                    "p_play": float(rows["p_play"].iloc[idx].mean()),
                     "games": len(idx), "ev_lock": float(backward_induction(list(x))[0]),
                     "min": float(proj.samples[idx][..., M.S_IDX["min"]].mean()),
                     "low_data": False, "team_implied": None, "game_total": None})
@@ -276,10 +354,13 @@ def game_log(inp: Inputs, pid: str, scoring: NbaScoring, n: int = 15) -> list[di
 ROS_SIMS = 200
 
 
-def project_ros(inp: Inputs, week: int, weeks: int = WV.ROS_WEEKS, n_sim: int = ROS_SIMS) -> M.Projection | None:
+def project_ros(inp: Inputs, week: int, weeks: int = WV.ROS_WEEKS, n_sim: int = ROS_SIMS,
+                report: INJ.Report | None = None) -> M.Projection | None:
     """Samples for every game of the NEXT `weeks` weeks (rest-of-season value). Only major injuries carry over
-    (Out-for-the-week statuses are about the next game, not three weeks out)."""
-    allg, _ = injury_overrides(inp.meta, inp.mapping)
+    (Out-for-the-week statuses are about the next game, not three weeks out); "major" here means a return date after
+    the end of next week."""
+    sts = injury_statuses(inp, report, None, None, cal.week_range(week + 1)[1])
+    allg, _ = injury_overrides(inp.meta, inp.mapping, sts=sts)
     lo, hi = week_window(week + 1)[0], week_window(week + weeks)[1]
     try:
         return M.project_games(lo, hi, inp.box, inp.sched, inp.params, inp.priors, n_sim, 1, allg, {})
@@ -297,7 +378,8 @@ def drop_times(league_id: str, week: int) -> dict:
             for pid, ms in raw.items()}
 
 
-def build_waivers(b: WeekBundle, inp: Inputs, ros_proj: M.Projection | None, tx_drops: dict, trending: dict) -> dict:
+def build_waivers(b: WeekBundle, inp: Inputs, ros_proj: M.Projection | None, tx_drops: dict, trending: dict,
+                  report: INJ.Report | None = None) -> dict:
     """The /waivers payload for a WeekBundle (see ffproj.nba.waivers)."""
     import time
     t0 = time.time()
@@ -305,7 +387,8 @@ def build_waivers(b: WeekBundle, inp: Inputs, ros_proj: M.Projection | None, tx_
     rostered = {s.player_id for t in league.teams.values() for s in t.roster}
     ros = WV.weekly_ev(ros_proj, league.scoring, lambda t: cal.week_of(t.date())) if ros_proj is not None else {}
     clear = int(league.settings.get("waiver_clear_days") or 0)
-    res = WV.evaluate(b, inp.meta, inp.mapping, inp.calendar, rostered, lambda t: cal.week_of(t.date()), ros,
+    meta = overlay_meta(inp.meta, inp.mapping, injury_statuses(inp, report, b.week, b.now))
+    res = WV.evaluate(b, meta, inp.mapping, inp.calendar, rostered, lambda t: cal.week_of(t.date()), ros,
                       tx_drops, trending, clear)
     mine = league.teams[b.me.team_id]
     warn = list(b.me.warnings)
@@ -330,6 +413,7 @@ def build_waivers(b: WeekBundle, inp: Inputs, ros_proj: M.Projection | None, tx_
                                "players dropped in the last waiver_clear_days days, a claim runs at the next 3:09 am "
                                "ET waiver run and only later games count. FAAB prices are not estimated (no validated "
                                "price model for basketball yet).")},
-            **res, "warnings": warn,
+            **res, "warnings": warn, "unmatched": b.freshness.get("unmatched"),
+            "injury_updated_at": None if report is None else report.updated_at,
             "freshness": {**b.freshness, "waivers_seconds": round(time.time() - t0, 2),
                           "ros_sims": None if ros_proj is None else len(ros_proj.samples[0]) if len(ros_proj.samples) else 0}}

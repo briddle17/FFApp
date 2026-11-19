@@ -1,5 +1,5 @@
-import type { ReactNode } from "react";
-import { AlertTriangle, Inbox, RotateCw } from "lucide-react";
+import { useEffect, useState, type ReactNode } from "react";
+import { AlertTriangle, Inbox, Loader2, RotateCw } from "lucide-react";
 import { Button } from "./Button";
 import { Card, Skeleton } from "./Card";
 import { cn } from "@/lib/cn";
@@ -43,6 +43,23 @@ export function EmptyState({ icon, title, children, action, className }: {
   );
 }
 
+/** Shown once a load has run longer than `after` ms: the first load after the server starts runs the season
+ * simulations (10-40 s), and a skeleton alone gives no hint that this is expected. Mount it only while loading. */
+export function SlowNotice({ after = 5000, className }: { after?: number; className?: string }) {
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    const t = setTimeout(() => setSlow(true), after);
+    return () => clearTimeout(t);
+  }, [after]);
+  if (!slow) return null;
+  return (
+    <p className={cn("flex items-center justify-center gap-2 text-[13px] text-muted", className)} role="status">
+      <Loader2 className="size-4 animate-spin" aria-hidden />
+      Still working. The first load runs the season simulations, so it takes longer; the next ones are fast.
+    </p>
+  );
+}
+
 export function CardSkeleton({ rows = 3, className }: { rows?: number; className?: string }) {
   return (
     <Card className={cn("space-y-3", className)} aria-busy>
@@ -50,6 +67,7 @@ export function CardSkeleton({ rows = 3, className }: { rows?: number; className
       {Array.from({ length: rows }).map((_, i) => (
         <Skeleton key={i} className="h-4" />
       ))}
+      <SlowNotice />
     </Card>
   );
 }
@@ -67,6 +85,7 @@ export function TableSkeleton({ rows = 10 }: { rows?: number }) {
           </div>
         ))}
       </div>
+      <SlowNotice className="pb-3" />
     </Card>
   );
 }
