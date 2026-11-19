@@ -194,3 +194,12 @@ def test_fantasy_points_from_samples():
     x[1, 1, i["pts"]], x[1, 1, i["tov"]] = 41, 1
     fp = M.fantasy(x, s)
     assert fp[0, 0] == 52.0 and fp[1, 1] == 20.5 - 1 + 2 and fp[0, 1] == 0
+
+
+def test_credited_game_he_supposedly_sat_out_is_trusted():
+    # p4's timestamp says he sat out Monday, but Sleeper credits Monday's 8.0 (and his Tuesday game scored 18.0):
+    # he did start Monday and the lock is on that game
+    tw, _ = build("2", credited={"p4": 8.0})
+    p4 = tw.players["p4"]
+    assert [g.started for g in p4.games] == [True, True, False]
+    assert p4.lock and p4.lock["game"] is p4.games[0] and any("treated as started" in n for n in p4.notes)

@@ -12,7 +12,8 @@ inferences (and how they fail) are listed in docs/METHODOLOGY.md "Basketball"; t
                   says they were moved in later: a game that tipped BEFORE that timestamp was played from the
                   bench. A player on the bench now is treated as not started in any game (benching after a game
                   forfeits that game's lock anyway, rule 6). Failure: someone benched and re-started mid-week
-                  looks like "started late" for earlier games.
+                  looks like "started late" for earlier games. The timestamp also moves when a starter is re-slotted,
+                  so if Sleeper credits a game the timestamp says he sat out, the credited number wins.
   slot            the slot a starter occupies now (Sleeper does not keep a history of slot moves).
   locks           inferred from `players_points` (what Sleeper credits a starter = his LOCKED game, else his latest
                   game played while starting; a live game counts with its running total): credited equal to an
@@ -282,6 +283,15 @@ def build_team_week(team: NbaTeam, matchup: NbaMatchup | None, league: NbaLeague
         if pw.slot_idx is None:
             continue
         started = [r for r in pw.games if r.started]
+        if pw.credited and not any(r.status != "final" for r in started) and not any(
+                _match(r.points, pw.credited) for r in started):
+            # Sleeper credits a game the substitution time says he sat out: the timestamp moves when a starter is
+            # re-slotted (or locked), so trust the credited number and treat that game as started.
+            hit = [r for r in pw.games if r.status == "final" and not r.started and _match(r.points, pw.credited) == 2]
+            if len(hit) == 1:
+                hit[0].started = True
+                pw.notes.append(f"treated as started on {hit[0].tip:%a}: credited {pw.credited:g} equals that game")
+                started = [r for r in pw.games if r.started]
         inf = infer_lock(pw.credited, started)
         last = started[-1] if started else None
         if (last is not None and inf["state"] == "unlocked" and last.status == "final"
