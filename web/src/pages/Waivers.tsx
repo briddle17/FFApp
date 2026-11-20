@@ -17,6 +17,8 @@ import { PageHeader } from "@/components/ui/PageHeader";
 import { SlotBadge } from "@/components/LineupTable";
 import { PlayerCell, PositionChip } from "@/components/player";
 import { StatTile } from "@/components/stats";
+import { useIsPhone } from "@/lib/useMedia";
+import { InjuryStamp } from "@/components/injury";
 
 const GAIN_EPS = 0.05; // below this a "gain" is rounding noise
 
@@ -50,8 +52,9 @@ function clearsIn(ms: number | null): string {
 export default function Waivers() {
   useTitle("Waiver Wire");
   const { leagues, sport, season, week, color } = useApp();
+  const phone = useIsPhone();
   const [params, setParams] = useSearchParams();
-  const league = useLeagueChoice(params.get("lg"));
+  const league = useLeagueChoice();
   const teamParam = params.get("team");
   const drop = params.get("drop") ?? "auto";
   const view: "players" | "streamers" = params.get("view") === "streamers" ? "streamers" : "players";
@@ -61,7 +64,6 @@ export default function Waivers() {
     setParams((p) => {
       const n = new URLSearchParams(p);
       if (v === null) n.delete(k); else n.set(k, v);
-      if (k === "lg") { n.delete("team"); n.delete("drop"); }
       if (k === "team") n.delete("drop");
       return n;
     }, { replace: true });
@@ -71,6 +73,7 @@ export default function Waivers() {
   const [startersOnly, setStartersOnly] = useState(false);
   const [hideWaivers, setHideWaivers] = useState(false);
   const [bidFor, setBidFor] = useState<string | null>(null);
+  const [showFlat, setShowFlat] = useState(false);
 
   const posOptions = useMemo(() => {
     const have = new Set(d?.players.map((p) => p.position) ?? []);
@@ -87,6 +90,9 @@ export default function Waivers() {
       (!hideWaivers || p.status !== "waivers"),
     );
   }, [d, positions, search, startersOnly, hideWaivers]);
+  // Most free agents would not change your lineup (gain 0.0): fold them away unless you search or ask, so the useful rows lead.
+  const flatCount = rows.filter((p) => Math.abs(p.gain) < GAIN_EPS).length;
+  const shownRows = showFlat || search.trim() || flatCount === rows.length ? rows : rows.filter((p) => Math.abs(p.gain) >= GAIN_EPS);
 
   const columns = useMemo<Column<WaiverPlayer>[]>(() => {
     if (!d) return [];
@@ -96,7 +102,7 @@ export default function Waivers() {
         cell: (r) => (
           <PlayerCell
             id={r.player_id} name={r.name} headshot={r.headshot}
-            position={r.position} team={r.team} injury={r.injury} size={32}
+            position={r.position} team={r.team} injury={r.injury} size={32} injuryDetail={phone}
             sub={r.status === "waivers" ? <span className="inline-flex items-center gap-1 text-warn"><Clock className="size-3" aria-hidden />Waivers {clearsIn(r.waivers_until)}</span>
               : r.drop && r.drop !== d.drop ? <span className="text-muted">for {d.roster.find((x) => x.platform_id === r.drop)?.name ?? "your " + r.position}</span> : undefined}
           />
@@ -124,7 +130,7 @@ export default function Waivers() {
           },
         },
         {
-          id: `role${w}`, header: `W${w} in your lineup`, width: 172, sort: (r) => r.weeks[k]?.gain ?? null, descFirst: true,
+          id: `role${w}`, header: `W${w} in your lineup`, width: 172, phone: "wide", sort: (r) => r.weeks[k]?.gain ?? null, descFirst: true,
           cell: (r) => <RoleCell w={r.weeks[k]} />,
         },
       );
@@ -132,8 +138,8 @@ export default function Waivers() {
     if (d.faab) {
       const faab = d.faab;
       cols.splice(2, 0, {
-        id: "price", header: "Expected price", title: "What players like him go for in leagues like yours: median, and the usual 10-90% range. Click for the detail.",
-        width: 118, align: "right", descFirst: true, sort: (r) => faab.players[r.player_id]?.price?.mid ?? null,
+        id: "price", header: "Expected FAAB bid", title: "What players like him usually go for in leagues like yours: the typical bid, and the usual low to high range. Click for the detail.",
+        width: 124, align: "right", descFirst: true, sort: (r) => faab.players[r.player_id]?.price?.mid ?? null,
         cell: (r) => {
           const a = faab.players[r.player_id];
           if (!a) return <span className="text-subtle">{DASH}</span>;
@@ -158,14 +164,14 @@ export default function Waivers() {
       },
     );
     return cols;
-  }, [d]);
+  }, [d, phone]);
 
   const header = (
     <PageHeader
       icon={<UserPlus className="size-5" aria-hidden />}
       title="Waiver Wire"
       description="Every player nobody in your league rosters, projected with your league's scoring and valued by what they would add to your best lineup."
-      meta={<Badge>{season} &middot; Week {week}</Badge>}
+      meta={<><Badge>{season} &middot; Week {week}</Badge><InjuryStamp /></>}
     />
   );
 
@@ -183,9 +189,6 @@ export default function Waivers() {
     <div className="fade-in">
       {header}
       <div className="mb-4 flex flex-wrap items-center gap-2">
-        <Select label="League" value={league?.key ?? ""} onChange={(e) => set("lg", e.target.value)} className="w-full sm:w-64">
-          {leagues.map((l) => <option key={l.key} value={l.key}>{l.name}</option>)}
-        </Select>
         <Select label="Team" value={d?.team_id ?? teamParam ?? ""} disabled={!d} onChange={(e) => set("team", e.target.value)} className="w-full sm:w-56">
           {!d && <option value="">Loading teams...</option>}
           {d?.teams.map((t) => <option key={t.team_id} value={t.team_id}>{t.name}</option>)}
@@ -215,7 +218,7 @@ export default function Waivers() {
           <section aria-labelledby="fa-h">
             <SectionTitle
               title={<span id="fa-h">Available players</span>}
-              hint={`${plural(rows.length, "player")} · lineup gain = points added to your best lineup${d.drop ? " after the drop" : ""}, weeks ${d.weeks.join(" + ")}`}
+              hint={`${plural(shownRows.length, "player")} · lineup gain = points added to your best lineup${d.drop ? " after the drop" : ""}, weeks ${d.weeks.join(" + ")}`}
             />
             <div className="mb-3 flex flex-wrap items-center gap-2">
               {posOptions.map((p) => (
@@ -223,15 +226,25 @@ export default function Waivers() {
                   onClick={() => setPositions((x) => x.includes(p) ? x.filter((y) => y !== p) : [...x, p])}>{p}</ToggleChip>
               ))}
               <SearchInput label="Search players" placeholder="Search players or teams" value={search} onChange={(e) => setSearch(e.target.value)} className="w-full min-w-0 sm:w-56" />
-              <Switch checked={startersOnly} onChange={setStartersOnly} label="Would start for me" />
-              {d.waiver_type && <Switch checked={hideWaivers} onChange={setHideWaivers} label="Free agents only" />}
+              <Switch checked={startersOnly} onChange={setStartersOnly} label="Only players who would start for me" />
+              {d.waiver_type && <Switch checked={hideWaivers} onChange={setHideWaivers} label="Hide players still on waivers" />}
             </div>
             <DataTable
-              rows={rows} columns={columns} rowKey={(r) => r.player_id} rowHeight={56} maxHeight="70vh"
+              rows={shownRows} columns={columns} rowKey={(r) => r.player_id} rowHeight={56} maxHeight="70vh"
               defaultSort={{ id: "gain", dir: "desc" }} caption="Available players"
               rowClassName={(r) => (r.gain >= GAIN_EPS ? "bg-good-soft/40" : undefined)}
               empty={<div className="p-6 text-center text-[13px] text-muted">No available players match these filters.</div>}
             />
+            {shownRows.length < rows.length && (
+              <div className="mt-2 flex justify-center">
+                <Button size="sm" className="!h-auto max-w-full !whitespace-normal py-1.5 text-center" onClick={() => setShowFlat(true)}>Show {plural(rows.length - shownRows.length, "more player")} who wouldn&rsquo;t change your lineup</Button>
+              </div>
+            )}
+            {showFlat && flatCount > 0 && flatCount < rows.length && (
+              <div className="mt-2 flex justify-center">
+                <Button size="sm" variant="ghost" className="!h-auto max-w-full !whitespace-normal py-1.5 text-center" onClick={() => setShowFlat(false)}>Hide the {flatCount} who wouldn&rsquo;t change your lineup</Button>
+              </div>
+            )}
           </section>
 
           <RosterSection d={d} onDrop={(id) => set("drop", id)} />
@@ -272,7 +285,7 @@ function FaabPanel({ advice: a, faab, player, budget, onClose }: {
             )}
           </div>
           <div className="rounded-xl bg-accent-soft px-3 py-2">
-            <div className="text-[11px] font-medium uppercase tracking-wide text-muted">Expected price</div>
+            <div className="text-[11px] font-medium uppercase tracking-wide text-muted">Expected FAAB bid</div>
             <div className="num text-2xl font-bold text-accent">{a.price ? `$${a.price.mid}` : DASH}</div>
             <div className="num text-[11px] text-subtle">{a.price ? `usually $${a.price.lo}–$${a.price.hi}` : "no model for this position"}{budget !== null ? ` · you have $${budget}` : ""}</div>
           </div>
@@ -372,7 +385,7 @@ function DropAdvice({ d, auto, onPick }: { d: WaiversResponse; auto: boolean; on
               <li key={x.platform_id} className="flex flex-wrap items-center gap-x-2">
                 <span className="num w-4 text-muted">{i + 2}.</span>
                 <span className="font-semibold">{x.name}</span><span className="text-muted">({x.position})</span>
-                {x.why && <span className="min-w-0 flex-1 truncate text-muted" title={x.why}>{x.why}</span>}
+                {x.why && <span className="order-last basis-full pl-6 text-muted">{x.why}</span>}
                 <button type="button" onClick={() => onPick(x.platform_id)}
                   className="cursor-pointer rounded-md px-1.5 py-0.5 text-[12px] font-medium text-accent hover:bg-surface-2">Drop instead</button>
               </li>
@@ -394,6 +407,7 @@ function Summary({ d }: { d: WaiversResponse }) {
   const best = d.players[0];
   const dropped = d.roster.find((r) => r.platform_id === d.drop);
   const dropCost = Object.values(d.drop_cost).reduce((s, x) => s + x, 0);
+  const bestOut = !!best && /^(Out|IR|Doubtful|Inactive|Suspended|PUP)$/.test(best.injury ?? "");
   const budget =
     d.waiver_type === "FAAB" && d.faab_left !== null
       ? <StatTile label="FAAB left" value={`$${d.faab_left}`} sub={`of $${d.faab_budget} · priority #${d.waiver_priority ?? DASH}`} />
@@ -410,9 +424,9 @@ function Summary({ d }: { d: WaiversResponse }) {
         icon={<UserMinus className="size-4" aria-hidden />}
       />
       <StatTile
-        label="Best pickup" tone={best && best.gain >= GAIN_EPS ? "good" : undefined}
+        label="Best pickup" tone={best && best.gain >= GAIN_EPS ? (bestOut ? undefined : "good") : undefined}
         value={best && best.gain >= GAIN_EPS ? best.name : "No upgrade"}
-        sub={best && best.gain >= GAIN_EPS ? `${signed(best.gain)} lineup pts over weeks ${d.weeks.join(" + ")}` : "nobody available beats your current starters"}
+        sub={best && best.gain >= GAIN_EPS ? `${signed(best.gain)} lineup pts over weeks ${d.weeks.join(" + ")}${bestOut ? ` · listed ${best.injury}, so check his status before you bid` : ""}` : "nobody available beats your current starters"}
       />
     </div>
   );

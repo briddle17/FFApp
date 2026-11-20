@@ -22,7 +22,7 @@ const GOALS: { value: DuelGoal; label: string }[] = [
 const METRIC: Record<DuelGoal, { label: string; value: (c: DuelCandidate) => number | null; fmt: (n: number | null) => string }> = {
   win: { label: "win chance", value: (c) => c.win, fmt: (n) => pct(n, 1) },
   points: { label: "lineup projection", value: (c) => c.team_proj, fmt: pts },
-  floor: { label: "lineup floor (P10)", value: (c) => c.team_p10, fmt: pts },
+  floor: { label: "lineup low end", value: (c) => c.team_p10, fmt: pts },
 };
 
 const lastName = (name: string) => (name.endsWith("D/ST") ? name : name.split(" ").filter((p) => !/^(Jr|Sr|II|III|IV|V)\.?$/.test(p)).pop() ?? name);
@@ -31,7 +31,7 @@ export default function Duel() {
   useTitle("Start/Sit");
   const { leagues, season, week } = useApp();
   const [params, setParams] = useSearchParams();
-  const league = useLeagueChoice(params.get("lg"));
+  const league = useLeagueChoice();
   const lg = useLeague(league?.key);
   const teamParam = params.get("team");
   const teamId = teamParam && lg.data?.teams.some((t) => t.team_id === teamParam) ? teamParam : null;
@@ -81,14 +81,11 @@ export default function Duel() {
     <div className="fade-in">
       {header}
       <div className="mb-4 flex flex-wrap items-center gap-2">
-        <Select label="League" value={league?.key ?? ""} onChange={(e) => set({ lg: e.target.value, team: null, ids: null, slot: null })} className="w-full sm:w-64">
-          {leagues.map((l) => <option key={l.key} value={l.key}>{l.name}</option>)}
-        </Select>
         <Select
           label="Team" value={opt.data?.team_id ?? teamId ?? lg.data?.my_team_id ?? ""} disabled={!lg.data}
           onChange={(e) => set({ team: e.target.value, ids: null, slot: null })} className="w-full sm:w-64"
         >
-          {!lg.data && <option value="">Loading teams...</option>}
+          {!lg.data && <option value="">{lg.isError ? "Teams unavailable" : "Loading teams…"}</option>}
           {lg.data?.teams.map((t) => <option key={t.team_id} value={t.team_id}>{t.name}{t.team_id === lg.data!.my_team_id ? " (me)" : ""}</option>)}
         </Select>
         {opt.data?.opponent && <span className="text-[13px] text-muted">vs <span className="font-semibold text-fg">{opt.data.opponent}</span></span>}

@@ -35,7 +35,7 @@ export default function Values() {
   useTitle("Player Values");
   const { leagues, season, week, color } = useApp();
   const [params, setParams] = useSearchParams();
-  const league = useLeagueChoice(params.get("lg"));
+  const league = useLeagueChoice();
   const q = useValues(league?.key);
   const d = q.data;
 
@@ -46,7 +46,6 @@ export default function Values() {
     setParams((p) => {
       const n = new URLSearchParams(p);
       if (v === null || v === "") n.delete(k); else n.set(k, v);
-      if (k === "lg") n.delete("owner");
       return n;
     }, { replace: true });
 
@@ -149,11 +148,6 @@ export default function Values() {
   return (
     <div className="fade-in">
       {header}
-      <div className="mb-4 flex flex-wrap items-center gap-2">
-        <Select label="League" value={league?.key ?? ""} onChange={(e) => set("lg", e.target.value)} className="w-full sm:w-64">
-          {leagues.map((l) => <option key={l.key} value={l.key}>{l.name}</option>)}
-        </Select>
-      </div>
 
       {q.isLoading && (
         <div className="space-y-4">

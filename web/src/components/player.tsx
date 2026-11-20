@@ -2,9 +2,15 @@ import { useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { AlertTriangle } from "lucide-react";
 import { useApp } from "@/app/context";
+import { useInjury } from "@/app/injuries";
+import { statusKey } from "@/lib/injury";
 import { cn } from "@/lib/cn";
 import { initials, pts, range as fmtRange } from "@/lib/format";
 import { Badge } from "@/components/ui/Card";
+import { InjuryChip, InjuryDetail, InjuryDot } from "@/components/injury";
+
+/** Position colour pulled toward the text colour so labels in it reach 4.5:1 on their own tint in both themes. */
+export const readable = (c: string) => `color-mix(in srgb, ${c} 38%, var(--fg))`;
 
 /** Headshot with a coloured initials fallback (D/ST rows have no headshot; broken URLs fall back too). */
 export function PlayerAvatar({ name, src, position, size = 36, className }: {
@@ -20,7 +26,7 @@ export function PlayerAvatar({ name, src, position, size = 36, className }: {
       style={{
         width: size, height: size, fontSize: Math.max(10, size * 0.34),
         background: `color-mix(in srgb, ${c} 18%, var(--surface-2))`,
-        color: c, boxShadow: `inset 0 0 0 1.5px color-mix(in srgb, ${c} 45%, transparent)`,
+        color: readable(c), boxShadow: `inset 0 0 0 1.5px color-mix(in srgb, ${c} 45%, transparent)`,
       }}
     >
       {showImg ? (
@@ -31,18 +37,26 @@ export function PlayerAvatar({ name, src, position, size = 36, className }: {
       ) : position === "DST" ? (
         <span aria-hidden>{name.split(" ")[0].slice(0, 3)}</span>
       ) : (
-        <span aria-hidden>{initials(name)}</span>
+        <span aria-hidden>{avatarText(name, position)}</span>
       )}
     </span>
   );
 }
 
+const POSITION_CODES = new Set(["QB", "RB", "WR", "TE", "K", "PK", "DST", "DEF", "PG", "SG", "SF", "PF", "C", "G", "F"]);
+/** Initials, except where they would read as a position: Will Reichard is a kicker, not a "WR". Kickers show "K". */
+function avatarText(name: string, position?: string | null): string {
+  if (position === "K") return "K";
+  const i = initials(name);
+  return POSITION_CODES.has(i) && i !== position ? i.slice(0, 1) : i;
+}
+
 export function PositionChip({ position, className }: { position: string | null | undefined; className?: string }) {
-  const { color, sport } = useApp();
+  const { color } = useApp();
   if (!position) return null;
   const c = color(position);
-  // Basketball: pull the text colour toward the page's text colour so every position reads at 4.5:1 in both themes.
-  const text = sport.id === "nba" ? `color-mix(in srgb, ${c} 38%, var(--fg))` : c;
+  // Pull the text colour toward the page's text colour so every position reads at 4.5:1 in both themes (both sports).
+  const text = readable(c);
   return (
     <span
       className={cn("inline-flex min-w-[34px] items-center justify-center rounded-md px-1.5 py-0.5 text-[11px] font-bold leading-tight tracking-wide", className)}
@@ -71,11 +85,14 @@ export function InjuryTag({ status, className }: { status: string | null | undef
 }
 
 /** Avatar + name (linked to player detail) + secondary line. */
-export function PlayerCell({ id, name, headshot, position, team, opp, injury, sub, size = 34 }: {
+export function PlayerCell({ id, name, headshot, position, team, opp, injury, sub, size = 34, injuryDetail }: {
   id?: string | null; name: string; headshot?: string | null; position?: string | null; team?: string | null;
   opp?: string | null; injury?: string | null; sub?: ReactNode; size?: number;
+  /** Football: also show the practice line, chance to play and latest news under the name. */
+  injuryDetail?: boolean;
 }) {
   const { sportHref } = useApp();
+  const info = useInjury(id);
   const empty = name === "(empty)";
   const nameEl = id && !empty ? (
     <Link to={sportHref(`players/${encodeURIComponent(id)}`)} className="truncate font-semibold hover:text-accent hover:underline" onClick={(e) => e.stopPropagation()}>
@@ -90,7 +107,8 @@ export function PlayerCell({ id, name, headshot, position, team, opp, injury, su
       <div className="min-w-0 leading-tight">
         <div className="flex min-w-0 items-center gap-1.5">
           {nameEl}
-          <InjuryTag status={injury} className="shrink-0" />
+          {info && statusKey(info) ? <InjuryChip info={info} className="shrink-0" /> : <InjuryTag status={injury} className="shrink-0" />}
+          <InjuryDot id={id} />
         </div>
         <div className="mt-0.5 flex items-center gap-1.5 text-[12px] text-muted">
           {sub ?? (
@@ -101,13 +119,14 @@ export function PlayerCell({ id, name, headshot, position, team, opp, injury, su
             </>
           )}
         </div>
+        {injuryDetail && info && <InjuryDetail info={info} compact className="mt-0.5" />}
       </div>
     </div>
   );
 }
 
 /**
- * P10-P90 range with the projection marker, plus an actual-score dot once the game is locked.
+ * Likely-range (P10-P90) bar with the projection marker, plus an actual-score dot once the game is locked.
  * `max` is the scale's upper bound so rows in the same table are comparable.
  */
 export function RangeBar({ p10, p90, proj, actual, max, position, labels = false, className }: {
@@ -120,7 +139,7 @@ export function RangeBar({ p10, p90, proj, actual, max, position, labels = false
   const c = color(position);
   const x = (v: number) => `${Math.min(100, Math.max(0, (v / max) * 100))}%`;
   const hasActual = actual !== null && actual !== undefined;
-  const title = `${nba ? "Likely range" : "P10–P90"}: ${fmtRange(p10, p90)}  |  Projection ${pts(proj)}${hasActual ? `  |  Actual ${pts(actual)}` : ""}`;
+  const title = `Likely range: ${fmtRange(p10, p90)}  |  Projection ${pts(proj)}${hasActual ? `  |  Actual ${pts(actual)}` : ""}`;
   return (
     <div className={cn("flex items-center gap-2", className)} title={title} role="img" aria-label={title}>
       <div className="relative h-5 min-w-[72px] flex-1">

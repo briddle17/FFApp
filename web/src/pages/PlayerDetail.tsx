@@ -1,5 +1,5 @@
 import { useMedia } from "@/lib/nba";
-import { InjuryChip, InjuryFreshness, InjuryNews, NbaError, injuryInfoOf } from "@/components/nba";
+import { InjuryChip as NbaInjuryChip, InjuryFreshness, InjuryNews, NbaError, injuryInfoOf } from "@/components/nba";
 import type { NbaInjuryMeta } from "@/lib/types";
 import { useMemo, type ReactNode } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
@@ -14,6 +14,8 @@ import { DataTable, type Column } from "@/components/ui/DataTable";
 import { ErrorState } from "@/components/ui/States";
 import { GameLogChart } from "@/components/charts";
 import { InjuryTag, PlayerAvatar, PositionChip, RangeBar } from "@/components/player";
+import { InjuryChip, InjuryPanel } from "@/components/injury";
+import { statusKey } from "@/lib/injury";
 import { StatTile } from "@/components/stats";
 
 interface Step {
@@ -108,9 +110,9 @@ function buildSteps(p: PlayerRow, bd: Breakdown, scoring: string): Step[] {
   steps.push({
     title: "Fantasy points", icon: <Calculator className={ic} aria-hidden />,
     text: <>Applying <strong className="font-semibold text-fg">{scoring}</strong> scoring to that stat line gives {p.expert_rank != null && p.model_proj != null
-      ? <>our model&apos;s {b(pts(p.model_proj))} points. Blended 50/50 with the FantasyPros consensus ({p.position}{Math.round(p.expert_rank)} this week), which backtests better than either alone, the projection is {b(pts(p.proj))}</>
-      : <>a projection of {b(pts(p.proj))} points</>}. The realistic range is {b(range(p.p10, p.p90))} (P10 to P90); the median outcome is {b(pts(p.p50))} because fantasy scores skew toward busts with a long ceiling.</>,
-    tiles: [{ label: "Floor (P10)", value: pts(p.p10) }, { label: "Median", value: pts(p.p50) }, { label: "Projection", value: pts(p.proj) }, { label: "Ceiling (P90)", value: pts(p.p90) }],
+      ? <>our model&apos;s {b(pts(p.model_proj))} points. Blended 50/50 with the FantasyPros consensus ({p.position}{Math.round(p.expert_rank)} this week), which has beaten either alone in past seasons, the projection is {b(pts(p.proj))}</>
+      : <>a projection of {b(pts(p.proj))} points</>}. The likely range is {b(range(p.p10, p.p90))}; the median outcome is {b(pts(p.p50))} because fantasy scores skew toward busts with a long upside.</>,
+    tiles: [{ label: "Low end", value: pts(p.p10) }, { label: "Typical", value: pts(p.p50) }, { label: "Projection", value: pts(p.proj) }, { label: "High end", value: pts(p.p90) }],
   });
   return steps;
 }
@@ -280,7 +282,7 @@ function ProjectionHistory({ id }: { id: string }) {
       <SectionTitle
         title={<span className="inline-flex items-center gap-2"><History className="size-4 text-muted" aria-hidden />This week's projection</span>}
         hint="Each time it moved"
-        actions={<Link to={sportHref("changes", { lg: "all", since: "week" })} className="text-[13px] font-medium text-accent hover:underline">Why it moved</Link>}
+        actions={<Link to={sportHref("changes", { players: "all", since: "week" })} className="text-[13px] font-medium text-accent hover:underline">Why it moved</Link>}
       />
       <ol className="flex flex-wrap gap-2">
         {recent.map((x) => (
@@ -350,12 +352,13 @@ export default function PlayerDetail() {
           <div className="flex min-w-0 items-center gap-4">
             <PlayerAvatar name={p.name} src={p.headshot} position={p.position} size={84} />
             <div className="min-w-0">
-              <h1 className="truncate text-2xl font-bold tracking-tight sm:text-3xl">{p.name}</h1>
+              <h1 className="break-words text-2xl leading-tight font-bold tracking-tight sm:text-3xl">{p.name}</h1>
               <div className="mt-2 flex flex-wrap items-center gap-2 text-sm text-muted">
                 <PositionChip position={p.position} />
                 {p.team && <Badge>{p.team}</Badge>}
                 {p.opp && <span className="inline-flex items-center gap-1"><Swords className="size-3.5" aria-hidden />{p.opp === "BYE" ? "Bye week" : `vs ${p.opp}`}</span>}
-                {isNba ? <InjuryChip info={injuryInfoOf(p)} legacy={p.injury} /> : <InjuryTag status={p.injury} />}
+                {isNba ? <NbaInjuryChip info={injuryInfoOf(p)} legacy={p.injury} />
+                  : p.injury_info && statusKey(p.injury_info) ? <InjuryChip info={p.injury_info} /> : <InjuryTag status={p.injury} />}
                 {p.low_data && <Badge tone="warn" title="Limited history for this player">Low data</Badge>}
               </div>
               {isNba && <InjuryNews info={injuryInfoOf(p)} className="mt-2" />}
@@ -383,15 +386,17 @@ export default function PlayerDetail() {
               )}
             </div>
             <RangeBar className="mt-4" p10={p.p10} p90={p.p90} proj={p.proj} actual={p.actual} max={max} position={p.position} />
-            <div className="num mt-1 flex justify-between text-[12px] text-muted"><span>{isNba ? "Bad game" : "Floor"} {pts(p.p10)}</span><span>{isNba ? "Great game" : "Ceiling"} {pts(p.p90)}</span></div>
+            <div className="num mt-1 flex justify-between text-[12px] text-muted"><span>{isNba ? "Bad game" : "Low end"} {pts(p.p10)}</span><span>{isNba ? "Great game" : "High end"} {pts(p.p90)}</span></div>
           </div>
         </div>
       </Card>
 
+      {!isNba && p.injury_info && <InjuryPanel info={p.injury_info} updatedAt={q.data.injury_updated_at} className="mb-4" />}
+
       <div className="mb-4 grid grid-cols-2 gap-3 md:grid-cols-4">
-        <StatTile label={isNba ? "Bad game" : "Floor (P10)"} value={pts(p.p10)} sub={isNba ? "1 game in 10 is worse" : "10% chance below"} />
-        <StatTile label={isNba ? "Typical game" : "Median"} value={pts(p.p50)} sub={isNba ? "half his games score more" : "50th percentile"} />
-        <StatTile label={isNba ? "Great game" : "Ceiling (P90)"} value={pts(p.p90)} sub={isNba ? "1 game in 10 is better" : "10% chance above"} />
+        <StatTile label={isNba ? "Bad game" : "Low end"} value={pts(p.p10)} sub={isNba ? "1 game in 10 is worse" : "1 game in 10 scores less"} />
+        <StatTile label={isNba ? "Typical game" : "Typical"} value={pts(p.p50)} sub="half his games score more" />
+        <StatTile label={isNba ? "Great game" : "High end"} value={pts(p.p90)} sub={isNba ? "1 game in 10 is better" : "1 game in 10 scores more"} />
         <StatTile label="Chance to play" value={pct(p.p_play ?? (p.position === "DST" ? 1 : null))} sub={p.injury ? p.injury : "healthy"} tone={p.p_play !== null && p.p_play < 0.8 ? "bad" : undefined} />
       </div>
 

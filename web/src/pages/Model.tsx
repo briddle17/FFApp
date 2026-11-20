@@ -78,7 +78,7 @@ function CorrelationGrid({ corr, kind, title }: { corr: ModelReport["correlation
   return (
     <div>
       <h3 className="mb-2 text-[13px] font-semibold">{title}</h3>
-      <div className="overflow-x-auto">
+      <div className="overflow-x-auto" tabIndex={0} role="region" aria-label={`${title}, scrolls sideways`} data-matrix>
         <table className="w-full border-separate border-spacing-1 text-center text-[12px]" style={{ minWidth: 340 }}>
           <thead>
             <tr><th />{POS_ORDER.map((p) => <th key={p} className="pb-1"><PositionChip position={p} /></th>)}</tr>
@@ -101,7 +101,7 @@ function CorrelationGrid({ corr, kind, title }: { corr: ModelReport["correlation
 }
 
 export default function Model() {
-  useTitle("Model & Backtest");
+  useTitle("Model accuracy");
   const { sport } = useApp();
   const q = useModel();
   const r = q.data;
@@ -114,14 +114,17 @@ export default function Model() {
     <div className="fade-in">
       <PageHeader
         icon={<FlaskConical className="size-5" aria-hidden />}
-        title="Model & Backtest"
+        title="Model accuracy"
         description={`How the ${sport.name.toLowerCase()} projection model is built and how it performs on seasons it never saw while being tuned.`}
         meta={r ? <><Badge>Tuned on {r.tune_seasons[0]}&ndash;{r.tune_seasons[r.tune_seasons.length - 1]}</Badge><Badge tone="accent">Judged on {r.holdout_seasons[0]}&ndash;{r.holdout_seasons[r.holdout_seasons.length - 1]}</Badge></> : undefined}
       />
-      {q.isLoading && <div className="space-y-4"><div className="grid gap-3 sm:grid-cols-4"><CardSkeleton rows={2} /><CardSkeleton rows={2} /><CardSkeleton rows={2} /><CardSkeleton rows={2} /></div><CardSkeleton rows={8} /></div>}
-      {q.isError && <ErrorState error={q.error} onRetry={() => q.refetch()} title="No backtest report" />}
+      {q.isLoading && <div className="space-y-4"><div className="grid grid-cols-1 gap-3 sm:grid-cols-4"><CardSkeleton rows={2} /><CardSkeleton rows={2} /><CardSkeleton rows={2} /><CardSkeleton rows={2} /></div><CardSkeleton rows={8} /></div>}
+      {q.isError && <ErrorState error={q.error} onRetry={() => q.refetch()} title="No accuracy report" />}
       {r && all && (
         <div className="space-y-5">
+          <p className="text-[13px] text-muted">
+            In short: MAE is how many points the projection misses by on average (lower is better); Brier score does the same for win chances; a backtest replays past seasons the model never saw.
+          </p>
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
             <StatTile label="Holdout MAE" value={pts(all.mae)} sub={<>vs {pts(all.baseline_mae)} baseline</>} />
             <StatTile label="Beats baseline by" value={`${all["mae_improvement_%"].toFixed(1)}%`} tone="good" sub="lower error" />
@@ -136,7 +139,7 @@ export default function Model() {
             </div>
           </Card>
 
-          <div className="grid gap-4 lg:grid-cols-2">
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
             <Card>
               <SectionTitle title="Floor & ceiling coverage" hint="Do outcomes land inside the predicted ranges as often as promised?" />
               <Coverage rows={r.holdout_coverage} />
@@ -165,9 +168,9 @@ export default function Model() {
                 title="Win probability calibration"
                 hint={`${r.n_synthetic_matchups.toLocaleString()} synthetic held-out matchups. Closer to the diagonal means the percentages can be trusted.`}
               />
-              <div className="grid items-center gap-4 lg:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)]">
+              <div className="grid grid-cols-1 items-center gap-4 lg:grid-cols-[minmax(0,1.5fr)_minmax(0,1fr)]">
                 <CalibrationChart series={Object.fromEntries(Object.entries(cal).map(([k, v]) => [k, v.reliability]))} />
-                <div className="overflow-x-auto">
+                <div className="overflow-x-auto" tabIndex={0} role="region" aria-label="Accuracy by method, scrolls sideways">
                   <table className="w-full text-[13px]">
                     <thead><tr className="text-left text-[11px] uppercase tracking-wide text-muted"><th className="pb-2">Method</th><th className="pb-2 text-right">Brier</th><th className="pb-2 text-right">Log loss</th></tr></thead>
                     <tbody className="divide-y divide-line">
@@ -188,7 +191,7 @@ export default function Model() {
 
           <Card>
             <SectionTitle title="Learned correlations" hint="Residual correlation between players' scores. Applied in the matchup simulation." />
-            <div className="grid gap-6 md:grid-cols-2">
+            <div className="grid grid-cols-1 gap-6 md:grid-cols-2">
               <CorrelationGrid corr={r.correlations} kind="same" title="Same team / same game" />
               <CorrelationGrid corr={r.correlations} kind="opp" title="Opposing teams" />
             </div>
@@ -199,7 +202,7 @@ export default function Model() {
               <article className="prose-ff">
                 <ReactMarkdown
                   remarkPlugins={[remarkGfm]}
-                  components={{ table: ({ children }) => <div className="table-wrap"><table>{children}</table></div> }}
+                  components={{ table: ({ children }) => <div className="table-wrap" tabIndex={0} role="region" aria-label="Table, scrolls sideways" data-matrix><table>{children}</table></div> }}
                 >
                   {r.methodology_md}
                 </ReactMarkdown>

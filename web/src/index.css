@@ -13,10 +13,10 @@
   --line: #242c3d;
   --line-strong: #323c52;
   --fg: #e8ecf4;
-  --muted: #9aa5ba;
-  --subtle: #6b7690;
+  --muted: #a9b3c7;
+  --subtle: #8f9ab2;
   --accent: #818cf8;
-  --accent-strong: #6366f1;
+  --accent-strong: #4f46e5;
   --accent-fg: #0b0e14;
   --accent-soft: rgba(129, 140, 248, 0.14);
   --good: #34d399;
@@ -41,20 +41,20 @@
   --line: #e1e6ef;
   --line-strong: #c9d1e0;
   --fg: #141a28;
-  --muted: #536078;
-  --subtle: #77839b;
+  --muted: #4a566d;
+  --subtle: #5d6980;
   --accent: #4f46e5;
   --accent-strong: #4338ca;
   --accent-fg: #ffffff;
   --accent-soft: rgba(79, 70, 229, 0.1);
-  --good: #059669;
+  --good: #036648;
   --good-soft: rgba(5, 150, 105, 0.12);
-  --bad: #e11d48;
+  --bad: #be123c;
   --bad-soft: rgba(225, 29, 72, 0.1);
-  --warn: #b45309;
+  --warn: #9a4508;
   --warn-soft: rgba(217, 119, 6, 0.14);
   --side-a: #4f46e5;
-  --side-b: #ea580c;
+  --side-b: #c2410c;
   --chart-grid: #e1e6ef;
   --chart-axis: #66728a;
   --shadow: 0 1px 2px rgba(20, 26, 40, 0.06), 0 8px 24px -14px rgba(20, 26, 40, 0.18);
@@ -163,6 +163,7 @@ table {
 .prose-ff ul { list-style: disc; }
 .prose-ff ol { list-style: decimal; }
 .prose-ff li { margin: 0.25rem 0; }
+.prose-ff code { overflow-wrap: anywhere; }
 .prose-ff code { background: var(--surface-3); padding: 0.1rem 0.35rem; border-radius: 5px; font-size: 0.86em; }
 .prose-ff pre { background: var(--surface-2); border: 1px solid var(--line); padding: 0.8rem 1rem; border-radius: 10px; overflow-x: auto; }
 .prose-ff pre code { background: none; padding: 0; }
@@ -179,8 +180,7 @@ table {
 .recharts-cartesian-axis-tick-value { fill: var(--chart-axis); font-size: 11px; }
 
 /* ---------------------------------------------------------------------------------------------
-   Basketball pages (Shell sets data-sport on its root): accessibility rules from the design checklist.
-   Scoped so the football pages keep their existing look.
+   Basketball pages (Shell sets data-sport on its root): reduced motion. (Contrast tokens and touch targets are shared above.)
    --------------------------------------------------------------------------------------------- */
 @media (prefers-reduced-motion: reduce) {
   [data-sport="nba"] *,
@@ -192,37 +192,34 @@ table {
   }
 }
 
-/* Touch targets: 44px on phones and tablets (the sidebar layout from 1024px up is a pointer layout). */
+/* Touch targets (both sports): 44px on phones and tablets (the sidebar layout from 1024px up is a pointer layout). */
 @media (max-width: 1023px) {
-  [data-sport="nba"] button:not([role="switch"]),
-  [data-sport="nba"] select,
-  [data-sport="nba"] input:not([type="checkbox"]):not([type="radio"]),
-  [data-sport="nba"] summary,
-  [data-sport="nba"] nav a,
-  [data-sport="nba"] label:has(> button[role="switch"]) {
+  button:not([role="switch"]),
+  select,
+  input:not([type="checkbox"]):not([type="radio"]),
+  summary,
+  nav a,
+  label:has(> button[role="switch"]) {
     min-height: 44px;
   }
-  [data-sport="nba"] button:not([role="switch"]),
-  [data-sport="nba"] select {
+  button:not([role="switch"]),
+  select {
     min-width: 44px;
   }
 }
 
-/* Muted-text colours that reach 4.5:1 on every surface the basketball pages use (axe color-contrast). */
-[data-sport="nba"] { --subtle: #8f9ab2; --muted: #a9b3c7; --accent-strong: #4f46e5; }
-[data-theme="light"] [data-sport="nba"] { --subtle: #5d6980; --muted: #4a566d; --side-b: #c2410c; --warn: #9a4508; --good: #047857; --bad: #be123c; }
-
 /* Links and sort buttons are small targets by default: give them a hit area of 24px on desktop and 44px below it. */
-[data-sport="nba"] main a[href]:not(.prose-ff a):not(.block-link),
-[data-sport="nba"] main th button {
+main a[href]:not(.prose-ff a):not(.block-link),
+main th button {
   display: inline-flex;
   align-items: center;
   min-height: 24px;
 }
 @media (min-width: 1024px) {
-  [data-sport="nba"] main summary,
-  [data-sport="nba"] main label:has(> button[role="switch"]) { min-height: 24px; }
+  main summary,
+  main button:not([role="switch"]),
+  main label:has(> button[role="switch"]) { min-height: 24px; }
 }
 @media (max-width: 1023px) {
-  [data-sport="nba"] main a[href]:not(.prose-ff a):not(.block-link) { min-height: 44px; min-width: 44px; justify-content: center; }
+  main a[href]:not(.prose-ff a):not(.block-link) { min-height: 44px; min-width: 44px; justify-content: center; }
 }

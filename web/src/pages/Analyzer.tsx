@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link } from "react-router-dom";
 import { BarChart3, Link2 } from "lucide-react";
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { useApp } from "@/app/context";
@@ -11,7 +11,6 @@ import { cn } from "@/lib/cn";
 import { Badge, Card, SectionTitle } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
 import { DataTable, type Column } from "@/components/ui/DataTable";
-import { Select } from "@/components/ui/Form";
 import { CardSkeleton, EmptyState, ErrorState } from "@/components/ui/States";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { StatTile } from "@/components/stats";
@@ -42,12 +41,9 @@ const expSeed = (t: AnalysisTeam) => t.seed_dist.reduce((s, p, i) => s + p * (i 
 export default function Analyzer() {
   useTitle("League Analyzer");
   const { leagues, season, week } = useApp();
-  const [params, setParams] = useSearchParams();
-  const league = useLeagueChoice(params.get("lg"));
+  const league = useLeagueChoice();
   const q = useAnalysis(league?.key);
   const d = q.data;
-  const setLg = (v: string) =>
-    setParams((p) => { const n = new URLSearchParams(p); n.set("lg", v); return n; }, { replace: true });
 
   const header = (
     <PageHeader
@@ -73,11 +69,6 @@ export default function Analyzer() {
   return (
     <div className="fade-in">
       {header}
-      <div className="mb-4 flex flex-wrap items-center gap-2">
-        <Select label="League" value={league?.key ?? ""} onChange={(e) => setLg(e.target.value)} className="w-full sm:w-64">
-          {leagues.map((l) => <option key={l.key} value={l.key}>{l.name}</option>)}
-        </Select>
-      </div>
 
       {q.isLoading && (
         <div className="space-y-4" role="status" aria-live="polite">
@@ -98,8 +89,8 @@ export default function Analyzer() {
           <WeeklySection d={d} />
           <p className="text-[12px] leading-relaxed text-muted">
             The rest of the regular season and the playoff bracket are simulated {d.n_sims.toLocaleString("en-US")} times using projected best lineups.
-            Max PF is the best possible lineup from each week&rsquo;s roster. All-play is a team&rsquo;s record had it played every other team every week.
-            Luck = actual wins &minus; all-play expected wins.
+            Max PF (points for) is the best possible lineup from each week&rsquo;s roster. &ldquo;Vs. everyone&rdquo; is a team&rsquo;s record had it played every other team every week.
+            Luck = actual wins &minus; the wins that record vs. everyone would predict.
           </p>
         </div>
       )}
@@ -115,7 +106,7 @@ function Summary({ d }: { d: AnalysisResponse }) {
   const everyone = allIn(d);
   const topSeed = me.seed_dist.reduce((b, p, i) => (p > me.seed_dist[b] ? i : b), 0);
   const tiles = [
-    <StatTile key="rec" label="Record" value={rec(me.wins, me.losses, me.ties)} sub={`All-play ${rec(me.ap_wins, me.ap_losses, me.ap_ties)}`} />,
+    <StatTile key="rec" label="Record" value={rec(me.wins, me.losses, me.ties)} sub={`Vs. everyone ${rec(me.ap_wins, me.ap_losses, me.ap_ties)}`} />,
     everyone
       ? <StatTile key="po" label="#1 seed" value={pc(me.seed_dist[0])} sub={`Most likely seed #${topSeed + 1} (${pc(me.seed_dist[topSeed])})`} />
       : <StatTile key="po" label="Playoff odds" value={pc(me.playoff_pct)} tone="accent" sub={`Proj ${pts(me.proj_wins)} wins`} />,
@@ -158,10 +149,10 @@ function StandingsSection({ d }: { d: AnalysisResponse }) {
       );
     }
     c.push(
-      { id: "ap", header: "All-play", title: "Record had the team played everyone every week", width: 92, align: "right", descFirst: true, sort: (r) => r.exp_wins, cell: (r) => <span className="num">{rec(r.ap_wins, r.ap_losses, r.ap_ties)}</span> },
-      { id: "luck", header: "Luck", title: "Wins minus all-play expected wins", width: 66, align: "right", descFirst: true, sort: (r) => r.luck, cell: (r) => <LuckText v={r.luck} /> },
+      { id: "ap", header: "Vs. everyone", title: "Record had the team played every other team every week", width: 92, align: "right", descFirst: true, sort: (r) => r.exp_wins, cell: (r) => <span className="num">{rec(r.ap_wins, r.ap_losses, r.ap_ties)}</span> },
+      { id: "luck", header: "Luck", title: "Actual wins minus the wins its record vs. everyone predicts", width: 66, align: "right", descFirst: true, sort: (r) => r.luck, cell: (r) => <LuckText v={r.luck} /> },
       {
-        id: "pw", header: "Proj W", title: "Simulated final wins (mean, p10 to p90)", width: 92, align: "right", descFirst: true, sort: (r) => r.proj_wins,
+        id: "pw", header: "Proj W", title: "Simulated final wins (average, with the low and high end)", width: 92, align: "right", descFirst: true, sort: (r) => r.proj_wins,
         cell: (r) => (
           <div className="leading-tight">
             <div className="num font-semibold">{pts(r.proj_wins)}</div>
@@ -175,14 +166,14 @@ function StandingsSection({ d }: { d: AnalysisResponse }) {
     c.push(
       { id: "champ", header: "Champ", width: 72, align: "right", descFirst: true, sort: (r) => r.champ_pct, cell: (r) => <span className="num font-bold text-accent">{pc(r.champ_pct)}</span> },
       { id: "str", header: "Strength", title: "Projected best-lineup points per remaining week", width: 84, align: "right", descFirst: true, sort: (r) => r.strength, cell: (r) => <span className="num">{pts(r.strength)}</span> },
-      { id: "sos", header: "SOS", title: "Remaining strength of schedule: average projected points of remaining opponents (higher = tougher)", width: 70, align: "right", descFirst: true, sort: (r) => r.sos, cell: (r) => <span className="num text-muted">{pts(r.sos)}</span> },
+      { id: "sos", header: "Schedule", title: "Remaining schedule difficulty: average projected points of remaining opponents (higher = tougher)", width: 70, align: "right", descFirst: true, sort: (r) => r.sos, cell: (r) => <span className="num text-muted">{pts(r.sos)}</span> },
     );
     return c;
   }, [d, everyone]);
 
   return (
     <section aria-labelledby="st-h">
-      <SectionTitle title={<span id="st-h">Standings and odds</span>} hint="Click a column to sort. Remaining SOS: higher means a tougher schedule." />
+      <SectionTitle title={<span id="st-h">Standings and odds</span>} hint="Click a column to sort. Schedule: higher means a tougher remaining schedule." />
       <div className="max-w-full min-w-0">
         <DataTable rows={d.teams} columns={columns} rowKey={(r) => r.team_id} rowHeight={52} dense caption="Standings and odds"
           defaultSort={{ id: "champ", dir: "desc" }} rowClassName={(r) => (r.is_mine ? "bg-accent-soft/60" : undefined)} />
@@ -200,7 +191,7 @@ function SeedSection({ d }: { d: AnalysisResponse }) {
     <section aria-labelledby="seed-h">
       <SectionTitle title={<span id="seed-h">Seed odds</span>}
         hint={`Chance of finishing at each seed.${line ? ` The accent line marks the ${line}-team playoff cutoff.` : ""}${d.byes > 0 ? ` Seeds 1-${d.byes} get a first-round bye.` : ""}`} />
-      <Card padded={false} className="overflow-x-auto">
+      <Card padded={false} className="overflow-x-auto" tabIndex={0} role="region" aria-label="Seed odds table, scrolls sideways" data-matrix>
         <table className="border-collapse text-[12px]" style={{ minWidth: 150 + d.n_teams * 40 }}>
           <caption className="sr-only">Probability of each final seed by team</caption>
           <thead>
@@ -259,13 +250,13 @@ function LuckSection({ d }: { d: AnalysisResponse }) {
   const height = Math.max(240, data.length * 40 + 50);
   return (
     <section aria-labelledby="luck-h">
-      <SectionTitle title={<span id="luck-h">Luck</span>} hint="Actual wins against all-play expected wins. A team whose actual bar is longer has been luckier than its scoring deserves." />
+      <SectionTitle title={<span id="luck-h">Luck</span>} hint="Actual wins against the wins each team's scoring predicts. A team whose actual bar is longer has been luckier than its scoring deserves." />
       <Card className="min-w-0">
         <div className="mb-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-[12px] text-muted">
           <span className="inline-flex items-center gap-1.5"><span className="inline-block size-2.5 rounded-full" style={{ background: "var(--side-a)" }} />Actual wins</span>
-          <span className="inline-flex items-center gap-1.5"><span className="inline-block size-2.5 rounded-full" style={{ background: "var(--side-b)" }} />All-play expected</span>
+          <span className="inline-flex items-center gap-1.5"><span className="inline-block size-2.5 rounded-full" style={{ background: "var(--side-b)" }} />Expected from scoring</span>
         </div>
-        <div style={{ height }} className="w-full" role="img" aria-label="Actual wins versus all-play expected wins by team">
+        <div style={{ height }} className="w-full" role="img" aria-label="Actual wins versus wins expected from scoring, by team">
           <ResponsiveContainer width="100%" height="100%">
             <BarChart data={data} layout="vertical" margin={{ top: 4, right: 12, bottom: 0, left: 0 }} barCategoryGap={8}>
               <CartesianGrid stroke="var(--chart-grid)" horizontal={false} />
@@ -303,7 +294,7 @@ function WeeklySection({ d }: { d: AnalysisResponse }) {
   return (
     <section aria-labelledby="wk-h">
       <SectionTitle title={<span id="wk-h">Weekly scores</span>} hint="Each week's high score is bold, the low score is muted." />
-      <Card padded={false} className="overflow-x-auto">
+      <Card padded={false} className="overflow-x-auto" tabIndex={0} role="region" aria-label="Weekly scores table, scrolls sideways" data-matrix>
         <table className="border-collapse text-[13px]" style={{ minWidth: 170 + d.weekly.length * 62 }}>
           <caption className="sr-only">Weekly scores by team</caption>
           <thead>

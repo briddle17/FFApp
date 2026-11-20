@@ -53,6 +53,8 @@ function Routed() {
           <Route index element={<Home />} />
           {/* Today replaced the dashboard (0.4.0-alpha.5); old links land on it. */}
           <Route path="dashboard" element={<Home />} />
+          {/* Leagues is a global page; /nfl/leagues and /nba/leagues are natural guesses, so send them there. */}
+          <Route path="leagues" element={<Navigate to="/leagues" replace />} />
           {PAGES.filter((p) => p.scope === "sport").map((p) => (
             <Route key={p.id} element={<SportRoute feature={p.feature} />}>
               <Route path={p.path} element={<p.component />} />
