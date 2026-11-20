@@ -450,3 +450,18 @@ over-confident at the extremes (variance, not availability); absences do not per
 next game is slightly low once the injury feed is live (the baseline includes announced absences; no history to fit it).
 **Where:** `ffproj/nba/data.py fill_absences`, `ffproj/nba/model.py` (`derive_absence`, `PLAY_FEATS`, `build_state(tail=)`,
 `MODEL_VER`), `ffproj/nba/officialreport.py`, METHODOLOGY 14.8.
+
+## 2026-11-19 · ESPN basketball leagues (backend)
+
+**Decision:** Support ESPN fantasy basketball leagues (public by id, private by espn_s2/SWID like football) because ESPN has H2H
+categories, H2H points and roto, which Sleeper lacks. `ffproj/nba/espnleague.py` produces the same `NbaLeague` the engines read
+(ESPN athlete ids are used directly; Sleeper ids are attached when the name match knows the player). Format comes from
+`scoringType` + `lineupLocktimeType`. Lock-in endpoints return 400 for ESPN; new `/points/matchup`; `/cats` and `/bestball` work.
+**Why:** The owner asked. Verified on four real public leagues; the engine's week-5 category totals match ESPN's own for both
+teams of two leagues. ESPN keeps each day's lineup, so past days use real lineups (Sleeper must assume them); dropped players
+who scored for the week are kept as "ghost" lines so totals still match.
+**Trade-offs:** No live H2H-points league existed to run the points engine on; roto has no engine; a two-week playoff period is
+analysed one week at a time; no ESPN transaction feed (waiver timing = `waiverProcessDate`); a bulk id scan got the dev machine
+CDN-blocked for ~25 minutes, so fetches are spaced and a block is remembered.
+**Where:** `ffproj/nba/{espnleague,pointsservice,fmtservice,catservice,cats}.py`, `api/routers/{nba,meta}.py`, `tests/test_nba_espn.py`,
+`tests/data/espn_fba/`, `docs/NBA_API.md` "ESPN leagues".

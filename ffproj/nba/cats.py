@@ -92,8 +92,11 @@ def matchup_stats(win, tie, loss) -> dict:
 class Side:
     """One roster's week: its games, static values and the lineup / total machinery."""
 
-    def __init__(self, lines: list, keys: list, scale: dict, slots, means: dict, n: int):
+    def __init__(self, lines: list, keys: list, scale: dict, slots, means: dict, n: int, n_real: int | None = None):
+        """`lines[n_real:]` are ghosts (ESPN players dropped since they started on a past day): their finished games
+        count in the totals of the lineups they were in, but they are never a candidate for a lineup."""
         self.lines, self.keys, self.scale, self.slots, self.n = lines, keys, scale, tuple(slots), n
+        self.n_real = len(lines) if n_real is None else n_real
         self.mc = []                  # per player: list of (date, status, mean component vector)
         self.cmp = []                 # per player: list of [n, 11] component samples
         self.static = []              # per player: mean component vector for ranking finished games
@@ -106,7 +109,7 @@ class Side:
         self.pos = [pl.positions for pl in lines]
 
     def day_players(self, day) -> list:
-        return [j for j, row in enumerate(self.mc) if any(d == day for d, _, _ in row)]
+        return [j for j, row in enumerate(self.mc) if j < self.n_real and any(d == day for d, _, _ in row)]
 
     def weights(self, cf: np.ndarray, day, j: int) -> float:
         """Rank value of player j's game(s) on `day`."""

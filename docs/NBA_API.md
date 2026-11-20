@@ -1411,3 +1411,48 @@ Latency on a synthetic 10-team league (450 players, 14 per roster, 9 slots, 500 
 cached responses are 10-20 ms): `/bestball/team` 0.13 s, `/bestball/waivers` 2.6 s (period week) / 6.3 s (day), `/bestball/players`
 and `/bestball/board` 0.06-0.3 s once waivers are warm, `/cats/matchup` 0.09 s, `/cats/lineup` 0.03 s, `/cats/waivers` 1.7 s. The
 first call after an injury-news change or 2 minutes recomputes the bundle; show a spinner on the waiver pages.
+
+## ESPN leagues (basketball)
+
+ESPN has the formats Sleeper lacks (H2H categories, H2H points, roto). A saved league with `platform: "espn"`, `sport: "nba"`
+syncs from ESPN's fantasy API (segment `fba`, same undocumented v3 API as football). Public leagues need only the id; private
+ones the `espn_s2` and `SWID` cookies saved on the entry (like football). Responses are cached in `data_cache/espn_fba/`
+(settings 1 h, rosters 3 min, free agents 10 min, past days' lineups for good); calls are spaced 0.25 s and a CDN block (403)
+is remembered for 10 minutes. **Do not scan ESPN ids in bulk: a ~50k-request burst got this machine blocked for ~25 minutes.**
+
+### Adding a league
+* `GET /leagues/espn-lookup?league_id&espn_s2&swid` -> `{league_id, name, season, size, scoring_type, format {..., lineups:
+  "daily"|"weekly"}, slots, teams [{team_id, name, owner, wins, losses, ties, mine}], drafted, is_active, saved}`. 404 unknown
+  league/season, 403 private (needs cookies), 502 ESPN unreachable/blocked.
+* `POST /api/leagues` (existing) with `{platform: "espn", league_id, name, sport: "nba", team_id?, espn_s2?, swid?}`. `team_id`
+  = the owner's team (a public league cannot say; with cookies the SWID finds it). `PUT /leagues/{key}/team {team_id}` sets it later.
+* `GET /leagues/{key}` returns `platform: "espn"`, `my_team_id`, standings (matchup record) and this week's matchups (`points` =
+  points so far, or categories won so far for a categories league). `roster` defaults to `my_team_id`.
+
+### Formats and endpoints
+`format.format`: `points` (H2H_POINTS), `categories` (H2H_MOST_CATEGORIES; H2H_CATEGORY treated the same, noted), `roto`
+(detected only, no engine). `format.lineups`: `weekly` (one lineup per matchup week) or `daily`; `format.categories` are the league's
+categories we can run, `unknown_categories` the rest (e.g. AFG%, FGM, FTM: named, ignored, never silent).
+Working for ESPN leagues: `/cats/matchup|lineup|waivers`, `/bestball/*` (what-if note), `/projections?league=` (points leagues use
+the league's signed weights), `/leagues/{key}`, `/leagues/{key}/format` and new **`GET /points/matchup?league&roster&week&sims`**
+(my week total vs his on shared sims: `summary {p_win, p_tie, margin, mine, opp}`, `espn_score_now`, `by_day` with
+`my_lineup`/`opp_lineup` = `espn` | `assumed`, `my_lineups`, `players`). **`/lockin`, `/matchup`, `/waivers`, `/lockin/lock`
+(POST, DELETE) answer 400 "lock-in applies to Sleeper leagues only"** for an ESPN league.
+Lineups: past days of the week use ESPN's real lineup per scoring period (including players dropped since); today uses the lineup
+set now; a weekly-lineup league keeps today's lineup for the rest of the week; later days of a daily league are assumed (best valid
+lineup). Free agents are ESPN's own list (top 150 by ownership); a player `on waivers` is usable from `waiverProcessDate`, so when
+every listed player is on waivers past the week's last game the waiver list is empty (correct, not a bug).
+
+### Verified (2026-11-19, live public leagues 238228 cats/weekly, 78767 cats/daily, 173286 + 75405 points) vs assumed
+| Claim | Status |
+| --- | --- |
+| Season id = end year (2027); scoring period = day, period 1 = 2026-10-20; matchup periods = the app's Mon-Sun weeks (period 5 = Nov 16-22), only playoff periods span 2 weeks | Verified (period 30 = Tatum's Nov 18 box line) |
+| ESPN player id = hoopR ESPN athlete id (165/169 rostered players in the box; others have not played) | Verified |
+| `proTeamId` = ESPN site-API team id (30 teams, table equals site.api.espn.com) | Verified |
+| Lineup slots 0 PG 1 SG 2 SF 3 PF 4 C 5 G 6 F 7 SG/SF 8 G/F 9 PF/C 10 F/C 11 UTIL 12 BN 13 IR, eligibility of the combos | Verified from `eligibleSlots` of 232 players |
+| Stat ids and signed point weights: 627/627 real game lines reproduce ESPN's `appliedTotal`; DD and TD cumulative (69 games) | Verified |
+| `scoringType` H2H_POINTS, H2H_MOST_CATEGORIES | Verified. H2H_CATEGORY: from espn-api constants only. ROTO: assumed |
+| `lineupLocktimeType` containing WEEKLY = one lineup per week (0 changes over 4 days of a week, 37 when the week began); INDIVIDUAL_GAME = daily (45-73 changes a day) | Verified on 2 leagues |
+| **End to end:** week-5 banked category totals of both teams of leagues 238228 (9 cats) and 78767 (6 cats) equal ESPN's `scoreByStat` exactly | Verified |
+| H2H points engine on a live 2026-27 points league | **Not verified**: both public points leagues found are unplayed this season (settings, 2025 season data and scoring verified; `/points/matchup` run on categories leagues as a what-if and on synthetic data) |
+| Roto, a playoff matchup period spanning two weeks (only the requested week is analysed), waiver rules beyond `waiverProcessDate`, trades/transactions feed | Assumed / not built |

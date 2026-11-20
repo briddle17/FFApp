@@ -14,11 +14,13 @@ from ffproj import settings
 from ffproj.nba import calendar as cal
 from ffproj.nba import catservice as CS
 from ffproj.nba import data as D
+from ffproj.nba import espnleague as ESPN
 from ffproj.nba import fmtservice as FS
 from ffproj.nba import formats as FM
 from ffproj.nba import injuries as INJ
 from ffproj.nba import locks as locks_mod
 from ffproj.nba import model as M
+from ffproj.nba import pointsservice as PS
 from ffproj.nba import service as S
 from ffproj.nba import sleeper as sl
 from ffproj.nba.matchup import matchup_report
@@ -72,10 +74,31 @@ def _injury_meta(rep: INJ.Report) -> dict:
             "injury_notes": ([rep.error] if rep.error else []) + list(rep.notes)}
 
 
+def _sleeper_only(key: str) -> dict:
+    """Lock-in is a Sleeper game mode (ESPN lineups lock per game or per week and nothing is chosen by the app), so the
+    lock-in endpoints refuse an ESPN league with a plain 400."""
+    e = _entry(key)
+    if e["platform"] != "sleeper":
+        raise HTTPException(400, "lock-in applies to Sleeper leagues only: an ESPN league has no lock-in. Use the "
+                                 "/cats, /bestball or /points endpoints (docs/NBA_API.md, ESPN leagues)")
+    return e
+
+
+def _espn_league(e: dict, week: int) -> sl.NbaLeague:
+    inp = _inputs()
+    lg = ESPN.load_league(e, week, inp)
+    try:
+        lg.free_agents = ESPN.load_free_agents(e, inp)
+    except ESPN.EspnError as err:        # keep the league: waivers fall back to the Sleeper player pool
+        lg.settings["free_agents_error"] = str(err)
+    return lg
+
+
 def _league(key: str, week: int, ttl: float = 300) -> sl.NbaLeague:
     e = _entry(key)
+    load = (lambda: _espn_league(e, week)) if e["platform"] == "espn" else (lambda: sl.load_league(e["league_id"], week))
     try:
-        return state.cached(("league", "nba", key, week), ttl, lambda: sl.load_league(e["league_id"], week))
+        return state.cached(("league", "nba", key, week), ttl, load)
     except Exception as err:
         raise HTTPException(502, f"could not sync {e.get('name', key)}: {err}")
 
@@ -185,12 +208,45 @@ def lookup(username: str, season: int | None = None):
              "saved": f"sleeper:{f['league_id']}" in saved} for f in found]
 
 
+@router.get("/leagues/espn-lookup")
+def espn_lookup(league_id: str, espn_s2: str | None = None, swid: str | None = None):
+    """Look an ESPN basketball league up before saving it: name, scoring type, the format the app detected (and why)
+    and the teams, so the caller can pick `team_id` (the owner's team). Public leagues need only the id; a private one
+    also the espn_s2 and SWID cookies (used for this call only; saving the league stores them like football)."""
+    entry = {"league_id": league_id, "espn_s2": espn_s2, "swid": swid}
+    try:
+        out = ESPN.summary(entry)
+    except ESPN.EspnError as err:
+        raise HTTPException(404 if "no ESPN" in str(err) else 403 if "private" in str(err) else 502, str(err))
+    saved = {settings.league_key(x) for x in settings.load()["leagues"]}
+    return {**out, "saved": f"espn:{league_id}" in saved}
+
+
+class TeamBody(BaseModel):
+    team_id: str | None = None
+
+
+@router.put("/leagues/{key}/team")
+def set_my_team(key: str, body: TeamBody):
+    """Save which team is the owner's (an ESPN public league cannot tell us; a private one is found by its SWID)."""
+    _entry(key)
+    d = settings.load()
+    for x in d["leagues"]:
+        if settings.league_key(x) == key:
+            x.pop("team_id", None)
+            if body.team_id:
+                x["team_id"] = str(body.team_id)
+    settings.save(d)
+    state.clear("league")
+    return {"key": key, "team_id": body.team_id}
+
+
 @router.get("/leagues/{key}")
 def league(key: str, season: int | None = None, week: int | None = None):
     """The league this week: standings and each matchup's current score."""
     season, week = _when(season, week)
     lg = _league(key, week)
-    mine = S.find_roster(lg, settings.load().get("sleeper_username"))
+    mine = lg.my_team_id or S.find_roster(lg, settings.load().get("sleeper_username"))
     teams = [{"team_id": t.team_id, "name": t.name, "owner": t.owner, "wins": t.wins, "losses": t.losses,
               "ties": t.ties, "points_for": round(t.points_for, 1)} for t in sl.standings(lg)]
     pts = {m.team_id: m for m in lg.matchups}
@@ -202,7 +258,7 @@ def league(key: str, season: int | None = None, week: int | None = None):
                           "b": {"team_id": o.team_id, "name": lg.teams[o.team_id].name, "points": o.points},
                           "is_mine": mine in (m.team_id, o.team_id)})
     pairs.sort(key=lambda x: not x["is_mine"])
-    return {"key": key, "name": lg.name, "platform": "sleeper", "season": season, "week": week,
+    return {"key": key, "name": lg.name, "platform": lg.platform, "season": season, "week": week,
             "scoring": lg.scoring.name, "unmapped": lg.scoring.unmapped, "lineup_slots": lg.slots,
             "my_team_id": mine, "teams": teams, "matchups": pairs,
             "format": FS.resolve_format(lg, _entry(key))}
@@ -228,7 +284,7 @@ def _aged(b: S.WeekBundle, rep: dict) -> dict:
 def _bundle(league: str, roster: str | None, week: int, sims: int, policy: str, fresh: bool = False) -> S.WeekBundle:
     """The week computed once per (league, roster, week, sims, policy): /lockin, /matchup and /waivers all read this
     same object, so their numbers agree (cached 2 minutes; a recorded lock changes the key)."""
-    e = _entry(league)
+    e = _sleeper_only(league)
     rep = _report()
 
     def build():
@@ -288,7 +344,7 @@ def waivers(league: str, roster: str | None = None, week: int | None = None,
             sims: int = Query(S.N_SIM, ge=100, le=2000), fresh: bool = False):
     """Free agents ranked for this roster: this-week change in P(win) / expected points and a points-only
     rest-of-season value, with the three cheapest drops for each (docs/NBA_API.md). No FAAB prices."""
-    e = _entry(league)
+    e = _sleeper_only(league)
     _, week = _when(None, week)
     b = _bundle(league, roster, week, sims, "rollout", fresh)
     inp = _inputs()
@@ -315,7 +371,7 @@ class LockIn(BaseModel):
 def record_lock(body: LockIn):
     """Record a lock you made in Sleeper (it does not expose them). The slot is the player's current starting slot,
     stored as "<slot>:<index>" so the two UTIL slots stay distinct."""
-    _entry(body.league)
+    _sleeper_only(body.league)
     _, week = _when(None, body.week)
     lg = _league(body.league, week)
     rid = body.roster or S.find_roster(lg, S.saved_username())
@@ -344,7 +400,7 @@ def undo_lock(league: str, player_id: str, game_date: str | None = None, week: i
     `player_id` (and `game_date` when given); the slot is advised on again from the next read. 404 when there is no
     such recorded lock: inferred locks are not stored, so there is nothing to undo for them. The response carries the
     removed row so the web app can offer "undo the undo"."""
-    _entry(league)
+    _sleeper_only(league)
     _, week = _when(None, week)
     gone = locks_mod.remove_lock(week, player_id=player_id, game_date=game_date)
     if not gone:
@@ -449,6 +505,8 @@ def _ros(week: int):
 
 def _tx(league: str, week: int):
     e = _entry(league)
+    if e["platform"] == "espn":          # no ESPN transaction feed read: waiver timing is the free agent's waiverProcessDate
+        return {}, state.cached(("league", "nba", "trending"), 300, sl.trending_adds)
     return (state.cached(("league", "nba", "drops", league, week), 300, lambda: S.drop_times(e["league_id"], week)),
             state.cached(("league", "nba", "trending"), 300, sl.trending_adds))
 
@@ -545,3 +603,15 @@ def cats_waivers(league: str, roster: str | None = None, week: int | None = None
         drops, trend = _tx(league, week)
         return _mismatch(b, FM.CATEGORIES, state.clean(CS.cat_waivers(b, drops, trend, _cats(categories))))
     return _aged(b, _memo(b, f"cats_waivers{categories}", build))
+
+
+# ---------------------------------------------------------------------------- head-to-head points (ESPN)
+
+@router.get("/points/matchup")
+def points_matchup(league: str, roster: str | None = None, week: int | None = None,
+                   sims: int = Query(S.N_SIM, ge=100, le=2000), fresh: bool = False):
+    """H2H points: my week total vs the opponent's on the same simulations (P(win), margin, by day), starting the
+    lineups ESPN shows. Works on any league with an opponent; on another format it is a what-if (a note says so)."""
+    _, week = _when(None, week)
+    b = _fmt_bundle(league, roster, week, sims, True, fresh)
+    return _aged(b, _memo(b, "points_matchup", lambda: _mismatch(b, FM.POINTS, state.clean(PS.points_matchup(b)))))
