@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { useApp } from "@/app/context";
+import type { NbaCatRow, NbaFormat } from "@/lib/types";
 
 // Shared helpers for the basketball pages: time handling (the API sends naive US Eastern strings), number
 // formatting that follows the design checklist (one decimal for points, true minus, em dash for missing) and
@@ -155,3 +156,97 @@ export function lockRule(r: { action: "LOCK" | "WAIT"; score: number; v_next: nu
   }
   return { kind: "agree" as const, head: `Lock only at ${r.v_next.toFixed(1)} or more`, sub: "" };
 }
+
+// ------------------------------------------------------------------ formats (best ball, H2H categories, H2H points)
+
+
+const clampN = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, n));
+
+/**
+ * A chance to win for the format pages. These come from simulations that are overconfident at the ends (a stated 99%
+ * happens about 87 times in 100), so the shown number is held to 2 to 98 percent; the words below say "very likely".
+ */
+export const chance = (p: N) => (ok(p) ? `${clampN(Math.round(p * 100), 2, 98)}%` : EM);
+/** "very likely" / "very unlikely" where the number is clamped; null in the middle. */
+export const chanceWord = (p: N): string | null => (!ok(p) ? null : p >= 0.95 ? "very likely" : p <= 0.05 ? "very unlikely" : null);
+/** A win chance as weeks in ten, never "10 in 10" or "0 in 10". */
+export function weeksIn10(p: N): string {
+  if (!ok(p)) return EM;
+  if (p >= 0.95) return "nearly every week (very likely)";
+  if (p <= 0.05) return "almost never (very unlikely)";
+  const n = clampN(Math.round(p * 10), 1, 9);
+  return `about ${n} ${n === 1 ? "week" : "weeks"} in 10`;
+}
+/** Expected categories to one decimal with "of N". */
+export const catsOf = (v: N, n: number) => `${p1(v)} of ${n}`;
+/** Change in expected categories, signed, one decimal. */
+export const dCats = d1;
+
+/** The plain-words chip text of a league's format. */
+export function formatChip(f: Pick<NbaFormat, "format" | "categories"> | null | undefined): string {
+  if (!f) return "Weekly lock-in";
+  switch (f.format) {
+    case "categories": return f.categories.length ? `H2H categories · ${f.categories.length}-cat` : "H2H categories";
+    case "bestball": return "Best ball";
+    case "points": return "H2H points";
+    case "roto": return "Roto (not supported yet)";
+    default: return "Weekly lock-in";
+  }
+}
+
+/** What each format means, in a sentence a person can use to check it matches their league. */
+export const FORMAT_WORDS: Record<string, string> = {
+  lockin: "Each starting slot scores one game a week and you lock the score you like in Sleeper.",
+  categories: "You win the week by winning more stat categories than your opponent, not by total points.",
+  bestball: "Nobody sets a lineup: the league takes your best lineup automatically.",
+  points: "You win the week with more fantasy points than your opponent.",
+  roto: "Teams are ranked over the whole season in each category. The app does not support this yet.",
+};
+
+/** A category value as shown: percentages as 46.4%, counts to one decimal. */
+export function catValue(r: Pick<NbaCatRow, "kind">, v: N): string {
+  if (!ok(v)) return EM;
+  return r.kind === "pct" ? `${(v * 100).toFixed(1)}%` : p1(v);
+}
+/** The lead in a category from my side (positive = I am ahead, for turnovers too), shown in the category's own unit. */
+export function catLead(r: NbaCatRow): string {
+  const lead = r.lower_is_better ? r.opp.mean - r.mine.mean : r.mine.mean - r.opp.mean;
+  if (!ok(lead)) return EM;
+  const v = r.kind === "pct" ? lead * 100 : lead;
+  const sign = v >= 0.05 ? "+" : v <= -0.05 ? MINUS : "";
+  return `${sign}${Math.abs(v).toFixed(1)}${r.kind === "pct" ? " pts" : ""}`;
+}
+
+/** Round every long decimal inside an API sentence to one place ("0.00 expected categories" -> "0.0 projected categories"). */
+export const tidyNum = (s: string | null | undefined): string =>
+  tidy(s).replace(/(\d+)\.(\d{2,})/g, (_, a: string, b: string) => Number(`${a}.${b}`).toFixed(1));
+
+/** Category names for responses that carry only keys (the daily lineup's `helps` and `category_need`). */
+export const CAT_NAMES: Record<string, { label: string; short: string }> = {
+  pts: { label: "Points", short: "PTS" }, reb: { label: "Rebounds", short: "REB" }, ast: { label: "Assists", short: "AST" },
+  stl: { label: "Steals", short: "STL" }, blk: { label: "Blocks", short: "BLK" }, tpm: { label: "3-pointers made", short: "3PM" },
+  fgpct: { label: "Field goal %", short: "FG%" }, ftpct: { label: "Free throw %", short: "FT%" }, tov: { label: "Turnovers", short: "TO" },
+};
+export const catLabel = (k: string) => CAT_NAMES[k]?.label ?? k.toUpperCase();
+export const catShort = (k: string) => CAT_NAMES[k]?.short ?? k.toUpperCase();
+
+/** The format's evidence lines (raw settings keys) as sentences a person can check against their league. */
+export function plainEvidence(line: string): string {
+  const l = line.trim();
+  if (/game_mode\s*=\s*1/.test(l)) return "Sleeper marks it as a weekly lock-in league, the only kind of basketball league Sleeper offers.";
+  if (/scoringType\s*=\s*H2H_MOST_CATEGORIES/.test(l)) return "ESPN says it is head-to-head, and the team with more categories wins.";
+  if (/scoringType\s*=\s*H2H_CATEGORY/.test(l)) return "ESPN says it is head-to-head categories.";
+  if (/scoringType\s*=\s*H2H_POINTS/.test(l)) return "ESPN says it is head-to-head points.";
+  if (/scoringType\s*=\s*ROTO/.test(l)) return "ESPN says it is rotisserie: teams are ranked all season in each category.";
+  if (/scoringType\s*=/.test(l)) return "ESPN's scoring type is one we do not recognise, so this is a best guess.";
+  if (/lineupLocktimeType\s*=.*(one lineup per week)/.test(l)) return "Lineups lock once a week, so the lineup you set holds for the whole week.";
+  if (/lineupLocktimeType\s*=.*(a lineup per day)/.test(l)) return "Lineups lock game by game, so you can set a new lineup every day.";
+  if (/saved league entry says format/.test(l)) return "You set the format yourself on the Leagues page.";
+  if (/settings\.best_ball\s*=\s*1/.test(l)) return "The league settings carry Sleeper's best-ball flag.";
+  if (/category list/.test(l) || /scoring_type|scoring_format/.test(l)) return "The league settings name categories.";
+  return l;
+}
+
+/** Notes from the format object, without the codes ESPN uses for its scoring types. */
+export const plainNote = (s: string) =>
+  s.replace(/H2H_CATEGORY/g, "Head-to-head categories").replace(/H2H_MOST_CATEGORIES/g, "Head-to-head most categories").replace(/H2H_POINTS/g, "Head-to-head points");

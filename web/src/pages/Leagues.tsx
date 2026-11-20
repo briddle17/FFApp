@@ -12,6 +12,8 @@ import { Button, IconButton } from "@/components/ui/Button";
 import { Field, Segmented, TextInput } from "@/components/ui/Form";
 import { EmptyState, ErrorState } from "@/components/ui/States";
 import { PageHeader } from "@/components/ui/PageHeader";
+import { LeagueFormatLine } from "@/components/LeagueFormat";
+import { EspnNbaAdd } from "@/components/EspnNbaAdd";
 
 const PLATFORM: Record<string, string> = { sleeper: "Sleeper", espn: "ESPN" };
 
@@ -22,7 +24,7 @@ function useSettingsMutation<T>(fn: (v: T) => Promise<Settings>) {
     onSuccess: (s) => {
       qc.setQueryData(["settings"], s);
       // Anything league-derived is stale now.
-      void qc.invalidateQueries({ predicate: (q) => ["today", "receipts", "league", "optimizer", "nba-lockin"].includes(String(q.queryKey[0])) });
+      void qc.invalidateQueries({ predicate: (q) => ["today", "receipts", "league", "optimizer", "nba-format"].includes(String(q.queryKey[0])) || /^(nba-|cats-|bb-|points-)/.test(String(q.queryKey[0])) });
     },
   });
 }
@@ -60,7 +62,6 @@ function SavedLeagues() {
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="truncate text-sm font-semibold">{l.name}</span>
                     <Badge tone={l.platform === "espn" ? "bad" : "accent"}>{PLATFORM[l.platform] ?? l.platform}</Badge>
-                    {l.sport === "nba" && <Badge tone="neutral" title="Each starting slot scores one game a week; you lock scores in Sleeper. Best ball and category leagues are not supported yet.">Weekly lock-in</Badge>}
                     {isDefault && <Badge tone="warn">Default</Badge>}
                     {l.has_credentials && <Badge tone="good"><KeyRound className="size-3" aria-hidden />Private access</Badge>}
                   </div>
@@ -75,6 +76,7 @@ function SavedLeagues() {
                 ) : (
                   <IconButton label={`Remove ${l.name}`} onClick={() => setConfirm(l.key)} className="hover:text-bad"><Trash2 className="size-4" aria-hidden /></IconButton>
                 )}
+                {l.sport === "nba" && <LeagueFormatLine l={l} />}
               </li>
             );
           })}
@@ -199,8 +201,8 @@ export default function Leagues() {
   const { settings, sport, sports } = useApp();
   const [, setParams] = useSearchParams();
   const [pick, setTab] = useState<"sleeper" | "espn">("sleeper");
-  // ESPN support is football only; the basketball engine reads Sleeper leagues.
-  const tab = sport.id === "nfl" ? pick : "sleeper";
+  // Both sports can add Sleeper or ESPN leagues; ESPN basketball has its own lookup (it detects the league's format).
+  const tab = pick;
   const q = useQuery({ queryKey: ["settings"], queryFn: api.settings });
   return (
     <div className="fade-in">
@@ -228,8 +230,8 @@ export default function Leagues() {
       <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1.1fr)_minmax(0,1fr)]">
         <SavedLeagues />
         <div className="space-y-3">
-          {sport.id === "nfl" && <Segmented label="Platform" value={tab} onChange={setTab} options={[{ value: "sleeper", label: "Sleeper" }, { value: "espn", label: "ESPN" }]} />}
-          {tab === "sleeper" ? <SleeperAdd /> : <EspnAdd />}
+          <Segmented label="Platform" value={tab} onChange={setTab} options={[{ value: "sleeper", label: "Sleeper" }, { value: "espn", label: "ESPN" }]} />
+          {tab === "sleeper" ? <SleeperAdd /> : sport.id === "nba" ? <EspnNbaAdd /> : <EspnAdd />}
         </div>
       </div>
     </div>

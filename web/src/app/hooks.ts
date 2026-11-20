@@ -1,6 +1,7 @@
+import { useEffect } from "react";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "@/lib/api";
-import type { StreamCost, TradeFindIn, TradeIn } from "@/lib/types";
+import type { NbaFormatId, NbaFormatResponse, StreamCost, TradeFindIn, TradeIn } from "@/lib/types";
 import { useApp } from "./context";
 
 /** Keep the last answer on screen while a refetch runs, but only for the same sport and league: moving to another
@@ -288,4 +289,45 @@ export function useLeagueChoice() {
     leagues[0] ??
     null
   );
+}
+
+// ------------------------------------------------------------------ basketball format routing
+
+const LS_FMT = "ff.nbafmt.";
+const lsGet = (k: string): string | null => { try { return localStorage.getItem(k); } catch { return null; } };
+
+/** One league's format (what the pages route on). Not retried: a failure falls back to lock-in in useActiveFormat. */
+export function useLeagueFormat(key: string | null | undefined) {
+  return useQuery({
+    queryKey: ["nba-format", key],
+    queryFn: () => api.nbaFormat(key!),
+    enabled: !!key,
+    staleTime: 5 * 60_000,
+    retry: false,
+  });
+}
+
+export interface ActiveFormat {
+  /** The league the advice pages run against (null: none saved, or not a basketball page). */
+  key: string | null;
+  /** The format used for routing: the league's, else the last one seen for it, else null while unknown. */
+  id: NbaFormatId | null;
+  data: NbaFormatResponse | undefined;
+  /** Still asking, with nothing remembered: pages fall back to the lock-in set meanwhile. */
+  pending: boolean;
+}
+
+/**
+ * The format of the active basketball league. The id is remembered per league in localStorage, so the sidebar does not
+ * flash the wrong pages on a reload. Football leagues have no format (id null).
+ */
+export function useActiveFormat(): ActiveFormat {
+  const { sport, scoring, leagues } = useApp();
+  const key = sport.id === "nba" ? (scoring.kind === "league" ? scoring.value : leagues[0]?.key ?? null) : null;
+  const q = useLeagueFormat(key);
+  const id = q.data?.format ?? (key ? (lsGet(LS_FMT + key) as NbaFormatId | null) : null);
+  useEffect(() => {
+    if (key && q.data) { try { localStorage.setItem(LS_FMT + key, q.data.format); } catch { /* storage unavailable */ } }
+  }, [key, q.data]);
+  return { key, id: q.isError ? "lockin" : id, data: q.data, pending: !!key && q.isLoading && !id };
 }

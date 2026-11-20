@@ -1,8 +1,9 @@
 import { lazy, type ComponentType, type LazyExoticComponent } from "react";
 import {
-  ArrowLeftRight, BarChart3, Lock, ClipboardCheck, CalendarRange, FlaskConical, Gem, History, Link2, ListChecks, Scale, Swords, Table2, Trophy, UserPlus,
+  ArrowLeftRight, BarChart3, CalendarCheck, ChartNoAxesColumn, ClipboardList, Lock, ClipboardCheck, CalendarRange, FlaskConical, Gem, History, Link2, ListChecks, Scale, Swords, Table2, Trophy, UserPlus,
   UserRound, Wand2, createLucideIcon, type LucideIcon,
 } from "lucide-react";
+import type { NbaFormatId } from "@/lib/types";
 
 /**
  * PAGE REGISTRY - the single place where pages are declared.
@@ -25,6 +26,11 @@ export interface PageDef {
   scope: "sport" | "global";
   nav?: boolean;
   context?: "full" | "none";
+  /**
+   * Basketball only: the league formats this page fits. Set, the page is listed (and is a home page) only when the active
+   * league's format is one of them; the default (nothing known) is "lockin", so a lock-in league keeps what it had.
+   */
+  formats?: NbaFormatId[];
   /** Optional one-liner used by empty states / search. */
   description?: string;
   component: LazyExoticComponent<ComponentType>;
@@ -33,13 +39,34 @@ export interface PageDef {
 export const PAGES: PageDef[] = [
   {
     id: "lockin", path: "lockin", label: "Lock-In", icon: Lock, section: "Overview",
-    feature: "lockin", scope: "sport", context: "full",
+    feature: "lockin", scope: "sport", context: "full", formats: ["lockin"],
     description: "Which scores to lock this week, and when", component: lazy(() => import("@/pages/LockIn")),
   },
   {
     id: "nba-matchup", path: "matchup", label: "Matchup", icon: Swords, section: "Overview",
-    feature: "nba_matchup", scope: "sport", context: "full",
+    feature: "nba_matchup", scope: "sport", context: "full", formats: ["lockin"],
     description: "Both lineups, side by side, day by day", component: lazy(() => import("@/pages/NbaMatchup")),
+  },
+  // ---- basketball formats other than weekly lock-in (docs/NBA_API.md "Formats")
+  {
+    id: "cats-matchup", path: "category-matchup", label: "Matchup", icon: Swords, section: "Overview",
+    feature: "categories", scope: "sport", context: "full", formats: ["categories"],
+    description: "Category by category: where you win, where you lose, where it is close", component: lazy(() => import("@/pages/CatsMatchup")),
+  },
+  {
+    id: "cats-lineup", path: "daily-lineup", label: "Daily Lineup", icon: CalendarCheck, section: "Overview",
+    feature: "categories", scope: "sport", context: "full", formats: ["categories"],
+    description: "Who to start today, by the categories you need", component: lazy(() => import("@/pages/CatsLineup")),
+  },
+  {
+    id: "points-matchup", path: "points-matchup", label: "Matchup", icon: Swords, section: "Overview",
+    feature: "leagues", scope: "sport", context: "full", formats: ["points"],
+    description: "Your week against your opponent, in fantasy points", component: lazy(() => import("@/pages/PointsMatchup")),
+  },
+  {
+    id: "bb-team", path: "team-outlook", label: "Team Outlook", icon: ChartNoAxesColumn, section: "Overview",
+    feature: "bestball", scope: "sport", context: "full", formats: ["bestball"],
+    description: "What your best lineup is worth this week and the next four", component: lazy(() => import("@/pages/BestBallTeam")),
   },
   {
     id: "today", path: "today", label: "Today", icon: ListChecks, section: "Overview",
@@ -88,8 +115,23 @@ export const PAGES: PageDef[] = [
   },
   {
     id: "nba-waivers", path: "waiver-wire", label: "Waiver Wire", icon: UserPlus, section: "League",
-    feature: "nba_waivers", scope: "sport", context: "full",
+    feature: "nba_waivers", scope: "sport", context: "full", formats: ["lockin"],
     description: "Free agents worth adding, with who to drop", component: lazy(() => import("@/pages/NbaWaivers")),
+  },
+  {
+    id: "cats-waivers", path: "category-waivers", label: "Waiver Wire", icon: UserPlus, section: "League",
+    feature: "categories", scope: "sport", context: "full", formats: ["categories"],
+    description: "Free agents worth adding, by the categories they win you", component: lazy(() => import("@/pages/CatsWaivers")),
+  },
+  {
+    id: "bb-waivers", path: "best-ball-waivers", label: "Waiver Wire", icon: UserPlus, section: "League",
+    feature: "bestball", scope: "sport", context: "full", formats: ["bestball"],
+    description: "Free agents worth adding to your best lineup", component: lazy(() => import("@/pages/BestBallWaivers")),
+  },
+  {
+    id: "bb-board", path: "draft-board", label: "Draft Board", icon: ClipboardList, section: "League",
+    feature: "bestball", scope: "sport", context: "full", formats: ["bestball"],
+    description: "Players by projected points (no expert rankings)", component: lazy(() => import("@/pages/BestBallBoard")),
   },
   {
     id: "analyzer", path: "analyzer", label: "League Analyzer", icon: Trophy, section: "League",
@@ -140,20 +182,24 @@ export function pagePath(p: PageDef, sportId: string): string {
   return p.scope === "global" ? `/${p.path}` : `/${sportId}/${p.path}`;
 }
 
-/** Pages visible for a sport (feature-gated; global pages are always visible). */
-export function pagesFor(features: string[]): PageDef[] {
-  return PAGES.filter((p) => p.scope === "global" || features.includes(p.feature));
+/**
+ * Pages visible for a sport (feature-gated; global pages are always visible). A page that declares `formats` is visible
+ * only for a basketball league of one of those formats; `format` is the active league's (null = unknown: lock-in).
+ */
+export function pagesFor(features: string[], format: NbaFormatId | null = null): PageDef[] {
+  const f = format ?? "lockin";
+  return PAGES.filter((p) => (p.scope === "global" || features.includes(p.feature)) && (!p.formats || p.formats.includes(f)));
 }
 
-/** First page in a sport's nav: where the sport switcher and the home route land (Today for football, Lock-In for basketball). */
-export function homePage(features: string[]): PageDef | undefined {
-  return pagesFor(features).find((p) => p.scope === "sport" && p.nav !== false);
+/** First page in a sport's nav: where the sport switcher and the home route land (Today for football, Lock-In or the format's first page for basketball). */
+export function homePage(features: string[], format: NbaFormatId | null = null): PageDef | undefined {
+  return pagesFor(features, format).find((p) => p.scope === "sport" && p.nav !== false);
 }
 
 /** Nav sections in registry order. */
-export function navSections(features: string[]): { name: string; pages: PageDef[] }[] {
+export function navSections(features: string[], format: NbaFormatId | null = null): { name: string; pages: PageDef[] }[] {
   const out: { name: string; pages: PageDef[] }[] = [];
-  for (const p of pagesFor(features)) {
+  for (const p of pagesFor(features, format)) {
     if (p.nav === false) continue;
     let s = out.find((x) => x.name === p.section);
     if (!s) out.push((s = { name: p.section, pages: [] }));

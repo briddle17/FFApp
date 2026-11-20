@@ -16,7 +16,13 @@ To release: edit `VERSION` (and `web/package.json`), add a section here, commit,
   leagues; Sleeper has no NBA categories or best-ball mode, so those are chosen with `PUT /api/nba/leagues/{key}/format`),
   best-ball team outlook / waivers / player values / values-only draft board, and category matchup, daily lineup and waiver
   endpoints with 8-cat and 9-cat sets. Win chances are overconfident at the extremes in the 2025-26 backtest (docs/METHODOLOGY.md 14.7).
-  No web pages yet.
+  The web app now routes a basketball league by its format (`GET /api/nba/leagues/{key}/format`): lock-in leagues keep the Lock-In,
+  Matchup and Waiver Wire pages; H2H categories leagues get a Category Matchup (a row per category, swing categories, whole-week
+  chance, distribution of categories won), Daily Lineup and Waiver Wire; best-ball leagues a Team Outlook, Waiver Wire and a
+  values-only Draft Board; ESPN points leagues a Matchup. Leagues shows a format chip on every basketball league, a "Change format"
+  control for Sleeper leagues, and adds ESPN basketball leagues by id (format detected and explained, pick your team, optional
+  espn_s2/SWID for private leagues; the lookup is a POST so cookies never sit in a URL). Chances on these pages are shown between
+  2% and 98%. New `POST /api/nba/leagues/espn-lookup`.
 * **Football injuries.** Questionable players now carry a chance to play fitted on 2016-2026 history (by last practice and
   position; held-out Brier 0.196 vs 0.329 for "always plays"), priced into this week's projections, ranges and simulations.
   Player rows gain `injury_info` (status in words, body part, news and time, practice line such as "DNP Wed · Limited Thu",

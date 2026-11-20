@@ -1,6 +1,8 @@
 import type { InjuryInfo } from "./injury";
 import type {
   AlertsResponse, AnalysisResponse, ChangesResponse, CustomMatchupResponse, DuelResponse, LeagueDetail, LeagueIn, LeagueLookupItem, ModelReport,
+  EspnLookupResponse, NbaBBBoardResponse, NbaBBTeamResponse, NbaBBWaiversResponse, NbaCatsLineupResponse, NbaCatsMatchupResponse,
+  NbaCatsWaiversResponse, NbaFormatBody, NbaFormatResponse, NbaPointsMatchupResponse,
   NbaLockIn, NbaLockResponse, NbaLockinResponse, NbaUndoLockResponse, NbaMatchupResponse, NbaWaiversResponse, NeedsResponse,
   OptimizerResponse, PlayerDetail, PlayerHistoryResponse, PlayoffLensResponse, ProjectionsResponse, RostersResponse, Settings, Sport, TradeFindIn, TradeFindResponse, TradeIn, TradeResponse,
   ReceiptsBaselineResponse, ReceiptsResponse, StreamCost, StreamingResponse, TodayResponse, ValuesResponse, WaiversResponse,
@@ -156,4 +158,29 @@ export const api = {
   /** Undo a lock recorded with nbaLock (the toast's Undo button). */
   nbaUndoLock: (b: { league: string; player_id: string; game_date: string; week?: number | null }) =>
     request<NbaUndoLockResponse>(`/api/nba/lockin/lock${qs({ league: b.league, player_id: b.player_id, game_date: b.game_date, week: b.week })}`, { method: "DELETE" }),
+  // ---- formats: routing, best ball, H2H categories, H2H points (docs/NBA_API.md "Formats")
+  /** The league's format as the app routes it: what Sleeper / ESPN say, plus any saved override. */
+  nbaFormat: (league: string) => request<NbaFormatResponse>(`/api/nba/leagues/${encodeURIComponent(league)}/format`),
+  /** Save (format null clears) the manual override. Sleeper has no categories / best ball for NBA, so this is the only way. */
+  nbaSetFormat: (league: string, body: NbaFormatBody) =>
+    request<NbaFormatResponse>(`/api/nba/leagues/${encodeURIComponent(league)}/format`, { method: "PUT", body: JSON.stringify(body) }),
+  /** Look an ESPN basketball league up before saving it. A POST so the cookies travel in the body, not in a URL the server logs. */
+  espnLookup: (leagueId: string, espnS2?: string, swid?: string) =>
+    request<EspnLookupResponse>("/api/nba/leagues/espn-lookup", { method: "POST", body: JSON.stringify({ league_id: leagueId, espn_s2: espnS2 || null, swid: swid || null }) }),
+  nbaSetTeam: (league: string, teamId: string | null) =>
+    request<{ key: string; team_id: string | null }>(`/api/nba/leagues/${encodeURIComponent(league)}/team`, { method: "PUT", body: JSON.stringify({ team_id: teamId }) }),
+  catsMatchup: (league: string, week: number, fresh = false) =>
+    request<NbaCatsMatchupResponse>(`/api/nba/cats/matchup${qs({ league, week, fresh: fresh ? "true" : null })}`),
+  catsLineup: (league: string, week: number, date: string | null, fresh = false) =>
+    request<NbaCatsLineupResponse>(`/api/nba/cats/lineup${qs({ league, week, date, fresh: fresh ? "true" : null })}`),
+  catsWaivers: (league: string, week: number, fresh = false) =>
+    request<NbaCatsWaiversResponse>(`/api/nba/cats/waivers${qs({ league, week, fresh: fresh ? "true" : null })}`),
+  bbTeam: (league: string, week: number, fresh = false) =>
+    request<NbaBBTeamResponse>(`/api/nba/bestball/team${qs({ league, week, fresh: fresh ? "true" : null })}`),
+  bbWaivers: (league: string, week: number, fresh = false) =>
+    request<NbaBBWaiversResponse>(`/api/nba/bestball/waivers${qs({ league, week, fresh: fresh ? "true" : null })}`),
+  bbBoard: (league: string, week: number) =>
+    request<NbaBBBoardResponse>(`/api/nba/bestball/board${qs({ league, week, limit: 150 })}`),
+  pointsMatchup: (league: string, week: number, fresh = false) =>
+    request<NbaPointsMatchupResponse>(`/api/nba/points/matchup${qs({ league, week, fresh: fresh ? "true" : null })}`),
 };
