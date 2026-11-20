@@ -35,7 +35,9 @@ EXTERNAL_IDS = ("espn_id", "yahoo_id", "stats_id", "rotowire_id", "sportradar_id
 NON_STARTING = ("BN", "IR", "TAXI")
 # Starting slot -> positions that may fill it. Player position sets come from `fantasy_positions`.
 SLOT_ELIGIBLE = {"PG": {"PG"}, "SG": {"SG"}, "SF": {"SF"}, "PF": {"PF"}, "C": {"C"},
-                 "G": {"PG", "SG"}, "F": {"SF", "PF"}, "UTIL": {"PG", "SG", "SF", "PF", "C"}}
+                 "G": {"PG", "SG"}, "F": {"SF", "PF"}, "UTIL": {"PG", "SG", "SF", "PF", "C"},
+                 # ESPN's combination slots (ffproj/nba/espnleague.py)
+                 "SG/SF": {"SG", "SF"}, "G/F": {"PG", "SG", "SF", "PF"}, "PF/C": {"PF", "C"}, "F/C": {"SF", "PF", "C"}}
 
 
 def _get(path: str):
@@ -145,6 +147,11 @@ class NbaLeague:
     settings: dict
     faab_budget: float | None
     format: dict = field(default_factory=dict)   # formats.detect(): lock-in / best ball / categories and why
+    platform: str = "sleeper"                    # "espn" leagues come from ffproj.nba.espnleague
+    my_team_id: str | None = None                # ESPN: the owner's team (saved team_id, or the SWID cookie's team)
+    free_agents: dict | None = None              # ESPN: {player id: Sleeper-meta-like info} of the league's free agents
+    lineups: dict = field(default_factory=dict)  # ESPN: {"lock": "day" | "week", "history": {date: {team_id: {pid: slot}}}}
+    espn: dict = field(default_factory=dict)     # ESPN: the parsed settings (espnleague.parse_settings)
 
     def slot_eligibility(self) -> dict[str, set[str]]:
         return {s: SLOT_ELIGIBLE.get(s, set()) for s in dict.fromkeys(self.slots)}

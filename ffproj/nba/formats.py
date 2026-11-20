@@ -24,8 +24,10 @@ league JSON, so a category league needs a Sleeper league (or a league mirrored t
 from __future__ import annotations
 
 LOCKIN, BESTBALL, CATEGORIES = "lockin", "bestball", "categories"
-FORMATS = (LOCKIN, BESTBALL, CATEGORIES)
-LABELS = {LOCKIN: "Weekly lock-in", BESTBALL: "Best ball", CATEGORIES: "Head-to-head categories"}
+POINTS, ROTO = "points", "roto"           # ESPN only: head-to-head points (lineups set by the manager) and rotisserie
+FORMATS = (LOCKIN, BESTBALL, CATEGORIES)  # what a saved override may name (and what GET /formats lists)
+LABELS = {LOCKIN: "Weekly lock-in", BESTBALL: "Best ball", CATEGORIES: "Head-to-head categories",
+          POINTS: "Head-to-head points", ROTO: "Rotisserie"}
 PERIODS = ("week", "day")
 
 # Category catalogue. kind "count": the per-game stat summed over the week. kind "pct": made / attempts, always from

@@ -57,7 +57,9 @@ import numpy as np
 
 DEFAULT_SLOTS = ("PG", "SG", "G", "SF", "PF", "F", "C", "UTIL", "UTIL")
 SLOT_ELIG = {"PG": ("PG",), "SG": ("SG",), "G": ("PG", "SG"), "SF": ("SF",), "PF": ("PF",),
-             "F": ("SF", "PF"), "C": ("C",), "UTIL": ("PG", "SG", "SF", "PF", "C")}
+             "F": ("SF", "PF"), "C": ("C",), "UTIL": ("PG", "SG", "SF", "PF", "C"),
+             # ESPN's combination slots (eligibility read from 232 real ESPN players, see ffproj/nba/espnleague.py)
+             "SG/SF": ("SG", "SF"), "G/F": ("PG", "SG", "SF", "PF"), "PF/C": ("PF", "C"), "F/C": ("SF", "PF", "C")}
 BIG = 10 ** 6
 EPS = 1e-6
 

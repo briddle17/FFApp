@@ -60,6 +60,7 @@ class LeagueIn(BaseModel):
     sport: str = "nfl"
     espn_s2: str | None = None
     swid: str | None = None
+    team_id: str | None = None     # ESPN basketball: the owner's team (GET /api/nba/leagues/espn-lookup lists them)
 
 
 @router.post("/leagues")
@@ -70,6 +71,8 @@ def add_league(body: LeagueIn):
              "sport": body.sport}
     if body.espn_s2 and body.swid:
         entry.update(espn_s2=body.espn_s2, swid=body.swid)
+    if body.team_id:
+        entry["team_id"] = str(body.team_id)
     settings.add_league(entry)
     state.clear("league")
     if body.sport == "nfl":
