@@ -1874,7 +1874,7 @@ export interface NbaBBBoardResponse extends NbaFmtEnvelope {
 
 export interface NbaPointsMatchupResponse extends NbaFmtEnvelope {
   summary: { p_win: number; p_tie: number; margin: NbaBBSpread; mine: NbaBBSpread; opp: NbaBBSpread };
-  espn_score_now?: { mine: number; opp: number } | null;
+  espn_score_now?: { mine: number; opp: number; platform?: "ESPN" | "Sleeper" } | null;
   by_day: { date: string; mine: number; opp: number; my_lineup: "espn" | "assumed"; opp_lineup: "espn" | "assumed" }[];
   my_lineups?: { date: string; mean: number; lineup_source: string; players: string[] }[];
   opp_lineups?: { date: string; mean: number; lineup_source: string; players: string[] }[];

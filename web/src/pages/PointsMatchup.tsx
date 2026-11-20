@@ -56,7 +56,7 @@ export default function PointsMatchup() {
             <WinProbabilityBar fmt={chance} a={{ label: d.me.name, win: d.summary.p_win }} b={{ label: opp, win: 1 - d.summary.p_win - d.summary.p_tie }} />
             <p className="mt-3 text-sm" data-testid="points-words">
               You would win about <span className="num font-bold">{chance(d.summary.p_win)}</span> of the time: {weeksIn10(d.summary.p_win)}.
-              {d.espn_score_now && <> ESPN shows <span className="num font-semibold">{p1(d.espn_score_now.mine)}</span> to <span className="num font-semibold">{p1(d.espn_score_now.opp)}</span> right now.</>}
+              {d.espn_score_now && <> {d.espn_score_now.platform ?? "ESPN"} shows <span className="num font-semibold">{p1(d.espn_score_now.mine)}</span> to <span className="num font-semibold">{p1(d.espn_score_now.opp)}</span> right now.</>}
             </p>
             <dl className="mt-3 grid grid-cols-2 gap-4 border-t border-line pt-3 sm:grid-cols-3">
               <div>
