@@ -278,3 +278,18 @@ def test_keeper_value_protects_a_player_from_being_suggested(client, monkeypatch
     assert [x["player_id"] for x in prot] == ["p5"] and "keeper value" in prot[0]["reason"]
     assert all(c["drops"] == [] for c in w["candidates"]) or not w["candidates"]
     assert w["me"]["claim_priority"] is None or "of" in w["me"]["claim_priority"]
+
+
+def test_remove_lock_only_removes_what_it_is_told_to(tmp_path):
+    from ffproj.nba import locks
+    locks.record_lock(5, "PG:0", "p1", "2026-11-16", 10.0, root=tmp_path)
+    locks.record_lock(5, "SG:1", "p2", "2026-11-16", 24.0, root=tmp_path)
+    locks.record_lock(6, "PG:0", "p1", "2026-11-23", 9.0, root=tmp_path)
+    with pytest.raises(ValueError):
+        locks.remove_lock(5, root=tmp_path)                       # a bare call can never wipe the week
+    assert locks.remove_lock(5, player_id="p9", root=tmp_path) == []
+    assert locks.remove_lock(5, player_id="p2", game_date="2026-11-17", root=tmp_path) == []   # wrong game
+    assert [r["player_id"] for r in locks.remove_lock(5, player_id="p2", root=tmp_path)] == ["p2"]
+    assert sorted((r["week"], r["slot"]) for r in locks.load_locks(root=tmp_path)) == [(5, "PG:0"), (6, "PG:0")]
+    assert [r["slot"] for r in locks.remove_lock(5, slot="PG:0", root=tmp_path)] == ["PG:0"]   # week 6 untouched
+    assert len(locks.load_locks(root=tmp_path)) == 1

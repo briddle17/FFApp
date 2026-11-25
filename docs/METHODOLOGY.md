@@ -579,20 +579,85 @@ DNP counted as 0, the fair baseline since the model also predicts availability):
 | 2026-27 (partial) | 4,564 | 6.873 | 7.300 | +0.74 |
 
 About 3.5-4 percent lower RMSE than the baseline (about 5 percent against trailing-10 of played games only).
-Minutes RMSE including DNP 7.7-8.3 vs 8.8-9.7. P(play) is calibrated (mean 0.88 vs 0.88 observed). 80 percent bands
+Minutes RMSE including DNP 7.7-8.3 vs 8.8-9.7. P(play) looked calibrated (mean 0.88 vs 0.88 observed) but only on box rows that exist: see 14.8, the box omits many absences. 80 percent bands
 cover 83-84 percent (6-7 percent below p10, about 10 percent above p90). Double-double Brier beats the constant by
 8-10 percent and ties the player's own trailing rate; triple-double, 40+ and 50+ events are too rare to beat a
 constant, and the sampler over-states 40+/50+ by about 1.3x, so tail bonuses are good to roughly +-30 percent. The
 residual correlations between stats are reproduced to within 0.02.
 
-**Open:** no pace / blowout / opponent effect (players and games are independent given their state); the early
-2026-27 season is over-projected by about 0.7 points; newcomers (no history) use the position prior and were not
-backtested; the daily hoopR mirror can lag or be down (a stale cache is used).
+**Open:** newcomers (no history) use the position prior and were not backtested; the daily hoopR mirror can lag or
+be down (a stale cache is used). The numbers above are the v1 model; section 14.6 covers v2 (early-season fix,
+game context, tail calibration), which is what runs now.
 
 **Cost:** fitting (~270k player-games, 8 seasons) takes about 4 s and is cached in
 `data_cache/nba_model_<season>.pkl` for a week; projecting a week for every player (about 1,250 player-games x 500
 sims) takes about 1 s, because the state pass only needs the last two seasons. Cold start including downloads:
 about 14 s; warm: 0.2 s.
+
+### 14.6 Early season, game context and tails (v2; research in `research/nba2/`)
+
+All numbers are walk-forward (fit on strictly earlier seasons), 2022-23 to 2026-27, rows = the fantasy-relevant
+population (about 108k player-games), 200-300 sims. "v1" = the model of 14.1 as shipped before.
+
+**Early-season over-projection (the +0.74).** Cause: a player's state is carried over from last season and the
+population is selected on last season's minutes, so early games regress: players come back with fewer minutes
+than their old average. The bias was +0.4 to +1.3 points in a player's first 5 games in EVERY season; 2026-27
+just has mostly early games. Almost all of it is minutes (about +1.5 to 2 minutes per player-game), not per-minute
+rates. Fix: `early = exp(-team games played / 6)` and `early x (m1 - 24)` in the minutes ridge and `early` in the
+P(play) logistic; the fit learns how much of the carried-over average to trust at game 1, 5, 15.
+
+| first 15 team games of | v1 bias / RMSE | v2 bias / RMSE |
+|---|---|---|
+| 2022-23 | +0.36 / 6.786 | +0.09 / 6.744 |
+| 2023-24 | +0.20 / 6.858 | -0.11 / 6.837 |
+| 2024-25 | +0.43 / 7.305 | +0.07 / 7.248 |
+| 2025-26 | +0.25 / 7.191 | -0.10 / 7.141 |
+| 2026-27 (to date) | +0.72 / 6.830 | +0.17 / 6.791 |
+
+All rows of those seasons: RMSE 7.0764 to 7.0655 from this change alone; the 2026-27 overall bias +0.71 to +0.17.
+
+**Game context.** ESPN odds exist for 99.9 percent of games back to 2019-20 (`ffproj/nba/odds.py`; median of the
+pre-game books). On 8,500 games: the line explains margins (corr 0.48, sd of margin around the line 13.4) and
+totals (corr 0.45, sd 18.1; the realised total vs the line has sd 7.8 percent in log). Fantasy points rise with the
+game total but at elasticity ~0.4 on a 3 percent sd (a 1 percent effect). The realised total moves everyone
+together (loading ~0.5, so a shared factor with sd 4 percent), and a blowout (margin past 10) takes starters' minutes
+(a favourite's starter loses 2 minutes at a 15+ spread; rotation players gain). What ships:
+- per game and sim, one final margin ~ N(expected margin, 13.4) and one lognormal pace factor (sd 0.04) shared by
+  every player in the game (`simulate_rows`); the margin enters the minutes through the terms `bw`, `bl` (margin
+  past +/-10, times starter-ness), fitted on realised margins from the box score; the noise pools are the residual
+  around that blowout-aware prediction;
+- the opponent effect: each counting stat's rate times exp(slope x opp_def), opp_def = log(opponent points allowed /
+  league), exponentially weighted (half-life 20 games); slopes fitted in `fit` per stat (fga 0.53, tpa 0.47, fta
+  0.94, reb 0.62, ast 0.93, stl 1.33, blk 1.72, tov -0.11);
+- the expected margin comes from the two teams' scoring form (each side scores the mean of its own points for and
+  the opponent's points against, home +1.5). Market lines (`odds.game_lines`, `project_games(use_lines=True)`) work
+  but are OFF by default: they did not beat the team ratings.
+
+| variant (all rows) | RMSE | bias | first-15 RMSE / bias | 80% cov | team-total z sd | corr teammates act / sim | corr opponents act / sim |
+|---|---|---|---|---|---|---|---|
+| v1 (original) | 7.0764 | -0.042 | 6.9945 / +0.39 | - | - | - | - |
+| early fix only | 7.0655 | -0.059 | 6.9526 / +0.03 | 0.833 | 0.96 | 0.031 / 0.017 | 0.017 / 0.016 |
+| + game factor, lines | 7.0584 | -0.106 | 6.9713 / -0.09 | 0.827 | 0.94 | 0.040 / 0.034 | 0.030 / 0.035 |
+| + game factor, team ratings | 7.0585 | -0.037 | 6.9645 / -0.04 | 0.826 | 0.95 | 0.037 / 0.032 | 0.026 / 0.032 |
+| + game + opponent defence, lines | 7.0396 | -0.089 | 6.9608 / -0.07 | 0.828 | 0.92 | 0.034 / 0.035 | 0.028 / 0.034 |
+| **shipped: game + defence, team ratings** | **7.0385** | **-0.016** | **6.9599 / -0.02** | 0.828 | 0.92 | 0.031 / 0.033 | 0.024 / 0.033 |
+
+Reading it: the same-game residual correlations (teammates, opponents) were 0.017 / 0.016 against 0.03 to 0.04 /
+0.02 to 0.03 in the data and are now within 0.01 (the minutes residual correlation is 0.07 vs 0.10: still low). The
+opponent-defence term is the larger RMSE gain (about 0.02); the pace / margin factor mainly buys the correlations
+(about 0.007 RMSE). Market lines gave no RMSE gain over team ratings (7.0396 vs 7.0385) and a worse bias, so they
+are not on the default path. Team totals (the sum of fantasy points of a team's modelled players) are slightly
+OVER-dispersed (z sd 0.92 vs 1; it was 0.96 before the game factor); not tuned further. Same-game correlations
+matter for the win probabilities of the week simulations, which is why this precedes categories. Not tried: opponent
+effects beyond a log-linear slope per stat, and using the line total for pace (no gain once the opponent term is in).
+
+**Tails (40+ / 50+).** The per-player "hot night" factor (sd 0.15, shared by all stats) was split: shooting volume
+(fga, 3pa, fta) now has sd 0.07, the other stats keep 0.15. Predicted / observed frequency over the five seasons:
+40+ 1.5 down to 1.07, 50+ 2.2 down to 1.27 (both measured in the same runs, with the game factor on), triple-doubles
+0.88, double-doubles 0.96. Brier scores of the events do not move. Not worth more tuning: 50+ is 0.07 percent of games.
+
+**Cost.** Projecting 7 days for the whole league (1,449 player-games x 500 sims): 1.2 s before, 1.3 s now (+10
+percent); refit 4.3 s to 4.9 s. No network on the default path (lines are opt-in).
 
 ### 14.5 Injury news (`injuries.py`, `officialreport.py`)
 
@@ -773,3 +838,130 @@ transactions doc says a FAAB claim carries `settings.waiver_bid`; this league's 
 
 **Open / not validated:** the waiver and trending signals have not been scored against outcomes; the engine's start rule is greedy
 (above); `d_p_win` carries Monte Carlo noise of about 0.5-1 point of win chance at 500 sims.
+
+### 14.7 Best ball and H2H categories (`formats.py`, `lines.py`, `bestball.py`, `cats.py`, `fmtservice.py`, `catservice.py`)
+
+Both reuse the per-game samples of 14.1/14.6 unchanged (`lines.py` turns a roster's week into stat lines [sims, 12]: real box
+lines for finished games, conditioned samples for live games, projections for the rest). No new stochastic model.
+
+**Format detection (`formats.detect`).** Verified on six real Sleeper NBA leagues (2025-26): all have `settings.game_mode = 1`,
+`type = 0`, no `best_ball`, no category field. Sleeper's support pages list only Lock-In and Game Pick for basketball and say
+categories "may be considered in the future". So detection is: saved override > `best_ball = 1` (assumed, football's key) > a
+category hint (assumed) > `game_mode = 1` (verified) > default lock-in. The owner's league is lock-in.
+
+**Best ball.** Per period (week = Mon-Sun by default, or day) the best valid lineup of the roster is taken per sim:
+max-weight feasible set over the slots, exact by greedy because slot eligibility is a transversal matroid. Feasibility is
+Hall's condition over the 32 subsets of positions (players inside T <= slots touching T), vectorised over sims; it equals the
+lock-in matcher (`lockin._Slots`) exactly (tested). A week-period score is the sum of a player's games. Roster value = expected
+best-lineup total; a player's value = the change when he is added or cut; waivers add the next 4 weeks (200-sim projection).
+
+**Categories.** Per sim, category totals = sums over started players' lines; FG% and FT% = summed makes / summed attempts
+(never averaged), TO lower wins. Per-category win chance counts ties half; P(win) = P(more categories won) + half of
+P(tie). Leverage = P(win | win category) - P(win | lose it). Lineups: Sleeper keeps no lineup history, so every day's lineup is
+the best valid one by season-to-date category value (each stat / sd of a rotation player-game, percentage categories as makes
+above the league's pooled percentage, TO negative); future games use the mean of the game's samples. Daily advice swaps players
+to maximise expected categories won on the same sims, starting from a lineup weighted by category closeness. Waivers re-run
+the roster with the add and each cheap drop.
+
+**Backtest** (`research/validate_formats.py`, not shipped): 2025-26, 10 Monday-Sunday weeks, model as of each Monday (box scores
+before the week, parameters fitted on seasons <= 2024-25, priors strictly from earlier seasons), 6 snake drafts per week of
+10 teams x 13 players from the top 150 players by season-to-date value with draft noise (60 rosters per week, 300 matchups,
+2,700 category outcomes, 600 best-ball rosters), real box lines scored with the same lineup rule. No historical injury feed.
+
+| per-category win chance (predicted bin) | n | mean predicted | observed |
+| --- | --- | --- | --- |
+| 0.0-0.1 | 313 | 0.039 | 0.105 |
+| 0.1-0.2 | 215 | 0.148 | 0.249 |
+| 0.2-0.3 | 215 | 0.251 | 0.265 |
+| 0.3-0.4 | 299 | 0.353 | 0.401 |
+| 0.4-0.5 | 296 | 0.451 | 0.439 |
+| 0.5-0.6 | 286 | 0.548 | 0.463 |
+| 0.6-0.7 | 285 | 0.647 | 0.625 |
+| 0.7-0.8 | 238 | 0.750 | 0.706 |
+| 0.8-0.9 | 216 | 0.850 | 0.762 |
+| 0.9-1.0 | 337 | 0.964 | 0.874 |
+
+Brier: categories 0.1925 (always 0.5: 0.2461), matchup 0.1988 (0.2467); matchup bins 0.7-0.8: 0.748 predicted, 0.643 observed;
+0.9-1.0: 0.961, 0.963; 0.1-0.2: 0.153, 0.300. Per category Brier: PTS .182, REB .172, AST .166, STL .204, BLK .166, 3PM .182,
+FG% .216, FT% .221, TO .223 (the percentage categories and TO are the least predictable).
+Best ball (weekly): realised best-lineup total 592.9, expected total bias +43.9, MAE 60.5, RMSE 79.1, z sd 1.39, the 10-90
+range covers 55.8 percent (50 percent range: 36.3). Daily: bias +75.1 on 666.6, MAE 88.4, coverage 46.2. The best lineup of the
+MEAN scores is lower (+28.4 weekly), as it must be (E[max] >= max of E), but still too high.
+**Cause (diagnosed):** among the drafted players the model's P(play) is 0.836 against a realised 0.737 (bins: predicted 0.97
+-> 0.90 played, 0.92 -> 0.75, 0.79 -> 0.47); stars rest and get hurt more than the model's average-population fit says, and the
+backtest has no injury news. In production news lowers P(play) for listed players but a healthy-looking star still carries
+the 0.97. Independent thinning of games to a map fitted on 2024-25 (`VADJ=indep`) gave categories Brier 0.1873, matchup 0.1975,
+best-ball bias -23.3, MAE 56.0, coverage 67.7: better but over-corrected (the map includes unknown injuries), so it was NOT
+shipped. Not tried to completion: an absence that carries across the week's games (the persistent variant did not finish).
+Needed upstream: calibrate P(play) for high-minute players and make absences persist across a week. (The first is done in 14.8: the cause was the box omitting absences; the numbers above are from before that fix.)
+
+### 14.8 P(play) calibration: the box hides absences (`data.fill_absences`, `model.derive_absence`; research in `research/pp/`)
+
+**Diagnosis.** The earlier "0.88 vs 0.88" was an overall check on the rows the box HAS, and those rows are a survivor set. hoopR lists
+only part of each game's inactive list, so a hurt or resting player is often simply absent from a game's rows: between a rotation
+player's first and last row of a season, 13 percent of his team's games have no row (2022-23..2025-26: rows / team games 0.86-0.87);
+for 24+ minute players played / rows is 0.958 but played / team games is 0.836. P(play) was fitted on the existing rows only, so it
+learned an availability near 0.96 for stars (realised 0.84) and a streak counter that skipped unlisted misses. By predicted bin,
+minutes tier and streak the old model looked fine on existing rows (stars 0.971 predicted, 0.969 played); scored on the real
+universe (every team game of every rostered player) it averaged 0.872 against 0.724 realised, Brier 0.193, fantasy bias +1.93 per
+player-game, RMSE 8.41. Horizon (a game 3 days ahead is predicted from a stale state) was checked and is not the cause: the old
+model's stale-state predictions stayed calibrated at 1 to 6 games ahead. Rest patterns: stars on the second night of a back-to-back
+(healthy 28+ minute players: 0.95 predicted / 0.94 played on a rest day, 0.90 / 0.88 on the second night; modelled by `b2b_m`,
+`b2b_ok`) and the last 17 team games of a season (`late`).
+
+**Fix (not a rescale).** (1) The state pass runs on a complete grid: `fill_absences` gives every team game inside a player's stint
+with a team (first to last row of a season) a DNP row if the box has none, and at fit time `tail = 30` team games past his last row
+(stopping where he appears elsewhere; the same 30-game window `upcoming_rows` uses), so a season-ending injury is a long streak
+of misses and not a missing label. Live projection uses tail 0: `apply_absence` already folds the games missed since his last row.
+The minutes and rate models still train on played rows only, and those are unchanged, so they do not move. (2) The streak
+enters as flags (1, 2, 3, 4-7, 8+, 20+ games), each with a minutes and an availability interaction, plus log played-streak,
+back-to-back x minutes, back-to-back x healthy and late x minutes (`derive_absence` is shared by the state pass and
+`apply_absence`). A recency-weighted personal rate (misses in the last 10 / 30 / 60 games, season-to-date availability) and
+star-curvature terms were tried and added nothing (Brier 0.1062 vs 0.1061); a gradient-boosted model reached 0.1042, so little
+signal is left in these features.
+
+**Walk-forward (fit on earlier seasons, test 2022-23..2025-26, 125,742 player-games of rostered rotation players)**
+
+| | old P(play) | new P(play) |
+| --- | --- | --- |
+| P(play) Brier | 0.1929 | 0.1062 |
+| mean predicted / realised | 0.872 / 0.724 | 0.725 / 0.724 |
+| 28+ minute players predicted / realised | 0.956 / 0.791 | 0.797 / 0.791 |
+| per-game fantasy bias | +1.93 | -0.01 |
+| per-game fantasy RMSE | 8.41 | 7.37 |
+
+Reliability by tier (new, predicted / realised): minutes 0-16 0.581 / 0.573, 16-22 0.707 / 0.710, 22-28 0.779 / 0.783, 28-32
+0.776 / 0.769, 32+ 0.849 / 0.847; currently healthy by the same tiers 0.82 / 0.79, 0.89 / 0.90, 0.92 / 0.92, 0.94 / 0.92, 0.95 /
+0.94; absence streak of 1 game 0.46 / 0.50, 2: 0.32 / 0.34, 3: 0.26 / 0.28, 4-7: 0.18 / 0.17, 8-19: 0.08 / 0.08, 20+: 0.04 / 0.04;
+each season 2023-2026 within 0.5 points. Remaining gap: healthy stars are 1 point over (0.94 vs 0.93, a drift as load management
+grows; recency weighting did not help), and in the formats pool the top bins are 3-4 points over (0.96 predicted, 0.92 played).
+**Trade-off, stated plainly:** on the old benchmark set (only rows the box already had) per-game RMSE rises 7.08 to 7.35 and bias
+goes from +0.04 to -0.99, Brier 0.075 to 0.088, because that set silently drops the absences. On the complete universe, which is
+what a roster really faces, every measure improves.
+
+**Formats backtest (`research/validate_formats.py`, same draws, 2025-26)**
+
+| | before | after |
+| --- | --- | --- |
+| pool P(play) predicted / realised | 0.836 / 0.737 | 0.752 / 0.737 |
+| best ball (week) expected-total bias | +43.9 | +5.4 |
+| best ball (week) MAE / RMSE | 60.5 / 79.1 | 50.3 / 63.3 |
+| best ball (week) 10-90 coverage (0.80) | 0.558 | 0.683 |
+| best ball (day) bias / coverage | +75.1 / 0.462 | +12.7 / 0.648 |
+| category Brier | 0.1925 | 0.1858 |
+| matchup Brier | 0.1988 | 0.1833 |
+
+Per-category Brier fell for all nine (PTS .182 to .168, FG% .216 to .214, TO .223 to .214). The category win chance is still
+over-confident at the extremes: 0.963 predicted / 0.888 realised in the top bin (was 0.964 / 0.874), 0.037 / 0.090 in the bottom
+(was 0.039 / 0.105); matchup 0.9-1.0: 0.961 / 0.909. What remains is variance, not P(play): an absence that carries across a
+week is not modelled (games share no availability draw), and P(play) for the 4th game of a week is 4 points high (0.734 vs 0.691,
+n = 734).
+
+**Injury overrides, no double count.** An override REPLACES P(play) for the flagged player's games (`project_games`), so a flagged
+player never sees the baseline twice. The baseline now averages over absences the feed would announce, so an UNflagged player's
+next game is somewhat under-stated once the feed is live: the whole unconditional miss rate of a currently healthy rotation
+player is 6 to 10 percent, which bounds that error. It cannot be fitted: no historical injury statuses exist (`ffproj.nba.injuries`
+is logging them now). Later games in the week have no news yet, so the baseline is right for them.
+
+**Name parsing (`officialreport.parse_player`).** The report's "ButlerIII,Jimmy" came out as "Jimmy ButlerIII"; a Jr / Sr / II /
+III / IV glued onto the last name is split off again ("Jimmy Butler III"; matching was unaffected, `match_key` drops the suffix).

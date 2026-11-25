@@ -191,6 +191,17 @@ def test_official_report_parser_on_the_real_1230_pm_report():
     assert nope["team"] in ("GSW", "MEM") and nope["status"] is None   # NOT YET SUBMITTED is "unknown", never a status
 
 
+def test_official_player_names_get_their_suffix_space_back():
+    """The live report glued "Butler III" into "ButlerIII": the parsed name must read "Jimmy Butler III"."""
+    assert O.parse_player("ButlerIII,Jimmy") == "Jimmy Butler III"
+    assert O.parse_player("JacksonJr.,Jaren") == "Jaren Jackson Jr."
+    assert O.parse_player("PorterJr,Michael") == "Michael Porter Jr"
+    assert O.parse_player("Smith Jr.,Jabari") == "Jabari Smith Jr."        # already spaced: untouched
+    assert O.parse_player("Williams,Jalen") == "Jalen Williams" and O.parse_player("McCoy,Ivan") == "Ivan McCoy"
+    assert O.parse_player("Beal,Bradley") == "Bradley Beal"
+    assert O.match_key(O.parse_player("ButlerIII,Jimmy")) == O.match_key("Jimmy Butler III") == "jimmybutler"
+
+
 def test_official_names_survive_glued_suffixes_and_reasons_wrap_onto_the_next_page():
     assert O.match_key("Jaren Jackson Jr.") == O.match_key("Jaren JacksonJr.") == "jarenjackson"
     assert O.parse_player("Beal,Bradley") == "Bradley Beal" and O.parse_player("NOTYETSUBMITTED") is None

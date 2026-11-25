@@ -13,8 +13,8 @@ import { SearchInput, Select, Switch, ToggleChip } from "@/components/ui/Form";
 import { ErrorState, TableSkeleton } from "@/components/ui/States";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { InjuryTag, PlayerCell, PositionChip, RangeBar } from "@/components/player";
-import { EM, p1, useMedia } from "@/lib/nba";
-import { DataStatus, NbaError } from "@/components/nba";
+import { EM, INJURY_WORDS, p1, useMedia } from "@/lib/nba";
+import { DataStatus, InjuryChip, InjuryNews, NbaError, TapSwitch, injuryInfoOf } from "@/components/nba";
 
 const n1 = (v: number | null) => (v === null ? DASH : v.toFixed(1));
 
@@ -54,7 +54,8 @@ STATS.TE = STATS.WR;
 /** Phone layout for basketball: one card per player instead of a table that scrolls sideways. */
 type PhoneSort = "proj" | "games" | "plays" | "name";
 function PlayerCards({ rows, max }: { rows: PlayerRow[]; max: number }) {
-  const { sportHref } = useApp();
+  const { sportHref, sport } = useApp();
+  const nba = sport.id === "nba";
   const [sort, setSort] = useState<PhoneSort>("proj");
   const [shown, setShown] = useState(40);
   const sorted = useMemo(() => {
@@ -85,7 +86,7 @@ function PlayerCards({ rows, max }: { rows: PlayerRow[]; max: number }) {
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                     <PositionChip position={p.position} />
                     <span className="text-[15px] font-semibold">{p.name}</span>
-                    <InjuryTag status={p.injury} />
+                    {nba ? <InjuryChip info={injuryInfoOf(p)} legacy={p.injury} /> : <InjuryTag status={p.injury} />}
                   </div>
                   <div className="mt-1 text-[12px] text-muted">{p.team ?? "Free agent"}{p.opp ? ` · ${p.opp === "BYE" ? "off" : `vs ${p.opp}`}` : ""}</div>
                 </div>
@@ -94,6 +95,7 @@ function PlayerCards({ rows, max }: { rows: PlayerRow[]; max: number }) {
                   <div className="text-[11px] text-muted">per game</div>
                 </div>
               </div>
+              {nba && <InjuryNews info={injuryInfoOf(p)} className="mt-1.5" />}
               <RangeBar className="mt-2" p10={p.p10} p90={p.p90} proj={p.proj} actual={p.actual} max={max} position={p.position} />
               <div className="num mt-1 flex flex-wrap gap-x-4 text-[12px] text-muted">
                 <span>Games left {p.games ?? EM}</span>
@@ -146,7 +148,7 @@ export default function Projections() {
         id: "player", header: "Player", sticky: true, width: 230, sort: (p) => p.name,
         cell: (p) => (
           <PlayerCell
-            id={p.player_id} name={p.name} headshot={p.headshot} position={p.position} team={p.team} opp={p.opp} injury={p.injury}
+            id={p.player_id} name={p.name} headshot={p.headshot} position={p.position} team={p.team} opp={p.opp} injury={nba ? (injuryInfoOf(p)?.status_label ?? (p.injury ? INJURY_WORDS[p.injury] ?? p.injury : p.injury)) : p.injury}
             sub={
               <>
                 <span>{p.team ?? "FA"}</span>
@@ -236,7 +238,7 @@ export default function Projections() {
             <option value="">All teams</option>
             {teams.map((t) => <option key={t} value={t}>{t}</option>)}
           </Select>
-          <Switch checked={showOut} onChange={setShowOut} label="Show out / IR / bye" />
+          {nba ? <TapSwitch checked={showOut} onChange={setShowOut} label="Show out / IR / bye" /> : <Switch checked={showOut} onChange={setShowOut} label="Show out / IR / bye" />}
         </div>
       </div>
 

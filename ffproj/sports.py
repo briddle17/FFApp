@@ -31,11 +31,23 @@ class Sport:
         return d
 
 
+_nfl_current_cache: dict = {}
+NFL_CURRENT_TTL = 600      # seconds: the current week only changes when a new week's games land in nflverse
+
+
 def _nfl_current() -> dict:
+    """{season, week, max_week}. Every football request asks this (often twice), and the answer comes from the whole
+    history (about 44 parquet reads, ~0.8 s), so it is kept for 10 minutes instead of rebuilt per call."""
+    import time
+    hit = _nfl_current_cache.get("cur")
+    if hit and time.time() - hit[0] < NFL_CURRENT_TTL:
+        return dict(hit[1])
     from .data import current_season, load_history, next_week
     season = current_season()
     _, teams, _ = load_history()
-    return {"season": season, "week": next_week(teams, season), "max_week": 22}
+    cur = {"season": season, "week": next_week(teams, season), "max_week": 22}
+    _nfl_current_cache["cur"] = (time.time(), cur)
+    return dict(cur)
 
 
 NFL = Sport(
@@ -61,7 +73,7 @@ NBA = Sport(
     positions=["PG", "SG", "SF", "PF", "C"],
     lineup_positions=["PG", "SG", "SF", "PF", "C"],
     scoring_presets=["League"],
-    features=["lockin", "nba_matchup", "projections", "players", "nba_waivers", "leagues"],
+    features=["lockin", "nba_matchup", "projections", "players", "nba_waivers", "leagues", "bestball", "categories"],
     first_season=2019,
     current=_nba_current,
     position_colors={"PG": "#60a5fa", "SG": "#34d399", "SF": "#fbbf24", "PF": "#f87171", "C": "#a78bfa"},

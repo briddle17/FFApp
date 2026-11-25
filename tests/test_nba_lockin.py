@@ -151,7 +151,8 @@ def test_bench_option_makes_wait_beat_a_good_lock_and_reason_says_so():
     c = adv.locks[0]
     assert c.thr_action == "LOCK" and c.v_next == 14.0 and c.action == "WAIT" and c.ev_action == "WAIT"
     assert c.alt_pid == "B" and c.alt_mean == 24.0 and c.ev_wait > c.ev_lock
-    assert "frees this slot for Bea" in c.reason and "Don't lock 21.0" in c.reason
+    assert "Bea" in c.reason and "Don't lock 21.0" in c.reason
+    assert c.own_mean == 10.0 and c.reason.index("Ann plays") < c.reason.index("Bea")   # his own game comes first
 
 
 def test_headline_equals_every_cards_recommended_branch():
@@ -170,3 +171,20 @@ def test_headline_equals_every_cards_recommended_branch():
     for c in adv.locks:
         chosen = c.p_win_lock if c.action == "LOCK" else c.p_win_wait
         assert abs(chosen - adv.p_win) < 1e-9
+
+
+def test_plain_reason_leads_with_own_game_and_never_calls_the_option_value_a_slot_value():
+    from ffproj.nba.lockin import plain_reason
+    import datetime as dt
+    thu, sat = dt.datetime(2026, 11, 19, 20, 0), dt.datetime(2026, 11, 21, 19, 0)
+    # the LaMelo case: banked 18.5, his own game tonight projected 22.5, rule 26.1, bench Maxey 14.2 on Sat,
+    # the plan gap +10.3 points over the week
+    r = plain_reason("LaMelo Ball", 18.5, 26.1, "WAIT", 0.20, 0.33, 150.0, 160.3, thu, "Tyrese Maxey", 14.2, sat,
+                     22.5, thu)
+    assert r.startswith("Don't lock 18.5. LaMelo plays Thu 8:00 PM, projected 22.5.")
+    assert "Tyrese Maxey (14.2, Sat 7:00 PM)" in r and "whole week 10.3 points ahead" in r
+    assert "the slot is then worth" not in r and "%" not in r           # the win-chance change is shown once, by the UI
+    lock = plain_reason("LaMelo Ball", 30.0, 26.1, "LOCK", 0.5, 0.4, 150.0, 149.0, thu, None, None, None, 22.5, thu)
+    assert lock.startswith("Lock 30.0. LaMelo plays Thu 8:00 PM, projected 22.5.") and "bank it" in lock
+    # no own-game projection: still a sensible sentence
+    assert plain_reason("A B", 10.0, 12.0, "WAIT", .3, .4, 1.0, 1.0, thu, None, None, None).startswith("Don't lock 10.0. Playing on")

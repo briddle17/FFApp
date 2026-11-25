@@ -1425,12 +1425,36 @@ export interface ReceiptsBaselineResponse {
 // ----------------------------------------------------------------------------- basketball (GET /api/nba/*)
 // Captured from real responses (docs/NBA_API.md). Times are naive ISO strings in US Eastern.
 
+/** ESPN / NBA-report injury news for one player (docs/NBA_API.md "Injury news"); null on the player when healthy. */
+export interface NbaInjuryInfo {
+  status_label: string;
+  status: string;
+  detail: string | null;
+  body_part: string | null;
+  return_date: string | null;
+  news: string | null;
+  /** UTC ISO ("...Z"). */
+  news_time: string | null;
+  source: string | null;
+  source_label: string | null;
+  reason: string | null;
+  minutes_cap: { cap: number; games: number; why?: string | null } | null;
+}
+
+/** Fields every NBA advice response carries about its injury data and the players it could not match. */
+export interface NbaInjuryMeta {
+  injury_updated_at?: string | null;
+  injury_stale?: boolean | null;
+  unmatched?: { rostered: string[]; free_agents: string[]; n_rostered: number; n_free_agents: number } | null;
+}
+
 export interface NbaPlayerRef {
   id: string;
   name: string;
   team: string | null;
   positions: string[];
   injury: string | null;
+  injury_info?: NbaInjuryInfo | null;
 }
 
 export type NbaGameStatus = "final" | "live" | "no_box" | "future";
@@ -1449,6 +1473,8 @@ export interface NbaGame {
   started: boolean;
   /** Running total of a live game, when known. */
   partial: number | null;
+  /** Live game: share of the game still to play (ESPN clock), else null. */
+  frac_left?: number | null;
   p_play: number | null;
   proj: NbaProj | null;
 }
@@ -1474,6 +1500,7 @@ export interface NbaSlot {
   notes: string[];
   /** Set when Sleeper still shows an earlier score but a lock cannot be concluded yet. */
   lock_question?: string | null;
+  lock_certainty?: "sure" | "inferred" | "unknown";
 }
 
 export interface NbaRecommendation {
@@ -1497,6 +1524,7 @@ export interface NbaRecommendation {
   /** Optional (backend may add): true when the "did you already lock it?" prompt applies to this card. */
   ask_lock?: boolean;
   lock_question?: string | null;
+  lock_certainty?: "sure" | "inferred" | "unknown";
 }
 
 export interface NbaTotal { mean: number; sd: number; q05: number; q25: number; q50: number; q75: number; q95: number }
@@ -1507,7 +1535,7 @@ export interface NbaLineupPick { slot_index: number; slot: string; player_id: st
 
 export interface NbaBenchPlayer { player: NbaPlayerRef; games: NbaGame[] }
 
-export interface NbaLockinResponse {
+export interface NbaLockinResponse extends NbaInjuryMeta {
   league: string;
   season: number;
   week: number;
@@ -1530,6 +1558,10 @@ export interface NbaLockinResponse {
     advise_seconds: number;
     box_sources: string[];
     games_missing_box: string[];
+    /** Seconds since the server built these numbers (at the moment of the response), and when. */
+    age_seconds?: number;
+    built_at?: string;
+    stale?: boolean;
   };
 }
 
@@ -1539,6 +1571,11 @@ export interface NbaLockIn {
   game_date: string;
   week?: number | null;
   points?: number | null;
+}
+
+export interface NbaUndoLockResponse {
+  ok: boolean;
+  removed: { week: number; slot: string; player_id: string; game_date: string; points: number }[];
 }
 
 export interface NbaLockResponse {
@@ -1615,7 +1652,7 @@ export interface NbaTimelineRow {
   note?: string;
 }
 
-export interface NbaMatchupResponse {
+export interface NbaMatchupResponse extends NbaInjuryMeta {
   league: string;
   season: number;
   week: number;
@@ -1658,7 +1695,7 @@ export interface NbaWaiverCandidate {
   claim_priority?: number | null;
 }
 
-export interface NbaWaiversResponse {
+export interface NbaWaiversResponse extends NbaInjuryMeta {
   league: string;
   season: number;
   week: number;

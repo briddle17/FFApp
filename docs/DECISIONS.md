@@ -382,3 +382,71 @@ drift from the number. It is tested in `tests/test_changes.py`. Triggers come fr
 snapshot does not store the environment multiplier separately. History starts when the app first runs.
 **Where:** snapshotting is in `api/state.projections`. Also `GET /api/nfl/changes`,
 `GET /api/nfl/players/{id}/history`, the `/nfl/changes` page, and the player-page history strip.
+
+## 2026-11-19 · NBA model v2: early-season fix, shared game factor, opponent defence, tail calibration
+
+**Decision:** (1) Early-season terms (`exp(-team games / 6)` and its interaction with recent minutes) in the minutes
+ridge and the P(play) logistic. (2) Per game and sim, one shared final margin and pace factor; the margin
+drives starters' minutes (blowouts), the pace factor scales both teams. (3) The opponent's points allowed scales each
+counting-stat rate (slopes fitted per stat). (4) Shooting-volume "hot night" sd 0.15 to 0.07. The expected margin comes
+from team scoring form, NOT from betting lines. Market lines are built (`ffproj/nba/odds.py`, 99.9 percent
+historical coverage) and tested, but off by default (`project_games(use_lines=True)`).
+**Why:** First-5-games bias was +0.4 to +1.3 in every season (stale carried-over minutes), now about 0.1. RMSE
+7.0764 to 7.0385 overall; same-game residual correlations went from 0.017 to 0.03 (data: 0.03 to 0.04); 40+
+over-statement 1.5x to 1.07x. Lines did not improve RMSE over team ratings (7.0396 vs 7.0385) and add a network call
+to the hot path.
+**Trade-offs:** Team totals are slightly over-dispersed (z sd 0.92). The minutes correlation between teammates is
+still low (0.07 vs 0.10). Triple-doubles are 12 percent under-predicted. Cached fits from before are refitted once
+(`MODEL_VER`). The `Projection` interface is unchanged.
+**Where:** `ffproj/nba/model.py`, `ffproj/nba/odds.py`, METHODOLOGY section 14.6.
+
+## Lock-In card: one rule, one chance change, undo for manual locks
+
+**Decision:** Each Lock-In card leads with the rule "Lock only at X or more" (`v_next`), then a reason that starts with the
+player's own next game and its projection. The two whole-week win chances are shown once, as one difference ("+13 points
+of win chance if you wait"); the raw pair sits in a collapsed "numbers behind this". The reason no longer calls the
+whole-week plan gap "the slot's value" (it includes the bench option and later games, so a 14.2 projection appeared to
+beat 18.5 by 10.3). "I already locked this" can be undone (`DELETE /api/nba/lockin/lock`, an undo toast, and an Undo
+button on a manual lock in the lineup). Cards group by deadline; groups more than 6 hours away start collapsed.
+**Why:** Review of the real league (basketball.md): the number a manager acts on was 12 px grey text, and the reason text
+read like a computation error. A mis-tap silenced advice for the slot all week with no way back.
+**Trade-offs:** Wording only: no change to the model, the policy or any probability. Inferred locks cannot be undone (they
+are not stored), only recorded ones. The 6 hour collapse rarely triggers on a day where most calls share one deadline.
+**Where:** `ffproj/nba/lockin.py plain_reason`, `ffproj/nba/locks.py remove_lock`, `api/routers/nba.py undo_lock`,
+`web/src/pages/LockIn.tsx`.
+
+## 2026-11-19 · NBA formats: best ball and H2H categories (backend), format detection
+
+**Decision:** Add best ball (best valid lineup per week or day from the per-game samples; team outlook, waivers, player
+values, optional values-only draft board) and H2H categories (per-sim category totals, per-category win chance and
+leverage, P(win) = more categories, daily lineup advice, waivers by expected categories won) as new endpoints under
+`/api/nba/bestball` and `/api/nba/cats`. A league's format comes from `ffproj/nba/formats.py` (a saved override wins).
+**Why:** Phase 5 of the plan. Verified on six real Sleeper NBA leagues: all are Lock-In (`game_mode = 1`); Sleeper's docs say it
+has no NBA categories format and give no NBA best-ball evidence, so these formats are reached by an explicit league override
+(`PUT /api/nba/leagues/{key}/format`) and detection of `best_ball = 1` / category hints is labelled assumed. The owner's league stays
+lock-in and its endpoints are unchanged. Best ball period defaults to the week (football help article), `day` supported.
+**Trade-offs:** Categories lineups are an assumption (no lineup history on Sleeper): the best valid lineup by season-to-date
+value each day, stated in every response. Backtested win chances are overconfident at the extremes and best-ball totals ~7
+percent high because P(play) is over-confident for stars and absences do not persist across a week (METHODOLOGY 14.7); a
+thinning recalibration helped but over-corrected and is not shipped. There is no expert-rank source, so the draft board is
+values only. Waiver value for categories is this week only.
+**Where:** `ffproj/nba/{formats,lines,bestball,cats,fmtservice,catservice}.py`, `api/routers/nba.py`, `docs/NBA_API.md` "Formats".
+
+## 2026-11-19 · NBA P(play): train on every team game, not only the rows the box lists
+
+**Decision:** Fit and run P(play) on a complete player-game grid: team games a player sat out without ESPN listing him become DNP
+rows (`data.fill_absences`; at fit time also up to 30 team games past his last row), and the absence streak enters as flags with
+minutes / availability interactions plus back-to-back x minutes, back-to-back x healthy and late-season terms. `MODEL_VER` 2 to 3
+(cached fits refit once). No global rescale or thinning. Also: `officialreport.parse_player` splits glued suffixes ("ButlerIII").
+**Why:** The 0.88 / 0.88 calibration was checked on existing rows only; the box omits about 13 percent of a rotation player's team
+games (16 percent for stars), so P(play) was 0.96 for stars who played 0.84 of their team's games (the formats backtest of
+METHODOLOGY 14.7 exposed it; diagnosis in 14.8).
+**Result (walk-forward 2022-23..2025-26):** P(play) Brier 0.193 to 0.106, per-game fantasy bias +1.93 to -0.01, RMSE 8.41 to 7.37
+on the full universe. Formats backtest: best-ball weekly bias +43.9 to +5.4, MAE 60.5 to 50.3, coverage 0.558 to 0.683; category
+Brier 0.1925 to 0.1858; matchup Brier 0.1988 to 0.1833.
+**Trade-offs:** On the old benchmark set (existing rows only) RMSE is 7.08 to 7.35 and bias +0.04 to -0.99: that set drops
+absences, so it is the wrong yardstick. Stars are still 1 point over (3-4 in the formats pool); category win chances stay
+over-confident at the extremes (variance, not availability); absences do not persist across a week's games. An unflagged player's
+next game is slightly low once the injury feed is live (the baseline includes announced absences; no history to fit it).
+**Where:** `ffproj/nba/data.py fill_absences`, `ffproj/nba/model.py` (`derive_absence`, `PLAY_FEATS`, `build_state(tail=)`,
+`MODEL_VER`), `ffproj/nba/officialreport.py`, METHODOLOGY 14.8.

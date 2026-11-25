@@ -12,6 +12,11 @@ To release: edit `VERSION` (and `web/package.json`), add a section here, commit,
 
 ## Unreleased
 
+* **Basketball: best ball and head-to-head categories (API).** League format detection (lock-in verified on six real Sleeper
+  leagues; Sleeper has no NBA categories or best-ball mode, so those are chosen with `PUT /api/nba/leagues/{key}/format`),
+  best-ball team outlook / waivers / player values / values-only draft board, and category matchup, daily lineup and waiver
+  endpoints with 8-cat and 9-cat sets. Win chances are overconfident at the extremes in the 2025-26 backtest (docs/METHODOLOGY.md 14.7).
+  No web pages yet.
 * **Football injuries.** Questionable players now carry a chance to play fitted on 2016-2026 history (by last practice and
   position; held-out Brier 0.196 vs 0.329 for "always plays"), priced into this week's projections, ranges and simulations.
   Player rows gain `injury_info` (status in words, body part, news and time, practice line such as "DNP Wed · Limited Thu",

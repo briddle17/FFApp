@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import datetime as dt
 
+import numpy as np
 import pandas as pd
 import requests
 
@@ -113,6 +114,51 @@ def team_games(box: pd.DataFrame, sched: pd.DataFrame | None = None) -> pd.DataF
     tg["b2b"] = (gap == 1).astype(float)
     tg["rest_days"] = tg["rest_days"].fillna(4.0)
     return tg
+
+
+TAIL_GAMES = 30              # team games after a player's last box row that still count as roster time (the live window)
+
+
+def fill_absences(box: pd.DataFrame, tg: pd.DataFrame, tail: int = 0) -> pd.DataFrame:
+    """The box rows plus a synthetic DNP row for every team game a player sat out without ESPN listing him.
+
+    The hoopR box lists only PART of the inactive list: a hurt or resting player is often simply absent from the
+    game's rows (about 13 percent of the team games between a rotation player's first and last row of a season, 16
+    percent for stars: played / rows 0.96 for a 24+ minute player, played / team games 0.84). Fitting P(play) on
+    the rows that exist therefore learns an availability that is far too high and a streak counter that skips
+    unlisted misses (research/pp, docs/METHODOLOGY.md 14.8). Here every team game inside a player's stint with a
+    team (first to last row of one season) gets a row, DNP if the box has none. `tail` also extends a stint that many
+    team games past his last row (capped at the team's last game, and stopping where he reappears elsewhere): a
+    season-ending injury is then a long streak of misses instead of a missing label (right-censoring would make
+    "out 20 games" look like "back soon"). Live projection passes tail = 0: `upcoming_rows` / `apply_absence`
+    already carry the games missed after the last row. Rows with played NaN (upcoming games) are never touched."""
+    real = box[box["played"].notna()]
+    t = tg[tg["game_id"].isin(set(real["game_id"]))].sort_values(["team_id", "game_date_time"]).copy()
+    t["k"] = t.groupby(["team_id", "season"]).cumcount()
+    kk = real.merge(t[["game_id", "team_id", "k"]], on=["game_id", "team_id"])
+    st = kk.sort_values("game_date_time").groupby(["athlete_id", "team_id", "season"]).agg(
+        k0=("k", "min"), k1=("k", "max"), t0=("game_date_time", "min"), name=("athlete_display_name", "last"),
+        pos=("athlete_position_abbreviation", "last"), abbr=("team_abbreviation", "last")).reset_index()
+    kmax = t.groupby(["team_id", "season"])["k"].max().rename("kmax").reset_index()
+    st = st.merge(kmax, on=["team_id", "season"])
+    st = st.sort_values(["athlete_id", "season", "t0"])
+    st["next_t0"] = st.groupby(["athlete_id", "season"])["t0"].shift(-1)
+    st["k_end"] = np.minimum(st["k1"] + tail, st["kmax"])
+    cand = st.merge(t, on=["team_id", "season"])
+    cand = cand[(cand["k"] >= cand["k0"]) & (cand["k"] <= cand["k_end"])]
+    cand = cand[cand["next_t0"].isna() | (cand["game_date_time"] < cand["next_t0"])]
+    have = pd.MultiIndex.from_frame(box[["athlete_id", "game_id"]])
+    cand = cand[~pd.MultiIndex.from_frame(cand[["athlete_id", "game_id"]]).isin(have)]
+    if cand.empty:
+        return box
+    syn = pd.DataFrame({"game_id": cand["game_id"].to_numpy(), "season": cand["season"].to_numpy(), "season_type": 2,
+                        "game_date_time": cand["game_date_time"].to_numpy(), "game_date": cand["game_date"].to_numpy(),
+                        "athlete_id": cand["athlete_id"].to_numpy(), "athlete_display_name": cand["name"].to_numpy(),
+                        "team_id": cand["team_id"].to_numpy(), "team_abbreviation": cand["abbr"].to_numpy(),
+                        "athlete_position_abbreviation": cand["pos"].to_numpy(),
+                        "home_away": np.where(cand["home"], "home", "away"),
+                        "opponent_team_id": cand["opp_id"].to_numpy(), "did_not_play": True, "played": False})
+    return pd.concat([box, syn], ignore_index=True)
 
 
 def box_game_ids(box: pd.DataFrame, season: int) -> set[str]:

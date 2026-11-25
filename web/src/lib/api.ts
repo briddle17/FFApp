@@ -1,7 +1,7 @@
 import type { InjuryInfo } from "./injury";
 import type {
   AlertsResponse, AnalysisResponse, ChangesResponse, CustomMatchupResponse, DuelResponse, LeagueDetail, LeagueIn, LeagueLookupItem, ModelReport,
-  NbaLockIn, NbaLockResponse, NbaLockinResponse, NbaMatchupResponse, NbaWaiversResponse, NeedsResponse,
+  NbaLockIn, NbaLockResponse, NbaLockinResponse, NbaUndoLockResponse, NbaMatchupResponse, NbaWaiversResponse, NeedsResponse,
   OptimizerResponse, PlayerDetail, PlayerHistoryResponse, PlayoffLensResponse, ProjectionsResponse, RostersResponse, Settings, Sport, TradeFindIn, TradeFindResponse, TradeIn, TradeResponse,
   ReceiptsBaselineResponse, ReceiptsResponse, StreamCost, StreamingResponse, TodayResponse, ValuesResponse, WaiversResponse,
 } from "./types";
@@ -153,4 +153,7 @@ export const api = {
   /** Record a lock made in Sleeper (the API cannot see them). */
   nbaLock: (body: NbaLockIn) =>
     request<NbaLockResponse>("/api/nba/lockin/lock", { method: "POST", body: JSON.stringify(body) }),
+  /** Undo a lock recorded with nbaLock (the toast's Undo button). */
+  nbaUndoLock: (b: { league: string; player_id: string; game_date: string; week?: number | null }) =>
+    request<NbaUndoLockResponse>(`/api/nba/lockin/lock${qs({ league: b.league, player_id: b.player_id, game_date: b.game_date, week: b.week })}`, { method: "DELETE" }),
 };
