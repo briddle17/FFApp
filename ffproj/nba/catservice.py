@@ -14,7 +14,7 @@ from . import cats as CT
 from . import lines as LN
 from . import model as M
 from . import service as S
-from .fmtservice import FmtBundle, MAX_CANDIDATES, N_DROPS, PRE_POOL, free_agent_lines, header
+from .fmtservice import FmtBundle, MAX_CANDIDATES, N_DROPS, PRE_POOL, free_agent_lines, header, known_lineups
 from .formats import CATEGORIES, CATEGORY_SETS, category_defs, normalize_categories
 
 _scale_cache: dict = {}
@@ -68,12 +68,14 @@ def cat_state(b: FmtBundle, categories=None) -> CatState:
     keys = list(key[1])
     inp = b.inputs
     scale = scale_for(inp)
-    aids = [pl.aid for pl in b.me + (b.opp or []) if pl.aid]
+    aids = [pl.aid for pl in b.me + (b.opp or []) + b.me_ghosts + b.opp_ghosts if pl.aid]
     means = LN.season_means(inp.box, aids, _season(inp))
-    me = CT.Side(b.me, keys, scale, b.league.slots, means, b.n)
-    opp = CT.Side(b.opp or [], keys, scale, b.league.slots, means, b.n)
+    me = CT.Side(b.me + b.me_ghosts, keys, scale, b.league.slots, means, b.n, len(b.me))
+    opp = CT.Side((b.opp or []) + b.opp_ghosts, keys, scale, b.league.slots, means, b.n, len(b.opp or []))
     cf = CT.coef(keys, scale)
     ml, ol = me.default_lineups(cf), opp.default_lineups(cf)
+    ml.update(known_lineups(b, b.me_id, b.me))                 # ESPN: the lineups that were really set
+    ol.update(known_lineups(b, b.opp_id, b.opp or []))
     mt, ot = me.total(ml), opp.total(ol)
     mc, oc = CT.cat_matrix(mt, keys), CT.cat_matrix(ot, keys)
     win, tie, loss = CT.compare(mc, oc, keys)
@@ -84,6 +86,12 @@ def cat_state(b: FmtBundle, categories=None) -> CatState:
     return st
 
 
+ASSUMPTIONS_ESPN = [
+    "Lineups: ESPN keeps each day's lineup, so past days use the lineup that was really set (including the lineup set "
+    "now for today). A league with one lineup per week keeps today's lineup for the rest of the week; a daily league "
+    "uses the best valid lineup by season-to-date value for days not set yet.",
+    "Percentages are made / attempts of the summed makes and attempts; turnovers win when lower; ties count half.",
+]
 ASSUMPTIONS = [
     "Lineups: Sleeper keeps no lineup history, so each game day's lineup is the best valid lineup by season-to-date "
     "category value among the players who had a game (never the day's own result). Future days use the same rule "
@@ -91,6 +99,10 @@ ASSUMPTIONS = [
     "Percentages are made / attempts of the summed makes and attempts; turnovers win when lower; ties count half.",
     "Technicals and flagrants do not exist in categories. Injury news is in the projections (P(play), minutes caps).",
 ]
+
+
+def _assume(b: FmtBundle) -> list:
+    return ASSUMPTIONS_ESPN if b.league.platform == "espn" else ASSUMPTIONS
 
 
 def _swing(rows: list) -> list:
@@ -111,13 +123,14 @@ def cats_matchup(b: FmtBundle, categories=None) -> dict:
         return sum(1 for pl in side.lines for g in pl.games if g.status != "final")
     notes = ([] if b.fmt["format"] == CATEGORIES else
              [f"this league is {b.fmt['label'].lower()}: the category numbers are a what-if"])
+    notes += [n for n in b.fmt.get("notes") or [] if b.league.platform == "espn"]
     return {**header(b), "categories": st.rows, "category_defs": category_defs(st.keys),
             "summary": {"p_win": round(st.ms["p_win"], 4), "p_win_strict": round(st.ms["p_win_strict"], 4),
                         "p_tie": round(st.ms["p_tie"], 4), "exp_cats_won": round(st.ms["exp_cats_won"], 2),
                         "exp_cats_lost": round(st.ms["exp_cats_lost"], 2), "n_categories": len(st.keys),
                         "cats_won_distribution": dist,
                         "games_left": {"mine": left(st.me), "opp": left(st.opp)}},
-            "swing": _swing(st.rows), "assumptions": ASSUMPTIONS, "notes": notes}
+            "swing": _swing(st.rows), "assumptions": _assume(b), "notes": notes}
 
 
 def first_open_day(b: FmtBundle, st: CatState):
@@ -151,7 +164,7 @@ def cats_lineup(b: FmtBundle, day: dt.date | None = None, categories=None) -> di
     st = cat_state(b, categories)
     day = day or first_open_day(b, st)
     if day is None:
-        return {**header(b), "date": None, "lineup": [], "bench": [], "no_game": [], "assumptions": ASSUMPTIONS,
+        return {**header(b), "date": None, "lineup": [], "bench": [], "no_game": [], "assumptions": _assume(b),
                 "note": "no games left this week"}
     me = st.me
     fixed = {j: pl.slot for j, pl in enumerate(me.lines) if pl.slot and any(
@@ -176,7 +189,10 @@ def cats_lineup(b: FmtBundle, day: dt.date | None = None, categories=None) -> di
                        "vs_current_p_win": None if cur_score is None else round(adv["p_win"] - cur_score[1], 4)},
             "now_in_sleeper": [me.lines[j].name for j in cur],
             "category_need": {k: round(v, 3) for k, v in CT.need_weights(st.rows).items()},
-            "swing": _swing(st.rows), "assumptions": ASSUMPTIONS}
+            "swing": _swing(st.rows), "assumptions": _assume(b),
+            "notes": (["this ESPN league sets one lineup per week (it locks at each player's first game of the week): "
+                       "the advice is the lineup to have in place for the whole week, shown for this date"]
+                      if b.league.lineups.get("lock") == "week" else [])}
 
 
 def cat_waivers(b: FmtBundle, tx_drops: dict, trending: dict, categories=None) -> dict:
@@ -200,7 +216,7 @@ def cat_waivers(b: FmtBundle, tx_drops: dict, trending: dict, categories=None) -
     cand_days = {g.tip.date() for c in pool for g in c["week"].games}
     my_open = {g.tip.date() for pl in b.me for g in pl.games if g.status != "final"}
     open_days = [d for d in side.days if d in my_open or d in cand_days]
-    closed_tot = side.total({d: js for d, js in st.me_lineups.items() if d not in open_days})
+    closed_tot = st.me.total({d: js for d, js in st.me_lineups.items() if d not in open_days})   # (ghosts count here)
     opp_cat = CT.cat_matrix(st.opp_tot, keys)
 
     def ev(allowed: set):
@@ -259,4 +275,4 @@ def cat_waivers(b: FmtBundle, tx_drops: dict, trending: dict, categories=None) -
                       "note": "Values are this week's change in expected categories won with default lineups. "
                               "Free agents count only for games that tip off after a claim could activate; "
                               "no FAAB prices."},
-            "assumptions": ASSUMPTIONS, "freshness": {**b.freshness, "waivers_seconds": round(time.time() - t0, 2)}}
+            "assumptions": _assume(b), "freshness": {**b.freshness, "waivers_seconds": round(time.time() - t0, 2)}}

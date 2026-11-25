@@ -47,6 +47,8 @@ class FmtBundle:
     freshness: dict
     warnings: list = field(default_factory=list)
     built_ts: float = field(default_factory=time.time)
+    me_ghosts: list = field(default_factory=list)    # ESPN: past starters since dropped (finished games only)
+    opp_ghosts: list = field(default_factory=list)
 
     @property
     def scoring(self):
@@ -66,6 +68,9 @@ class FmtBundle:
 
 def resolve_format(league: sl.NbaLeague, entry: dict | None) -> dict:
     """The league's format with the saved entry's override applied (formats.detect on the stored settings)."""
+    if league.platform == "espn":
+        from . import espnleague
+        return espnleague.detect(league.espn, entry) if (entry or {}).get("format") else league.format
     return detect_format(league.settings, None, entry) if (entry or {}).get("format") else league.format
 
 
@@ -76,7 +81,7 @@ def team_lines(team: sl.NbaTeam, league: sl.NbaLeague, inp: S.Inputs, week: int,
     for sp in team.roster:
         if sp.slot in ("IR", "TAXI"):
             continue
-        aid = inp.mapping.get(sp.player_id)
+        aid = sp.ids.get("espn_id") or inp.mapping.get(sp.player_id)     # an ESPN league knows the athlete id itself
         pl = LN.build_line(sp.player_id, sp.name, sp.team, LN.positions_of(sp.positions or [sp.position]), aid,
                            sp.injury_status, sp.slot if sp.starter else None, week, now, inp.calendar, results,
                            hoopr, proj, n)
@@ -84,6 +89,23 @@ def team_lines(team: sl.NbaTeam, league: sl.NbaLeague, inp: S.Inputs, week: int,
         if st is not None and st["source"] != "sleeper":
             pl.injury = INJ.legacy_tag(st) or None
         pl.injury_info = INJ.player_injury(st)
+        out.append(pl)
+    return out
+
+
+def ghost_lines(team: sl.NbaTeam, league: sl.NbaLeague, inp: S.Inputs, week: int, now, results, proj, n: int,
+                sts: dict, hoopr: dict) -> list:
+    """PLines (finished games only, no slot) of players who started for an ESPN team on a past day of the week and are
+    no longer on its roster: their points still count for that week, but they must never be advised on or dropped."""
+    have = {sp.player_id for sp in team.roster if sp.slot not in ("IR", "TAXI")}     # (moved to IR since = a ghost too)
+    out = []
+    for sp in ((league.lineups or {}).get("ghosts") or {}).get(team.team_id, {}).values():
+        if sp.player_id in have:
+            continue
+        aid = sp.ids.get("espn_id")
+        pl = LN.build_line(sp.player_id, sp.name, sp.team, LN.positions_of(sp.positions or [sp.position]), aid, None,
+                           None, week, now, inp.calendar, results, hoopr, proj, n)
+        pl.games = [g for g in pl.games if g.status == "final"]
         out.append(pl)
     return out
 
@@ -96,9 +118,10 @@ def build_bundle(league_id: str, inp: S.Inputs, roster: str | None = None, week:
     now = now or S.now_utc()
     league = league or sl.load_league(league_id, week)
     week = league.week
-    rid = roster or S.find_roster(league, S.saved_username())
+    rid = roster or league.my_team_id or S.find_roster(league, S.saved_username())
     if rid is None or rid not in league.teams:
-        raise ValueError("no roster: pass roster=<roster_id> or save your Sleeper username in settings")
+        raise ValueError("no roster: pass roster=<roster_id>, save your Sleeper username, or (ESPN) save team_id with "
+                         "the league")
     mine = next((m for m in league.matchups if m.team_id == rid), None)
     opp_id = mine.opponent_id if mine else None
     if need_opp and opp_id is None:
@@ -114,6 +137,8 @@ def build_bundle(league_id: str, inp: S.Inputs, roster: str | None = None, week:
     hoopr = LN.box_stats(inp.box, [g for g, s in results.source.items() if s == "hoopR"])
     me = team_lines(league.teams[rid], league, inp, week, now, results, proj, n, sts, hoopr)
     opp = team_lines(league.teams[opp_id], league, inp, week, now, results, proj, n, sts, hoopr) if opp_id else None
+    me_g = ghost_lines(league.teams[rid], league, inp, week, now, results, proj, n, sts, hoopr)
+    opp_g = ghost_lines(league.teams[opp_id], league, inp, week, now, results, proj, n, sts, hoopr) if opp_id else []
     unm = S.unmatched_players(league, inp)
     warn = list(results.warnings)
     if unm["rostered"]:
@@ -124,7 +149,32 @@ def build_bundle(league_id: str, inp: S.Inputs, roster: str | None = None, week:
              "injury_updated_at": None if report is None else report.updated_at,
              "injury_stale": None if report is None else report.stale, "unmatched": unm}
     return FmtBundle(league, resolve_format(league, entry), week, now, n, rid, opp_id, me, opp, results, proj, inp,
-                     sts, fresh, warn)
+                     sts, fresh, warn, me_ghosts=me_g, opp_ghosts=opp_g)
+
+
+def known_lineups(b: FmtBundle, team_id: str, lines: list) -> dict:
+    """{date: [indices into `lines` that START that day]} for the days an ESPN league tells us the lineup of: every
+    past day of the week from ESPN's per-scoring-period rosters, today from the lineup set now, and (weekly-lineup
+    leagues) every later day of the week = the lineup set now. Empty for a Sleeper league, which keeps no history.
+    Days not in the result get the engine's assumed lineup."""
+    lg = b.league
+    if lg.platform != "espn":
+        return {}
+    ghosts = b.me_ghosts if team_id == b.me_id else b.opp_ghosts
+    at = {pl.pid: i for i, pl in enumerate(list(lines) + list(ghosts))}
+    out = {}
+    for day, teams in (lg.lineups.get("history") or {}).items():
+        if team_id in teams:
+            out[day] = [at[p] for p in teams[team_id] if p in at]
+    today = cal.to_eastern(b.now).date()
+    now_set = [i for i, pl in enumerate(lines) if pl.slot]                      # (ghosts are never in it)
+    lo, hi = cal.week_range(b.week)
+    weekly = lg.lineups.get("lock") == "week"
+    for k in range((hi - lo).days + 1):
+        d = lo + dt.timedelta(days=k)
+        if d not in out and (d == today or (weekly and d > today)):
+            out[d] = now_set
+    return out
 
 
 def header(b: FmtBundle) -> dict:
@@ -188,16 +238,23 @@ def free_agent_lines(b: FmtBundle, meta: dict, rostered: set, now_et: dt.datetim
     """Free agents with a projection as [{pid, info, aid, why, act, week: PLine, ros: [PLine per week]}]."""
     inp, out, tips = b.inputs, [], {}
     n0 = b.n
+    if b.league.free_agents is not None:                  # ESPN: the league's own free-agent list
+        meta = b.league.free_agents
     for pid, info in meta.items():
         if pid in rostered or not info.get("active") or not info.get("team"):
             continue
-        aid = inp.mapping.get(pid)
+        aid = info.get("espn_id") or inp.mapping.get(pid)
         if aid is None:
             continue
         team = cal.nba_team(info.get("team"))
         if team not in tips:
             tips[team] = WV.schedule_tips(inp.calendar, team)
-        act, why = WV.activation(team, now_et, tips[team], tx_drops.get(pid), clear)
+        if b.league.platform == "espn":
+            until = info.get("waiver_until")
+            act, why = ((until, f"on waivers until {until:%a %b %d} {until:%H:%M} ET")
+                        if until and until > now_et else (now_et, None))
+        else:
+            act, why = WV.activation(team, now_et, tips[team], tx_drops.get(pid), clear)
         pos = LN.positions_of(info.get("fantasy_positions") or [info.get("position")])
         pl = LN.build_line(pid, info.get("full_name") or pid, team, pos, aid, b.sts.get(aid, {}).get("key") if b.sts.get(aid) else info.get("injury_status"),
                            None, b.week, b.now, inp.calendar, None, {}, b.proj, n0)

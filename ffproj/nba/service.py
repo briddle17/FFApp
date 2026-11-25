@@ -173,8 +173,9 @@ def unmatched_players(league: sl.NbaLeague, inp: Inputs) -> dict:
     unrostered players with a team}. Add the id to ffproj.nba.data.MANUAL_IDS to fix one."""
     rostered = {sp.player_id for t in league.teams.values() for sp in t.roster}
     miss = sorted({sp.name for t in league.teams.values() for sp in t.roster
-                   if sp.player_id not in inp.mapping and sp.slot not in ("IR", "TAXI")})
-    fa = sorted({i["full_name"] for p, i in inp.meta.items()      # team-defence entries (ids like "ATL") are not players
+                   if sp.player_id not in inp.mapping and not sp.ids.get("espn_id")
+                   and sp.slot not in ("IR", "TAXI")})
+    fa = [] if league.platform == "espn" else sorted({i["full_name"] for p, i in inp.meta.items()      # team-defence entries (ids like "ATL") are not players
                  if p not in rostered and i.get("active") and i.get("team") and p not in inp.mapping
                  and i.get("full_name") and i.get("position") != "DEF"})
     return {"rostered": miss, "free_agents": fa, "n_rostered": len(miss), "n_free_agents": len(fa)}
