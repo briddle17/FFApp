@@ -579,7 +579,7 @@ DNP counted as 0, the fair baseline since the model also predicts availability):
 | 2026-27 (partial) | 4,564 | 6.873 | 7.300 | +0.74 |
 
 About 3.5-4 percent lower RMSE than the baseline (about 5 percent against trailing-10 of played games only).
-Minutes RMSE including DNP 7.7-8.3 vs 8.8-9.7. P(play) is calibrated (mean 0.88 vs 0.88 observed). 80 percent bands
+Minutes RMSE including DNP 7.7-8.3 vs 8.8-9.7. P(play) looked calibrated (mean 0.88 vs 0.88 observed) but only on box rows that exist: see 14.8, the box omits many absences. 80 percent bands
 cover 83-84 percent (6-7 percent below p10, about 10 percent above p90). Double-double Brier beats the constant by
 8-10 percent and ties the player's own trailing rate; triple-double, 40+ and 50+ events are too rare to beat a
 constant, and the sampler over-states 40+/50+ by about 1.3x, so tail bonuses are good to roughly +-30 percent. The
@@ -893,4 +893,75 @@ backtest has no injury news. In production news lowers P(play) for listed player
 the 0.97. Independent thinning of games to a map fitted on 2024-25 (`VADJ=indep`) gave categories Brier 0.1873, matchup 0.1975,
 best-ball bias -23.3, MAE 56.0, coverage 67.7: better but over-corrected (the map includes unknown injuries), so it was NOT
 shipped. Not tried to completion: an absence that carries across the week's games (the persistent variant did not finish).
-Needed upstream: calibrate P(play) for high-minute players and make absences persist across a week.
+Needed upstream: calibrate P(play) for high-minute players and make absences persist across a week. (The first is done in 14.8: the cause was the box omitting absences; the numbers above are from before that fix.)
+
+### 14.8 P(play) calibration: the box hides absences (`data.fill_absences`, `model.derive_absence`; research in `research/pp/`)
+
+**Diagnosis.** The earlier "0.88 vs 0.88" was an overall check on the rows the box HAS, and those rows are a survivor set. hoopR lists
+only part of each game's inactive list, so a hurt or resting player is often simply absent from a game's rows: between a rotation
+player's first and last row of a season, 13 percent of his team's games have no row (2022-23..2025-26: rows / team games 0.86-0.87);
+for 24+ minute players played / rows is 0.958 but played / team games is 0.836. P(play) was fitted on the existing rows only, so it
+learned an availability near 0.96 for stars (realised 0.84) and a streak counter that skipped unlisted misses. By predicted bin,
+minutes tier and streak the old model looked fine on existing rows (stars 0.971 predicted, 0.969 played); scored on the real
+universe (every team game of every rostered player) it averaged 0.872 against 0.724 realised, Brier 0.193, fantasy bias +1.93 per
+player-game, RMSE 8.41. Horizon (a game 3 days ahead is predicted from a stale state) was checked and is not the cause: the old
+model's stale-state predictions stayed calibrated at 1 to 6 games ahead. Rest patterns: stars on the second night of a back-to-back
+(healthy 28+ minute players: 0.95 predicted / 0.94 played on a rest day, 0.90 / 0.88 on the second night; modelled by `b2b_m`,
+`b2b_ok`) and the last 17 team games of a season (`late`).
+
+**Fix (not a rescale).** (1) The state pass runs on a complete grid: `fill_absences` gives every team game inside a player's stint
+with a team (first to last row of a season) a DNP row if the box has none, and at fit time `tail = 30` team games past his last row
+(stopping where he appears elsewhere; the same 30-game window `upcoming_rows` uses), so a season-ending injury is a long streak
+of misses and not a missing label. Live projection uses tail 0: `apply_absence` already folds the games missed since his last row.
+The minutes and rate models still train on played rows only, and those are unchanged, so they do not move. (2) The streak
+enters as flags (1, 2, 3, 4-7, 8+, 20+ games), each with a minutes and an availability interaction, plus log played-streak,
+back-to-back x minutes, back-to-back x healthy and late x minutes (`derive_absence` is shared by the state pass and
+`apply_absence`). A recency-weighted personal rate (misses in the last 10 / 30 / 60 games, season-to-date availability) and
+star-curvature terms were tried and added nothing (Brier 0.1062 vs 0.1061); a gradient-boosted model reached 0.1042, so little
+signal is left in these features.
+
+**Walk-forward (fit on earlier seasons, test 2022-23..2025-26, 125,742 player-games of rostered rotation players)**
+
+| | old P(play) | new P(play) |
+| --- | --- | --- |
+| P(play) Brier | 0.1929 | 0.1062 |
+| mean predicted / realised | 0.872 / 0.724 | 0.725 / 0.724 |
+| 28+ minute players predicted / realised | 0.956 / 0.791 | 0.797 / 0.791 |
+| per-game fantasy bias | +1.93 | -0.01 |
+| per-game fantasy RMSE | 8.41 | 7.37 |
+
+Reliability by tier (new, predicted / realised): minutes 0-16 0.581 / 0.573, 16-22 0.707 / 0.710, 22-28 0.779 / 0.783, 28-32
+0.776 / 0.769, 32+ 0.849 / 0.847; currently healthy by the same tiers 0.82 / 0.79, 0.89 / 0.90, 0.92 / 0.92, 0.94 / 0.92, 0.95 /
+0.94; absence streak of 1 game 0.46 / 0.50, 2: 0.32 / 0.34, 3: 0.26 / 0.28, 4-7: 0.18 / 0.17, 8-19: 0.08 / 0.08, 20+: 0.04 / 0.04;
+each season 2023-2026 within 0.5 points. Remaining gap: healthy stars are 1 point over (0.94 vs 0.93, a drift as load management
+grows; recency weighting did not help), and in the formats pool the top bins are 3-4 points over (0.96 predicted, 0.92 played).
+**Trade-off, stated plainly:** on the old benchmark set (only rows the box already had) per-game RMSE rises 7.08 to 7.35 and bias
+goes from +0.04 to -0.99, Brier 0.075 to 0.088, because that set silently drops the absences. On the complete universe, which is
+what a roster really faces, every measure improves.
+
+**Formats backtest (`research/validate_formats.py`, same draws, 2025-26)**
+
+| | before | after |
+| --- | --- | --- |
+| pool P(play) predicted / realised | 0.836 / 0.737 | 0.752 / 0.737 |
+| best ball (week) expected-total bias | +43.9 | +5.4 |
+| best ball (week) MAE / RMSE | 60.5 / 79.1 | 50.3 / 63.3 |
+| best ball (week) 10-90 coverage (0.80) | 0.558 | 0.683 |
+| best ball (day) bias / coverage | +75.1 / 0.462 | +12.7 / 0.648 |
+| category Brier | 0.1925 | 0.1858 |
+| matchup Brier | 0.1988 | 0.1833 |
+
+Per-category Brier fell for all nine (PTS .182 to .168, FG% .216 to .214, TO .223 to .214). The category win chance is still
+over-confident at the extremes: 0.963 predicted / 0.888 realised in the top bin (was 0.964 / 0.874), 0.037 / 0.090 in the bottom
+(was 0.039 / 0.105); matchup 0.9-1.0: 0.961 / 0.909. What remains is variance, not P(play): an absence that carries across a
+week is not modelled (games share no availability draw), and P(play) for the 4th game of a week is 4 points high (0.734 vs 0.691,
+n = 734).
+
+**Injury overrides, no double count.** An override REPLACES P(play) for the flagged player's games (`project_games`), so a flagged
+player never sees the baseline twice. The baseline now averages over absences the feed would announce, so an UNflagged player's
+next game is somewhat under-stated once the feed is live: the whole unconditional miss rate of a currently healthy rotation
+player is 6 to 10 percent, which bounds that error. It cannot be fitted: no historical injury statuses exist (`ffproj.nba.injuries`
+is logging them now). Later games in the week have no news yet, so the baseline is right for them.
+
+**Name parsing (`officialreport.parse_player`).** The report's "ButlerIII,Jimmy" came out as "Jimmy ButlerIII"; a Jr / Sr / II /
+III / IV glued onto the last name is split off again ("Jimmy Butler III"; matching was unaffected, `match_key` drops the suffix).
