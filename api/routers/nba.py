@@ -208,6 +208,19 @@ def lookup(username: str, season: int | None = None):
              "saved": f"sleeper:{f['league_id']}" in saved} for f in found]
 
 
+class EspnLookupBody(BaseModel):
+    league_id: str
+    espn_s2: str | None = None
+    swid: str | None = None
+
+
+@router.post("/leagues/espn-lookup")
+def espn_lookup_post(body: EspnLookupBody):
+    """Same as the GET below, but the cookies travel in the body: a query string ends up in the server's access log,
+    and the cookies are a login. The web app uses this one."""
+    return espn_lookup(body.league_id, body.espn_s2, body.swid)
+
+
 @router.get("/leagues/espn-lookup")
 def espn_lookup(league_id: str, espn_s2: str | None = None, swid: str | None = None):
     """Look an ESPN basketball league up before saving it: name, scoring type, the format the app detected (and why)

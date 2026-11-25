@@ -396,3 +396,17 @@ def test_api_lookup_errors_are_plain(client, monkeypatch):
     monkeypatch.setattr(E, "fetch", boom)
     r = client.get("/api/nba/leagues/espn-lookup", params={"league_id": "5"})
     assert r.status_code == 403 and "private" in r.json()["detail"]
+
+
+def test_api_lookup_post_takes_the_cookies_in_the_body(client, monkeypatch):
+    """The web app's lookup: same answer as the GET, but a login cookie never travels in a URL (access logs)."""
+    seen = {}
+    inner = fake_fetch()
+
+    def spy(*a, **k):
+        seen["args"] = (a, k)
+        return inner(*a, **k)
+    monkeypatch.setattr(E, "fetch", spy)
+    r = client.post("/api/nba/leagues/espn-lookup", json={"league_id": "238228", "espn_s2": "S2", "swid": "{ABC}"})
+    assert r.status_code == 200 and r.json()["format"]["format"] == "categories"
+    assert "S2" in repr(seen["args"])        # reached ESPN's call, in the body-less cookie path

@@ -1,11 +1,13 @@
 import { Navigate, Outlet, Route, Routes, useParams } from "react-router-dom";
 import { AppProvider, useApp } from "./context";
+import { useActiveFormat } from "./hooks";
 import { PAGES, homePage } from "./pages";
 import { Shell } from "./Shell";
 import { EmptyState } from "@/components/ui/States";
 import { Button } from "@/components/ui/Button";
 import { Link } from "react-router-dom";
 import { Compass } from "lucide-react";
+import { Skeleton } from "@/components/ui/Card";
 
 /** Guards /:sport/* - unknown sport -> 404; unsupported feature -> friendly message. */
 function SportRoute({ feature }: { feature?: string }) {
@@ -22,7 +24,8 @@ function SportRoute({ feature }: { feature?: string }) {
 
 function NotFound() {
   const { sport, href } = useApp();
-  const home = homePage(sport.features);
+  const fmt = useActiveFormat();
+  const home = homePage(sport.features, fmt.id);
   return (
     <EmptyState
       icon={<Compass className="size-5" aria-hidden />}
@@ -36,7 +39,10 @@ function NotFound() {
 
 function Home() {
   const { sport, href } = useApp();
-  return <Navigate to={href(`/${sport.id}/${homePage(sport.features)?.path ?? "today"}`)} replace />;
+  const fmt = useActiveFormat();
+  // A basketball league's first page depends on its format: wait for the answer (or the remembered one) before choosing.
+  if (fmt.pending) return <div className="mx-auto max-w-lg space-y-3 p-6 pt-24" aria-busy aria-label="Loading"><Skeleton className="h-8 w-40" /><Skeleton className="h-24" /></div>;
+  return <Navigate to={href(`/${sport.id}/${homePage(sport.features, fmt.id)?.path ?? "today"}`)} replace />;
 }
 
 function Routed() {

@@ -34,6 +34,9 @@ localStorage, then to the default league from settings. Theme is persisted in lo
    The sidebar entry and route (`/:sport/trends`) are generated. `scope: "global"` gives `/trends` for all sports;
    `nav: false` hides it from the sidebar; `context: "none"` hides the week/scoring controls on that page.
 3. The page only appears for sports whose `features` (from `GET /api/sports`, defined in `ffproj/sports.py`) include `feature`.
+   Basketball pages also declare `formats: ["lockin" | "bestball" | "categories" | "points"]`: the sidebar, the home route and the
+   page list show only the pages that fit the active league's format (`useActiveFormat()` in `src/app/hooks.ts`, from
+   `GET /api/nba/leagues/{key}/format`). A page without `formats` shows for every format.
 
 ## How to add a sport
 

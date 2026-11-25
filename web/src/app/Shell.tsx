@@ -3,7 +3,7 @@ import { NavLink, Outlet, matchPath, useLocation } from "react-router-dom";
 import { AlertBanner } from "@/components/LineupAlerts";
 import { Check, ChevronLeft, ChevronRight, ChevronsUpDown, Menu, Moon, RefreshCw, SlidersHorizontal, Sun, X } from "lucide-react";
 import { useApp } from "./context";
-import { useRefresh } from "./hooks";
+import { useActiveFormat, useRefresh } from "./hooks";
 import { InjuryProvider } from "./injuries";
 import { BRAND_ICON, PAGES, SPORT_ICONS, navSections, pagePath } from "./pages";
 import { Button, IconButton } from "@/components/ui/Button";
@@ -123,7 +123,8 @@ function SportSwitcher() {
 
 function SidebarContent({ onNavigate }: { onNavigate?: () => void }) {
   const { sport, href } = useApp();
-  const sections = navSections(sport.features);
+  const fmt = useActiveFormat();
+  const sections = navSections(sport.features, fmt.id);
   return (
     <div className="flex h-full flex-col gap-5 p-4">
       <Brand />

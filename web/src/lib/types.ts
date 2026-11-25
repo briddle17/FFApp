@@ -40,6 +40,7 @@ export interface LeagueIn {
   sport?: string;
   espn_s2?: string;
   swid?: string;
+  team_id?: string;
 }
 
 export interface LeagueLookupItem {
@@ -1710,4 +1711,179 @@ export interface NbaWaiversResponse extends NbaInjuryMeta {
   candidates: NbaWaiverCandidate[];
   warnings: string[];
   freshness?: Partial<NbaLockinResponse["freshness"]>;
+}
+
+// ------------------------------------------------------------------ basketball formats (best ball, H2H categories, H2H points)
+
+export type NbaFormatId = "lockin" | "bestball" | "categories" | "points" | "roto";
+
+export interface NbaFormat {
+  format: NbaFormatId;
+  label: string;
+  source: string;
+  verified: boolean;
+  evidence: string[];
+  period: "week" | "day";
+  categories: string[];
+  unknown_categories: string[];
+  notes: string[];
+  /** ESPN leagues: one lineup per matchup week or one per day. */
+  lineups?: "weekly" | "daily";
+  platform?: string;
+  scoring_type?: string;
+}
+
+export interface NbaFormatResponse extends NbaFormat {
+  key: string;
+  override: { format?: string; categories?: string | string[]; period?: string };
+  detected: NbaFormat;
+}
+
+export interface NbaFormatBody {
+  format: "lockin" | "bestball" | "categories" | null;
+  categories?: "9cat" | "8cat";
+  period?: "week" | "day";
+}
+
+export interface NbaFmtEnvelope extends NbaInjuryMeta {
+  league: string;
+  season: number;
+  week: number;
+  format: NbaFormat;
+  now: string;
+  me: { roster_id: string; name: string };
+  opponent: { roster_id: string; name: string } | null;
+  warnings: string[];
+  freshness: Partial<NbaLockinResponse["freshness"]>;
+  assumptions?: string[];
+  notes?: string[];
+}
+
+export interface NbaCatDef { key: string; label: string; short: string; kind: "count" | "pct"; stat?: string; lower: boolean }
+export interface NbaCatSide { mean: number; p10: number; p90: number }
+export type NbaCatState = "safe_win" | "lean_win" | "toss_up" | "lean_loss" | "safe_loss";
+
+export interface NbaCatRow {
+  key: string; label: string; short: string; kind: "count" | "pct"; lower_is_better: boolean;
+  mine: NbaCatSide; opp: NbaCatSide; banked: { mine: number; opp: number };
+  margin_mean: number; p_win: number; p_win_strict: number; p_tie: number; p_loss: number;
+  leverage: number | null; closeness: number; state: NbaCatState; swing: boolean; swing_rank: number;
+}
+
+export interface NbaCatsMatchupResponse extends NbaFmtEnvelope {
+  categories: NbaCatRow[];
+  category_defs: NbaCatDef[];
+  swing: string[];
+  summary: {
+    p_win: number; p_win_strict: number; p_tie: number; exp_cats_won: number; exp_cats_lost: number; n_categories: number;
+    cats_won_distribution: number[]; games_left: { mine: number; opp: number };
+  };
+}
+
+export interface NbaLineupPlayer {
+  id: string; name: string; team: string | null; positions: string[]; injury: string | null; injury_info?: NbaInjuryInfo | null;
+  opp?: string; tip?: string; p_play?: number | null; exp?: Record<string, number>; helps?: string[];
+}
+export interface NbaLineupRow { slot: string; locked: boolean; in_current_lineup: boolean; player: NbaLineupPlayer }
+
+export interface NbaCatsLineupResponse extends NbaFmtEnvelope {
+  date: string | null;
+  lineup: NbaLineupRow[];
+  bench: { player: NbaLineupPlayer; in_current_lineup: boolean }[];
+  no_game: { id: string; name: string; slot: string | null }[];
+  change?: {
+    exp_cats_won: number; p_win: number; vs_default_exp_cats_won: number | null; vs_default_p_win: number | null;
+    vs_current_exp_cats_won: number | null; vs_current_p_win: number | null;
+  };
+  now_in_sleeper?: string[];
+  category_need?: Record<string, number>;
+  swing?: string[];
+  note?: string;
+}
+
+export interface NbaFmtWaiverPlayer extends NbaPlayerRef { injury_note?: string | null }
+export interface NbaFmtAvailability { state: "free_agent" | "waivers"; active_from: string | null; reason: string | null }
+
+export interface NbaCatsDrop {
+  player: NbaFmtWaiverPlayer | null; d_exp_cats_won: number; d_p_win: number; by_category: Record<string, number>;
+  keep_value: { exp_cats_won: number; p_win: number }; reason: string;
+}
+export interface NbaCatsCandidate {
+  rank?: number;
+  player: NbaFmtWaiverPlayer; availability: NbaFmtAvailability; trending_adds: number | null; games_left: number;
+  games: { date: string; tip: string; opp: string }[];
+  exp_per_game: Record<string, number>;
+  this_week: { drop: string | null; d_exp_cats_won: number; d_p_win: number; by_category: Record<string, number> };
+  value_cats: number; drops: NbaCatsDrop[];
+}
+export interface NbaCatsWaiversResponse extends NbaFmtEnvelope {
+  category_defs: NbaCatDef[];
+  baseline: { exp_cats_won: number; p_win: number };
+  candidates: NbaCatsCandidate[];
+  open_roster_spot: boolean; considered: number; simulated: number;
+  rules: { note: string; nightly_run?: string; waiver_clear_days?: number };
+}
+
+export interface NbaBBSpread { mean: number; sd?: number; p10: number; p25?: number; p50?: number; p75?: number; p90: number }
+export interface NbaBBTeamResponse extends NbaFmtEnvelope {
+  period: "week" | "day";
+  slots: string[];
+  total: NbaBBSpread;
+  by_day: { date: string; mean: number; p10: number; p90: number; players_with_games: number }[];
+  players: (NbaPlayerRef & { games: number; exp_points: number; p_in_lineup: number; exp_counted: number })[];
+  next_weeks: { week: number; games: number; mean: number; p10: number; p90: number }[];
+  games_played: number;
+  note?: string;
+}
+
+export interface NbaBBDrop {
+  player: NbaFmtWaiverPlayer | null;
+  this_week: { d_exp_points: number };
+  ros_points: number; combined_points: number;
+  keep_value: { this_week_lineup: number; ros_lineup: number };
+  reason: string;
+}
+export interface NbaBBCandidate {
+  rank?: number;
+  player: NbaFmtWaiverPlayer; availability: NbaFmtAvailability; trending_adds: number | null; games_left: number;
+  games: { date: string; tip: string; opp: string; proj?: NbaBBSpread }[];
+  proj_per_game: number | null;
+  add_alone: { this_week: number; ros: number };
+  this_week: { drop: string | null; d_exp_points: number };
+  ros: { points: number; delta_vs_best_drop: number; weeks: { week: number; games: number; points: number }[] };
+  value_points: number;
+  drops: NbaBBDrop[];
+}
+export interface NbaBBWaiversResponse extends NbaFmtEnvelope {
+  baseline: { exp_points: number; next_weeks: number[] };
+  candidates: NbaBBCandidate[];
+  not_droppable?: { player_id: string; name: string; reason: string; protected?: boolean }[];
+  open_roster_spot: boolean; considered: number; simulated: number;
+  rules: { note: string; nightly_run?: string; waiver_clear_days?: number };
+}
+
+export interface NbaBBBoardRow {
+  rank: number; id: string; name: string; team: string | null; positions: string[];
+  points: number; points_this_week: number; points_next_weeks: number; games: number;
+  value_over_replacement: number; round: number; rostered_by: string | null;
+  injury: string | null; injury_info?: NbaInjuryInfo | null;
+}
+export interface NbaBBBoardResponse extends NbaFmtEnvelope {
+  replacement_points: number; horizon_weeks: number; players: NbaBBBoardRow[]; note?: string;
+}
+
+export interface NbaPointsMatchupResponse extends NbaFmtEnvelope {
+  summary: { p_win: number; p_tie: number; margin: NbaBBSpread; mine: NbaBBSpread; opp: NbaBBSpread };
+  espn_score_now?: { mine: number; opp: number; platform?: "ESPN" | "Sleeper" } | null;
+  by_day: { date: string; mine: number; opp: number; my_lineup: "espn" | "assumed"; opp_lineup: "espn" | "assumed" }[];
+  my_lineups?: { date: string; mean: number; lineup_source: string; players: string[] }[];
+  opp_lineups?: { date: string; mean: number; lineup_source: string; players: string[] }[];
+  players: { id: string; name: string; team: string | null; positions: string[]; slot: string | null; injury: string | null; games: number; exp_points: number; starts_some_day: boolean }[];
+}
+
+export interface EspnLookupResponse {
+  league_id: string; name: string; platform: "espn"; season: number; size: number; scoring_type: string;
+  format: NbaFormat; lineups: "daily" | "weekly"; slots: string[];
+  teams: { team_id: string; name: string; owner: string | null; wins: number; losses: number; ties: number; mine: boolean }[];
+  drafted: boolean; is_active: boolean; saved: boolean;
 }

@@ -1,7 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, type ReactNode } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { homePage } from "./pages";
 import { api, type Ctx } from "@/lib/api";
 import type { LeagueSetting, Settings, Sport } from "@/lib/types";
 import { ErrorState } from "@/components/ui/States";
@@ -177,7 +176,8 @@ function Resolved({ sports, settings, children }: { sports: Sport[]; settings: S
       setSport: (id) => {
         lsSet(LS_SPORT, id);
         const target = sports.find((x) => x.id === id);
-        navigate(href(`/${id}/${(target && homePage(target.features)?.path) ?? "today"}`, { league: null, scoring: null }));
+        // /<sport> is the Home route, which picks the first page for the league's format (basketball) or Today (football).
+        navigate(href(`/${target ? id : sports[0].id}`, { league: null, scoring: null }));
       },
       href,
       sportHref: (rel, extra) => href(`/${sport.id}/${rel}`, extra),

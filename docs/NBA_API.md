@@ -1421,6 +1421,8 @@ ones the `espn_s2` and `SWID` cookies saved on the entry (like football). Respon
 is remembered for 10 minutes. **Do not scan ESPN ids in bulk: a ~50k-request burst got this machine blocked for ~25 minutes.**
 
 ### Adding a league
+* `POST /leagues/espn-lookup` with `{league_id, espn_s2?, swid?}` is the same call with the cookies in the body (the web app uses it: a
+  query string lands in the server's access log, and the cookies are a login).
 * `GET /leagues/espn-lookup?league_id&espn_s2&swid` -> `{league_id, name, season, size, scoring_type, format {..., lineups:
   "daily"|"weekly"}, slots, teams [{team_id, name, owner, wins, losses, ties, mine}], drafted, is_active, saved}`. 404 unknown
   league/season, 403 private (needs cookies), 502 ESPN unreachable/blocked.
