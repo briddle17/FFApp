@@ -108,9 +108,9 @@ function buildSteps(p: PlayerRow, bd: Breakdown, scoring: string): Step[] {
   steps.push({
     title: "Fantasy points", icon: <Calculator className={ic} aria-hidden />,
     text: <>Applying <strong className="font-semibold text-fg">{scoring}</strong> scoring to that stat line gives {p.expert_rank != null && p.model_proj != null
-      ? <>our model&apos;s {b(pts(p.model_proj))} points. Blended 50/50 with the FantasyPros consensus ({p.position}{Math.round(p.expert_rank)} this week), which backtests better than either alone, the projection is {b(pts(p.proj))}</>
-      : <>a projection of {b(pts(p.proj))} points</>}. The realistic range is {b(range(p.p10, p.p90))} (P10 to P90); the median outcome is {b(pts(p.p50))} because fantasy scores skew toward busts with a long ceiling.</>,
-    tiles: [{ label: "Floor (P10)", value: pts(p.p10) }, { label: "Median", value: pts(p.p50) }, { label: "Projection", value: pts(p.proj) }, { label: "Ceiling (P90)", value: pts(p.p90) }],
+      ? <>our model&apos;s {b(pts(p.model_proj))} points. Blended 50/50 with the FantasyPros consensus ({p.position}{Math.round(p.expert_rank)} this week), which has beaten either alone in past seasons, the projection is {b(pts(p.proj))}</>
+      : <>a projection of {b(pts(p.proj))} points</>}. The likely range is {b(range(p.p10, p.p90))}; the median outcome is {b(pts(p.p50))} because fantasy scores skew toward busts with a long upside.</>,
+    tiles: [{ label: "Low end", value: pts(p.p10) }, { label: "Typical", value: pts(p.p50) }, { label: "Projection", value: pts(p.proj) }, { label: "High end", value: pts(p.p90) }],
   });
   return steps;
 }
@@ -383,15 +383,15 @@ export default function PlayerDetail() {
               )}
             </div>
             <RangeBar className="mt-4" p10={p.p10} p90={p.p90} proj={p.proj} actual={p.actual} max={max} position={p.position} />
-            <div className="num mt-1 flex justify-between text-[12px] text-muted"><span>{isNba ? "Bad game" : "Floor"} {pts(p.p10)}</span><span>{isNba ? "Great game" : "Ceiling"} {pts(p.p90)}</span></div>
+            <div className="num mt-1 flex justify-between text-[12px] text-muted"><span>{isNba ? "Bad game" : "Low end"} {pts(p.p10)}</span><span>{isNba ? "Great game" : "High end"} {pts(p.p90)}</span></div>
           </div>
         </div>
       </Card>
 
       <div className="mb-4 grid grid-cols-2 gap-3 md:grid-cols-4">
-        <StatTile label={isNba ? "Bad game" : "Floor (P10)"} value={pts(p.p10)} sub={isNba ? "1 game in 10 is worse" : "10% chance below"} />
-        <StatTile label={isNba ? "Typical game" : "Median"} value={pts(p.p50)} sub={isNba ? "half his games score more" : "50th percentile"} />
-        <StatTile label={isNba ? "Great game" : "Ceiling (P90)"} value={pts(p.p90)} sub={isNba ? "1 game in 10 is better" : "10% chance above"} />
+        <StatTile label={isNba ? "Bad game" : "Low end"} value={pts(p.p10)} sub={isNba ? "1 game in 10 is worse" : "1 game in 10 scores less"} />
+        <StatTile label={isNba ? "Typical game" : "Typical"} value={pts(p.p50)} sub="half his games score more" />
+        <StatTile label={isNba ? "Great game" : "High end"} value={pts(p.p90)} sub={isNba ? "1 game in 10 is better" : "1 game in 10 scores more"} />
         <StatTile label="Chance to play" value={pct(p.p_play ?? (p.position === "DST" ? 1 : null))} sub={p.injury ? p.injury : "healthy"} tone={p.p_play !== null && p.p_play < 0.8 ? "bad" : undefined} />
       </div>
 

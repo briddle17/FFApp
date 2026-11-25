@@ -74,7 +74,7 @@ export function Explainer({ d }: { d: ValuesResponse }) {
         <summary className="flex cursor-pointer list-none items-center gap-2 p-4 text-[15px] font-semibold tracking-tight sm:px-5 [&::-webkit-details-marker]:hidden">
           <ChevronRight className="size-4 text-subtle transition group-open:rotate-90" aria-hidden />
           How these numbers work
-          <span className="text-[13px] font-normal text-muted">scoring, market, backtest</span>
+          <span className="text-[13px] font-normal text-muted">scoring, market, track record</span>
         </summary>
         <div className="space-y-6 border-t border-line p-4 text-[13px] leading-relaxed text-muted sm:p-5">
           <ul className="max-w-3xl list-none space-y-2.5">
@@ -85,7 +85,7 @@ export function Explainer({ d }: { d: ValuesResponse }) {
               left over. It is never below what the best free agents offer. A player who would rarely start for a typical team
               is worth about 0 here, even if he beats the waiver wire. Bigger leagues and superflex push the line down at
               QB, so starting QBs gain value. Our ROS projections blend our model 50/50 with the FantasyPros expert consensus,
-              because a backtest showed the blend is more accurate than either alone.
+              because past seasons showed the blend is more accurate than either alone.
             </Term>
             <Term name="Market">
               FantasyCalc redraft trade values (computed from real trades) for this league&apos;s shape: teams, PPR and
@@ -104,12 +104,12 @@ export function Explainer({ d }: { d: ValuesResponse }) {
           {bt && srcRows.length > 0 && (
             <div className="grid gap-5 lg:grid-cols-2">
               <div className="min-w-0 space-y-2">
-                <h3 className="text-[13px] font-semibold text-fg">Backtest: how well each source predicted rest-of-season points</h3>
+                <h3 className="text-[13px] font-semibold text-fg">Track record: how well each source predicted rest-of-season points</h3>
                 <p className="text-[12px]">
                   {bt.seasons[0]}&ndash;{bt.seasons[bt.seasons.length - 1]}, as of weeks {bt.asof_weeks.join("/")}. Rank correlation
                   is Spearman against actual ROS points.
                 </p>
-                <MiniTable rows={srcRows} columns={srcCols} rowKey={(r) => r.id} caption="Backtest by source" />
+                <MiniTable rows={srcRows} columns={srcCols} rowKey={(r) => r.id} caption="Track record by source" />
                 {bt.blend && (
                   <p className="text-[12px]">
                     The 50/50 blend beat our model alone in {pct(bt.blend.half_beats_ours)} of {bt.blend.splits} season/week splits
@@ -119,12 +119,12 @@ export function Explainer({ d }: { d: ValuesResponse }) {
               </div>
               <div className="min-w-0 space-y-2">
                 <h3 className="text-[13px] font-semibold text-fg">Rank correlation by position</h3>
-                <MiniTable rows={posRows} columns={posCols} rowKey={(r) => r.pos} caption="Backtest by position" />
+                <MiniTable rows={posRows} columns={posCols} rowKey={(r) => r.pos} caption="Track record by position" />
               </div>
             </div>
           )}
           <p className="text-[12px]">
-            FantasyCalc has no public history, so it can&apos;t be backtested. It is used as the &quot;what will people pay&quot;
+            FantasyCalc has no public history, so its track record can&apos;t be checked. It is used as the &quot;what will people pay&quot;
             number, not as a predictor.
           </p>
 

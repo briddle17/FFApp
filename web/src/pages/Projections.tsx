@@ -168,7 +168,7 @@ export default function Projections() {
     cols.push(
       { id: "proj", header: "Proj", title: blended ? "Our model blended 50/50 with the FantasyPros weekly consensus (D/ST: our model only)" : undefined, width: 76, align: "right", descFirst: true, sort: (p) => p.proj, cell: (p) => <span className="num text-[15px] font-bold">{pts(p.proj)}</span> },
       {
-        id: "range", header: nba ? "Likely range" : "P10 – P90", title: nba ? "Most games land inside the bar. The tick is the projection." : "80% range of outcomes. Marker = projection", width: 190, descFirst: true, sort: (p) => p.p90,
+        id: "range", header: "Likely range", title: nba ? "Most games land inside the bar. The tick is the projection." : "Eight outcomes in ten land inside the bar. The tick is the projection.", width: 190, descFirst: true, sort: (p) => p.p90,
         cell: (p) => <RangeBar p10={p.p10} p90={p.p90} proj={p.proj} actual={p.actual} max={max} position={p.position} labels />,
       },
     );
@@ -221,14 +221,14 @@ export default function Projections() {
         title="Projections"
         description={nba
           ? "Projected points for one game, with a likely range, for every player with a game left. A starting slot scores one game per week. Tap a player for the breakdown."
-          : "Mean projection with a P10–P90 outcome range for every player. Click a row for the full breakdown."}
+          : "Average projection with a likely range of outcomes for every player. Click a row for the full breakdown."}
         meta={<><Badge tone="accent">{scoringLabel}</Badge><Badge>{season} &middot; Week {week}</Badge></>}
       />
 
       <div className="mb-3 flex flex-wrap items-center gap-2">
         <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter by position">
           {sport.positions.map((pos) => (
-            <ToggleChip key={pos} active={positions.includes(pos)} color={nba ? `color-mix(in srgb, ${sport.position_colors[pos]} 38%, var(--fg))` : sport.position_colors[pos]} onClick={() => toggle(pos)}>{pos}</ToggleChip>
+            <ToggleChip key={pos} active={positions.includes(pos)} color={sport.position_colors[pos]} onClick={() => toggle(pos)}>{pos}</ToggleChip>
           ))}
           <Button variant="ghost" size="sm" onClick={() => setPositions(sport.positions)}>All</Button>
         </div>

@@ -420,3 +420,22 @@ analysed one week at a time; no ESPN transaction feed (waiver timing = `waiverPr
 CDN-blocked for ~25 minutes, so fetches are spaced and a block is remembered.
 **Where:** `ffproj/nba/{espnleague,pointsservice,fmtservice,catservice,cats}.py`, `api/routers/{nba,meta}.py`, `tests/test_nba_espn.py`,
 `tests/data/espn_fba/`, `docs/NBA_API.md` "ESPN leagues".
+
+## 2026-11-19 · NBA P(play): train on every team game, not only the rows the box lists
+
+**Decision:** Fit and run P(play) on a complete player-game grid: team games a player sat out without ESPN listing him become DNP
+rows (`data.fill_absences`; at fit time also up to 30 team games past his last row), and the absence streak enters as flags with
+minutes / availability interactions plus back-to-back x minutes, back-to-back x healthy and late-season terms. `MODEL_VER` 2 to 3
+(cached fits refit once). No global rescale or thinning. Also: `officialreport.parse_player` splits glued suffixes ("ButlerIII").
+**Why:** The 0.88 / 0.88 calibration was checked on existing rows only; the box omits about 13 percent of a rotation player's team
+games (16 percent for stars), so P(play) was 0.96 for stars who played 0.84 of their team's games (the formats backtest of
+METHODOLOGY 14.7 exposed it; diagnosis in 14.8).
+**Result (walk-forward 2022-23..2025-26):** P(play) Brier 0.193 to 0.106, per-game fantasy bias +1.93 to -0.01, RMSE 8.41 to 7.37
+on the full universe. Formats backtest: best-ball weekly bias +43.9 to +5.4, MAE 60.5 to 50.3, coverage 0.558 to 0.683; category
+Brier 0.1925 to 0.1858; matchup Brier 0.1988 to 0.1833.
+**Trade-offs:** On the old benchmark set (existing rows only) RMSE is 7.08 to 7.35 and bias +0.04 to -0.99: that set drops
+absences, so it is the wrong yardstick. Stars are still 1 point over (3-4 in the formats pool); category win chances stay
+over-confident at the extremes (variance, not availability); absences do not persist across a week's games. An unflagged player's
+next game is slightly low once the injury feed is live (the baseline includes announced absences; no history to fit it).
+**Where:** `ffproj/nba/data.py fill_absences`, `ffproj/nba/model.py` (`derive_absence`, `PLAY_FEATS`, `build_state(tail=)`,
+`MODEL_VER`), `ffproj/nba/officialreport.py`, METHODOLOGY 14.8.

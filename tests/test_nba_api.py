@@ -171,9 +171,10 @@ def test_upcoming_rows_and_absence():
     assert sorted(up["athlete_id"]) == ["ghost", "star"] and set(up["game_id"]) == {"g4"}   # last season's player is gone
     assert up.set_index("athlete_id")["miss_extra"].to_dict() == {"star": 0.0, "ghost": 2.0}
     feats = pd.DataFrame({"miss_extra": [0.0, 2.0], "pe6": [0.9, 0.9], "pe20": [0.9, 0.9], "cm": [0.0, 0.0],
-                          "sr": [5.0, 5.0]})
+                          "sr": [5.0, 5.0], "m1": [30.0, 30.0], "b2b": [0.0, 1.0], "gs": [10.0, 10.0]})
     out = M.apply_absence(feats)
     assert out["cm"].tolist() == [0, 2] and out["miss_short"].tolist() == [0.0, 1.0] and out["pe6"].iloc[1] < out["pe6"].iloc[0]
+    assert out["cm2"].tolist() == [0.0, 1.0]   # streak flags follow the fold
 
 
 def test_lockin_and_matchup_do_not_write_the_points_log(client, tmp_path):

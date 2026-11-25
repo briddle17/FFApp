@@ -64,7 +64,7 @@ function Plan({ d }: { d: StreamingResponse }) {
 
       <section>
         <SectionTitle title="Week by week" hint="Ringed: who plays each week under the plan. Shading compares each week to a league starter at the position." actions={<HeatLegend unlined={unlined} />} />
-        <Card padded={false} className="overflow-x-auto">
+        <Card padded={false} className="overflow-x-auto" tabIndex={0} role="region" aria-label="Week by week plan, scrolls sideways">
           <table className="w-full min-w-[520px] border-separate border-spacing-1 text-[13px]">
             <thead>
               <tr className="text-[11px] font-semibold uppercase tracking-wide text-muted">

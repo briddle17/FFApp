@@ -43,6 +43,10 @@ STATUSES = {"out": "Out", "doubtful": "Doubtful", "questionable": "Questionable"
 HEADERS = ("GameDate", "GameTime", "Matchup", "Team", "PlayerName", "CurrentStatus", "Reason")
 COLS = ("date", "time", "matchup", "team", "player", "status", "reason")
 PLAYER_RE = re.compile(r"^[^,]+,[^,]+$")
+# "Butler III" arrives as "ButlerIII" (the PDF text extraction glues the suffix onto the last name); a capital
+# suffix right after a lower-case letter or a full stop is split off again. A bare "V" is left alone (too many
+# surnames end in a lower-case letter plus V-like text to be sure), the spaced "Smith V" form survives as it is.
+SUFFIX_RE = re.compile(r"(?<=[a-z.])(Jr\.?|Sr\.?|III|II|IV)$")
 NOT_SUBMITTED = "NOTYETSUBMITTED"
 
 
@@ -127,11 +131,13 @@ def pretty_reason(raw: str) -> tuple[str, str]:
 
 
 def parse_player(cell: str) -> str | None:
-    """"Beal,Bradley" -> "Bradley Beal" (the report lists Last,First); None when the cell is not a player."""
+    """"Beal,Bradley" -> "Bradley Beal" (the report lists Last,First); None when the cell is not a player. A glued
+    suffix is separated again: "ButlerIII,Jimmy" -> "Jimmy Butler III", "JacksonJr.,Jaren" -> "Jaren Jackson Jr."."""
     cell = " ".join((cell or "").split())
     if not PLAYER_RE.match(cell):
         return None
     last, first = (x.strip() for x in cell.split(","))
+    last = SUFFIX_RE.sub(lambda m: " " + m.group(1), last)
     return f"{first} {last}".strip()
 
 
