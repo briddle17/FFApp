@@ -193,6 +193,7 @@ class GameRec:
     points: float | None = None
     started: bool = False
     partial: float | None = None    # live game running total, for display
+    frac_left: float | None = None  # live game: share of the game still to play (ESPN clock), None = unknown
     samples: np.ndarray | None = None
     p_play: float | None = None
 
@@ -212,6 +213,8 @@ class PlayerWeek:
     lock: dict | None = None        # {"game_idx", "source": "inferred"|"manual", "confidence", "note"}
     notes: list = field(default_factory=list)
     question: str | None = None     # "Sleeper still shows an earlier score; tell us if you locked it"
+    injury_info: dict | None = None  # injuries.player_injury(): plain-word status, news, minutes cap (None = healthy)
+    certainty: str = "sure"          # how sure the lock state is: "sure" | "inferred" (read from snapshots) | "unknown"
 
 
 @dataclass
@@ -368,6 +371,7 @@ def build_team_week(team: NbaTeam, matchup: NbaMatchup | None, league: NbaLeague
                 elif g.game_id in results.live:
                     rec.status = "live"
                     rec.partial = line["points"] if line and line["played"] else None
+                    rec.frac_left = results.frac_left.get(g.game_id)
                     if line is not None and not line["played"]:
                         continue
                 else:       # tipped off, no box anywhere: still on (ESPN lags tipoff) unless it must be over
@@ -405,6 +409,8 @@ def build_team_week(team: NbaTeam, matchup: NbaMatchup | None, league: NbaLeague
                 started = [r for r in pw.games if r.started]
         inf = infer_lock(pw.credited, started, now.timestamp(), (snaplog or {}).get((team.team_id, pw.pid)),
                          week_over)
+        pw.certainty = ("unknown" if inf["state"] == "unknown" else
+                        "inferred" if inf["confidence"] == "snapshots" else "sure")
         last = started[-1] if started else None
         if (last is not None and inf["state"] == "unlocked" and last.status == "final"
                 and _match(last.points, pw.credited or 0.0) == 1 and pw.credited is not None):
@@ -474,7 +480,7 @@ def _band(x: np.ndarray) -> dict:
 def _game_json(r: GameRec) -> dict:
     out = {"game_id": r.game_id, "date": r.tip.date().isoformat(), "tip": r.tip.isoformat(timespec="minutes"),
            "opp": r.opp, "home": r.home, "status": r.status, "points": r.points, "started": r.started,
-           "partial": r.partial, "p_play": None if r.p_play is None else round(r.p_play, 3)}
+           "partial": r.partial, "frac_left": None if r.frac_left is None else round(r.frac_left, 3), "p_play": None if r.p_play is None else round(r.p_play, 3)}
     out["proj"] = _band(r.samples) if r.samples is not None else None
     return out
 
@@ -503,13 +509,14 @@ def _slot_rows(tw: TeamWeek, league: NbaLeague, lineup: dict | None = None) -> l
         rows.append({
             "index": i, "slot": slot,
             "player": {"id": pw.pid, "name": pw.name, "team": pw.team, "positions": list(pw.positions),
-                       "injury": pw.injury},
+                       "injury": pw.injury, "injury_info": pw.injury_info},
             "state": state, "credited": pw.credited,
             "locked_game": None if lg is None else {**_game_json(lg), "source": pw.lock["source"],
                                                     "confidence": pw.lock["confidence"], "inferred": pw.lock["source"] == "inferred",
                                                     "note": pw.lock["note"]},
             "games": [_game_json(r) for r in pw.games],
-            "lock_question": pw.question, "lock_question_applies": pw.question is not None, "notes": pw.notes})
+            "lock_question": pw.question, "lock_question_applies": pw.question is not None, "notes": pw.notes,
+            "lock_certainty": pw.certainty})
     return rows
 
 
@@ -532,6 +539,7 @@ def lockin_report(league: NbaLeague, me: TeamWeek, opp: TeamWeek, week: int, now
                          "player_id": a.alt_pid, "name": name[a.alt_pid].name if a.alt_pid in name else a.alt_pid,
                          "mean": round(a.alt_mean, 1), "tip": a.alt_day.isoformat(timespec="minutes")},
                      "lock_question_applies": pw.question is not None, "lock_question": pw.question,
+                     "lock_certainty": pw.certainty,
                      "p_win_lock": round(a.p_win_lock, 4),
                      "p_win_wait": round(a.p_win_wait, 4), "p_win_defer": round(a.p_win_defer, 4),
                      "ev_lock": round(a.ev_lock, 2), "ev_wait": round(a.ev_wait, 2), "v_next": round(a.v_next, 2),
@@ -541,7 +549,7 @@ def lockin_report(league: NbaLeague, me: TeamWeek, opp: TeamWeek, week: int, now
               for i, pid in sorted(adv.lineup.items())]
     warnings = list(dict.fromkeys(results.warnings + me.warnings + [f"opponent: {w}" for w in opp.warnings]))
     bench = [{"player": {"id": pw.pid, "name": pw.name, "team": pw.team, "positions": list(pw.positions),
-                         "injury": pw.injury}, "games": [_game_json(r) for r in pw.games]}
+                         "injury": pw.injury, "injury_info": pw.injury_info}, "games": [_game_json(r) for r in pw.games]}
              for pw in me.players.values() if pw.slot_idx is None and pw.games]
     return {"league": league.name, "season": league.season, "week": week,
             "now": to_eastern(now).replace(tzinfo=None).isoformat(timespec="minutes"),

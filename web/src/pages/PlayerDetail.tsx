@@ -1,5 +1,6 @@
 import { useMedia } from "@/lib/nba";
-import { NbaError } from "@/components/nba";
+import { InjuryChip, InjuryFreshness, InjuryNews, NbaError, injuryInfoOf } from "@/components/nba";
+import type { NbaInjuryMeta } from "@/lib/types";
 import { useMemo, type ReactNode } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { ArrowLeft, Calculator, Gauge, History, Layers, Percent, Swords, Target, Trophy } from "lucide-react";
@@ -354,9 +355,12 @@ export default function PlayerDetail() {
                 <PositionChip position={p.position} />
                 {p.team && <Badge>{p.team}</Badge>}
                 {p.opp && <span className="inline-flex items-center gap-1"><Swords className="size-3.5" aria-hidden />{p.opp === "BYE" ? "Bye week" : `vs ${p.opp}`}</span>}
-                <InjuryTag status={p.injury} />
+                {isNba ? <InjuryChip info={injuryInfoOf(p)} legacy={p.injury} /> : <InjuryTag status={p.injury} />}
                 {p.low_data && <Badge tone="warn" title="Limited history for this player">Low data</Badge>}
               </div>
+              {isNba && <InjuryNews info={injuryInfoOf(p)} className="mt-2" />}
+              {isNba && injuryInfoOf(p)?.reason && <p className="mt-1 text-[12px] text-muted">{injuryInfoOf(p)!.reason}</p>}
+              {isNba && <div className="mt-2 text-[12px] text-subtle"><InjuryFreshness meta={q.data as NbaInjuryMeta} /></div>}
               <div className="mt-2 text-[12px] text-subtle">{season} &middot; Week {week} &middot; {scoringLabel}</div>
             </div>
           </div>

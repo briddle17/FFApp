@@ -106,6 +106,8 @@ class LockAdvice:
     alt_pid: str | None = None        # best bench option that waiting frees this slot for
     alt_mean: float | None = None
     alt_day: dt.datetime | None = None
+    own_mean: float | None = None     # projection of his OWN next game (what the card leads with)
+    own_tip: dt.datetime | None = None
 
 
 @dataclass
@@ -463,29 +465,37 @@ def _when(t: dt.datetime) -> str:
 
 
 def plain_reason(name: str, S: float, v_next: float, action: str, p_lock: float, p_wait: float, ev_lock: float,
-                 ev_wait: float, dl, alt_name: str | None, alt_mean: float | None, alt_tip) -> str:
-    """The recommendation in plain English (every number comes from the simulation)."""
+                 ev_wait: float, dl, alt_name: str | None, alt_mean: float | None, alt_tip,
+                 own_mean: float | None = None, own_tip=None) -> str:
+    """The recommendation in plain English (every number comes from the simulation). Leads with the player's OWN
+    next game and its projection, because that is what a manager is weighing, then says why waiting is or is not
+    worth it. The win-chance change is not repeated here: the card shows it once, as a single difference.
+    `ev_wait - ev_lock` is the gap in the whole WEEK's projected points between the two plans (it includes the
+    bench option and later games), so it is worded as the week, never as "the slot is worth"."""
     if dl is None:
         return (f"Lock {S:.1f}: {name} has no games left this week, so there is nothing to wait for and locking "
                 "keeps the slot's score.")
-    pl, pw = f"{p_lock:.0%}", f"{p_wait:.0%}"
+    first = name.split()[0]
+    lead = f"{first} plays {_when(own_tip or dl)}, projected {own_mean:.1f}. " if own_mean is not None else ""
     tail = f" Decide before {_when(dl)}."
+    week = ev_wait - ev_lock
     if action == "LOCK":
-        why = (f"{S:.1f} beats the {v_next:.1f} he is expected to be worth if you wait" if S >= v_next else
-               f"He is expected to be worth {v_next:.1f} if you wait, but taking the sure {S:.1f} fits your "
-               "position better")
-        chance = (f"locking raises your win chance from {pw} to {pl}." if p_lock - p_wait > 0.005 else
-                  f"the win chances are about the same ({pl} locking vs {pw} waiting).")
-        return f"Lock {S:.1f}. {why}; {chance}{tail}"
-    if alt_name and ev_wait > ev_lock + 0.05:
-        return (f"Don't lock {S:.1f}. Waiting frees this slot for {alt_name}, who is projected for {alt_mean:.1f} "
-                f"on {_when(alt_tip)}, and the slot is then worth about {ev_wait - ev_lock:.1f} more points than "
-                f"banking {S:.1f}; your win chance goes from {pl} (lock) to {pw} (wait).{tail}")
+        if S >= v_next:
+            why = (f"Playing on is worth about {v_next:.1f} on average, less than the {S:.1f} you already have, so "
+                   "bank it.")
+        else:
+            why = (f"Playing on is worth about {v_next:.1f} on average, but with the week this close the sure "
+                   f"{S:.1f} gives you the better chance to win.")
+        return f"Lock {S:.1f}. {lead}{why}{tail}"
+    if alt_name and week > 0.05:
+        return (f"Don't lock {S:.1f}. {lead}Waiting keeps your options open: if {first}'s game goes badly the slot can "
+                f"still go to {alt_name} ({alt_mean:.1f}, {_when(alt_tip)}). That is projected to leave your whole "
+                f"week {week:.1f} points ahead of banking {S:.1f}.{tail}")
     if S < v_next:
-        return (f"Don't lock {S:.1f}: he is expected to be worth {v_next:.1f} if he plays on. Waiting moves your "
-                f"win chance from {pl} to {pw}.{tail}")
-    return (f"Don't lock {S:.1f}. It beats the {v_next:.1f} he is expected to be worth, but you need upside to win "
-            f"this week, and waiting moves your win chance from {pl} to {pw}.{tail}")
+        return (f"Don't lock {S:.1f}. {lead}Playing on is worth about {v_next:.1f} on average, more than the "
+                f"{S:.1f} you have.{tail}")
+    return (f"Don't lock {S:.1f}. {lead}{S:.1f} beats the {v_next:.1f} playing on is worth, but you need upside to "
+            f"win this week, so the second game gives you the better chance.{tail}")
 
 
 def advise(state: WeekState, opponent, policy: str = "rollout", rule7: str = "started",
@@ -550,13 +560,15 @@ def advise(state: WeekState, opponent, policy: str = "rollout", rule7: str = "st
         dl = tm.gtip[i][0] if tm.gdays[i] else None
         alt = _alt(tm, i) if tm.gdays[i] else None
         nm = (names or {}).get(pid, pid)
+        own_mean = float(tm.gx[i][0].mean()) if tm.gdays[i] and tm.gx[i] else None
+        own_tip = tm.gtip[i][0] if tm.gdays[i] and tm.gx[i] else None
         reason = plain_reason(nm, S, v_next, action, res["lock"][0], res["wait"][0], res["lock"][1], res["wait"][1],
                               dl, None if alt is None else (names or {}).get(alt[0], alt[0]),
-                              None if alt is None else alt[1], None if alt is None else alt[2])
+                              None if alt is None else alt[1], None if alt is None else alt[2], own_mean, own_tip)
         advs.append(LockAdvice(pid, game_idx, S, dl, action, res["lock"][0], res["wait"][0], res["defer"][0],
                                res["lock"][1], res["wait"][1], v_next, ev_action, reason, thr_action,
                                None if alt is None else alt[0], None if alt is None else alt[1],
-                               None if alt is None else alt[2]))
+                               None if alt is None else alt[2], own_mean, own_tip))
     plan_trace = {"banked": {}}
     plan = _run(tm, mode, decisions, trace=plan_trace, **kw)     # the whole recommended plan, same random numbers
     # lineup / projection under the recommendations (pending players with later deadlines stay reserved)

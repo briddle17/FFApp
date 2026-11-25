@@ -104,6 +104,31 @@ def test_record_manual_lock_changes_the_report(client):
     assert len(client.get("/api/nba/lockin/locks").json()["locks"]) == 1
 
 
+def test_undo_a_recorded_lock(client):
+    client.post("/api/nba/lockin/lock", json={"league": KEY, "player_id": "p2", "game_date": "2026-11-16"})
+    assert client.get("/api/nba/lockin", params={"league": KEY, "sims": 200}).json()["slots"][1]["state"] == "locked"
+    r = client.delete("/api/nba/lockin/lock", params={"league": KEY, "player_id": "p2", "game_date": "2026-11-16"})
+    assert r.status_code == 200 and r.json()["removed"][0]["points"] == 24.0
+    back = client.get("/api/nba/lockin", params={"league": KEY, "sims": 200}).json()
+    assert back["slots"][1]["state"] == "pending" and "p2" in [x["player_id"] for x in back["recommendations"]]
+    assert client.get("/api/nba/lockin/locks").json()["locks"] == []
+    # nothing left to undo: 404, and an unknown league is a 404 too
+    assert client.delete("/api/nba/lockin/lock", params={"league": KEY, "player_id": "p2"}).status_code == 404
+    assert client.delete("/api/nba/lockin/lock", params={"league": "sleeper:nope", "player_id": "p2"}).status_code == 404
+    # it can be recorded again after an undo (the web app's "undo the undo")
+    assert client.post("/api/nba/lockin/lock", json={"league": KEY, "player_id": "p2", "game_date": "2026-11-16"}).status_code == 200
+
+
+def test_lockin_slots_carry_injury_info_and_lock_certainty(client):
+    d = client.get("/api/nba/lockin", params={"league": KEY, "sims": 200}).json()
+    assert all("injury_info" in s["player"] for s in d["slots"] if s["player"])
+    assert all(s["lock_certainty"] in ("sure", "inferred", "unknown") for s in d["slots"])
+    assert d["slots"][0]["lock_certainty"] == "unknown"          # the fixture's open "did you lock it?" question
+    assert all(r["lock_certainty"] in ("sure", "inferred", "unknown") for r in d["recommendations"])
+    assert all("frac_left" in g for s in d["slots"] for g in s["games"])
+    assert "unmatched" in d and "injury_updated_at" in d
+
+
 def test_league_and_lookup_shapes(client, monkeypatch):
     d = client.get(f"/api/nba/leagues/{KEY}").json()
     assert d["lineup_slots"] == ["PG", "SG"] and d["my_team_id"] == "1" and d["matchups"][0]["is_mine"]

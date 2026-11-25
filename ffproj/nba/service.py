@@ -262,6 +262,7 @@ def build_bundle(league_id: str, inp: Inputs, roster: str | None = None, week: i
             st = sts.get(pw.aid)
             if st is not None and st["source"] != "sleeper":
                 pw.injury = INJ.legacy_tag(st) or None
+            pw.injury_info = INJ.player_injury(st)
     unm = unmatched_players(league, inp)
     if unm["rostered"]:
         results.warnings.append(f"{unm['n_rostered']} rostered player(s) could not be matched to an ESPN player "
@@ -390,6 +391,10 @@ def build_waivers(b: WeekBundle, inp: Inputs, ros_proj: M.Projection | None, tx_
     meta = overlay_meta(inp.meta, inp.mapping, injury_statuses(inp, report, b.week, b.now))
     res = WV.evaluate(b, meta, inp.mapping, inp.calendar, rostered, lambda t: cal.week_of(t.date()), ros,
                       tx_drops, trending, clear)
+    sts = injury_statuses(inp, report, b.week, b.now)
+    inv = {pid: aid for pid, aid in inp.mapping.items()}
+    for c in res.get("candidates", []):          # plain-word status and news for the candidate (None = healthy)
+        c["player"]["injury_info"] = INJ.player_injury(sts.get(inv.get(c["player"]["id"])))
     mine = league.teams[b.me.team_id]
     warn = list(b.me.warnings)
     if ros_proj is None:

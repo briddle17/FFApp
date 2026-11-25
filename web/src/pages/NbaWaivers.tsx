@@ -10,11 +10,11 @@ import { cn } from "@/lib/cn";
 import { useTitle } from "@/lib/useTitle";
 import { Badge, Card, SectionTitle } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
-import { Switch, ToggleChip } from "@/components/ui/Form";
+import { ToggleChip } from "@/components/ui/Form";
 import { EmptyState } from "@/components/ui/States";
 import { PageHeader } from "@/components/ui/PageHeader";
-import { InjuryTag, PositionChip } from "@/components/player";
-import { BlockSkeleton, DataStatus, NbaError, NbaNoLeague } from "@/components/nba";
+import { PositionChip } from "@/components/player";
+import { BlockSkeleton, DataStatus, InjuryChip, InjuryNews, NbaError, NbaNoLeague, TapSwitch, UnmatchedNotice, injuryInfoOf } from "@/components/nba";
 
 const POSITIONS = ["PG", "SG", "SF", "PF", "C"];
 
@@ -49,17 +49,25 @@ function Availability({ c }: { c: NbaWaiverCandidate }) {
   const waivers = a.state === "waivers";
   return (
     <div className="text-[13px]">
-      <Badge tone={waivers ? "warn" : "good"} className="text-[12px]">
+      <Badge tone={waivers ? "warn" : "good"} className="text-[12px]" title={a.reason || undefined}>
         {waivers ? <Clock className="size-3" aria-hidden /> : <Zap className="size-3" aria-hidden />}
-        {waivers ? "On waivers" : "Free agent now"}
+        {waivers
+          ? (a.active_from ? `Claim runs ${fmtTip(a.active_from)}` : "Claim runs at the next waiver run")
+          : "Add now: free agent"}
       </Badge>
       <p className="mt-1 text-[12px] text-muted">
         {waivers
-          ? (a.active_from ? `Claim runs ${fmtTip(a.active_from)}; only later games count.` : "Claim runs at the next waiver run.")
-          : "Add him now: his remaining games count for you."}
+          ? "On waivers: only his later games count for you."
+          : "His remaining games count for you from the moment you add him."}
       </p>
     </div>
   );
+}
+
+/** What the net figure is measured against: the best drop (or none needed). */
+function netSub(c: NbaWaiverCandidate): string {
+  const dr = c.drops[0];
+  return dr?.player ? `after dropping ${dr.player.name}` : "open roster spot";
 }
 
 function UseBadge({ use }: { use: "starts" | "bench" }) {
@@ -81,9 +89,10 @@ function PlayerName({ c }: { c: NbaWaiverCandidate }) {
         </Link>
         {c.player.positions.map((p) => <PositionChip key={p} position={p} />)}
         <span className="text-[12px] text-muted">{c.player.team ?? "No team"}</span>
-        <InjuryTag status={c.player.injury} />
+        <InjuryChip info={injuryInfoOf(c.player)} legacy={c.player.injury} />
       </div>
-      {c.player.injury_note && <p className="mt-0.5 text-[12px] text-muted">{c.player.injury_note}</p>}
+      {injuryInfoOf(c.player) ? <InjuryNews info={injuryInfoOf(c.player)} className="mt-1" />
+        : c.player.injury_note && <p className="mt-0.5 text-[12px] text-muted">{c.player.injury_note}</p>}
     </div>
   );
 }
@@ -109,7 +118,7 @@ function DropList({ c, blocked }: { c: NbaWaiverCandidate; blocked: Map<string, 
                 <Link to={sportHref(`players/${encodeURIComponent(dr.player.id)}`)} className="inline-flex min-h-11 items-center text-sm font-semibold hover:text-accent hover:underline lg:min-h-0">{dr.player.name}</Link>
               ) : <span className="text-sm font-semibold">Open roster spot</span>}
               {dr.player?.team && <span className="text-[12px] text-muted">{dr.player.team}</span>}
-              {dr.player && <InjuryTag status={dr.player.injury} />}
+              {dr.player && <InjuryChip info={injuryInfoOf(dr.player)} legacy={dr.player.injury} />}
               {isProtected && <Badge tone="warn" className="text-[12px]"><ShieldCheck className="size-3" aria-hidden />Protected</Badge>}
               {cant && <Badge className="text-[12px]"><Lock className="size-3" aria-hidden />Can't drop this week</Badge>}
               <span className="num ml-auto text-[12px] text-muted">
@@ -166,7 +175,7 @@ function CandidateCard({ c, blocked, open, onToggle }: { c: NbaWaiverCandidate; 
         <Stat label="Games left this week">{int(c.games_left)}</Stat>
         <Stat label="Chance to win this week"><Delta value={c.this_week.d_p_win} text={dChance(c.this_week.d_p_win)} label="chance to win" /></Stat>
         <Stat label="Points this week"><Delta value={c.this_week.d_exp_points} text={d1(c.this_week.d_exp_points)} label="points" /></Stat>
-        <Stat label="Points, next 4 weeks" sub={`${d1(c.ros.delta_vs_best_drop)} vs your best drop`}>{p1(c.ros.points)}</Stat>
+        <Stat label="Net points, about 4 weeks" sub={netSub(c)}><Delta value={c.value_points} text={d1(c.value_points)} label="points" /></Stat>
         <Stat label="Trending">{c.trending_adds ? <span className="inline-flex items-center gap-1"><Flame className="size-3.5 text-warn" aria-hidden />{int(c.trending_adds)}<span className="text-[11px] font-normal text-muted"> adds today</span></span> : EM}</Stat>
         <Stat label="On your team"><UseBadge use={c.this_week.use} /></Stat>
       </dl>
@@ -196,7 +205,7 @@ function CandidateTable({ rows, blocked, openIds, toggle }: { rows: NbaWaiverCan
             <th scope="col" className={cn(th, "text-right")} title="Games left this week">Games</th>
             <th scope="col" className={cn(th, "text-right")} title="Change in your chance to win this week if you add him and make the best drop">Win chance</th>
             <th scope="col" className={cn(th, "text-right")} title="Change in your expected points this week">Points</th>
-            <th scope="col" className={cn(th, "text-right")} title="Lineup points he is worth over the next 4 weeks">Next 4 wks</th>
+            <th scope="col" className={cn(th, "text-right")} title="Points he adds to your lineup this week and over about the next 4 weeks, after the best drop">Net, 4 wks</th>
             <th scope="col" className={cn(th, "text-right")} title="People adding him in the last 24 hours, across all Sleeper leagues">Trending</th>
             <th scope="col" className={cn(th, "text-left")}>Role</th>
           </tr>
@@ -211,7 +220,7 @@ function CandidateTable({ rows, blocked, openIds, toggle }: { rows: NbaWaiverCan
                 <td className="num px-3 py-3 text-right">{int(c.games_left)}</td>
                 <td className="num px-3 py-3 text-right"><Delta value={c.this_week.d_p_win} text={dChance(c.this_week.d_p_win)} label="chance to win" /></td>
                 <td className="num px-3 py-3 text-right"><Delta value={c.this_week.d_exp_points} text={d1(c.this_week.d_exp_points)} label="points" /></td>
-                <td className="num px-3 py-3 text-right"><div className="font-semibold">{p1(c.ros.points)}</div><div className="text-[11px] text-muted">{d1(c.ros.delta_vs_best_drop)} vs best drop</div></td>
+                <td className="num px-3 py-3 text-right"><div className="font-semibold"><Delta value={c.value_points} text={d1(c.value_points)} label="points" /></div><div className="text-[11px] text-muted">{netSub(c)}</div></td>
                 <td className="num px-3 py-3 text-right">{c.trending_adds ? int(c.trending_adds) : EM}</td>
                 <td className="px-3 py-3"><UseBadge use={c.this_week.use} />{c.claim_priority != null && <div className="num mt-1 text-[11px] text-muted">Claim priority {c.claim_priority}</div>}</td>
               </tr>
@@ -245,7 +254,8 @@ function Summary({ d }: { d: NbaWaiversResponse }) {
         </div>
       </div>
       <p className="mt-3 text-[12px] text-muted">
-        Ranked by points added to your lineup this week and over the next 4 weeks. We don't estimate prices: how much of your free-agent budget (FAAB) to bid is up to you.
+        Sorted by net points added to your lineup this week and over about the next 4 weeks, after the best drop (highest first), so a one-game player can rank below a regular.
+        We don't estimate prices: how much of your free-agent budget (FAAB) to bid is up to you.
         We looked at {int(d.considered)} free agents and tested the best {int(d.simulated)}.
       </p>
     </Card>
@@ -306,14 +316,15 @@ export default function NbaWaivers() {
       {d && (
         <>
           <DataStatus q={q} />
+          <UnmatchedNotice unmatched={d.unmatched} scope="both" className="mb-4" />
           <Summary d={d} />
 
           <div className="mb-3 flex flex-wrap items-center gap-x-4 gap-y-2">
             <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter by position">
               {["All", ...POSITIONS].map((p) => <ToggleChip key={p} active={pos === p} onClick={() => setPos(p)}>{p}</ToggleChip>)}
             </div>
-            <Switch checked={hideNoGames} onChange={setHideNoGames} label="Hide players with no games left" />
-            <span className="num ml-auto text-[12px] text-muted" aria-live="polite">{rows.length} of {d.candidates.length} players</span>
+            <TapSwitch checked={hideNoGames} onChange={setHideNoGames} label="Hide players with no games left" />
+            <span className="num ml-auto text-[12px] text-muted" aria-live="polite">{rows.length} of {d.candidates.length} players, sorted by net points</span>
           </div>
 
           {d.candidates.length === 0 ? (
