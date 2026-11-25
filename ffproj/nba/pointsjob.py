@@ -1,7 +1,9 @@
 """Background poller for ffproj.nba.pointslog (same pattern as api/alerts_job.py; FFAPP_NO_ALERTS=1 keeps it off).
 
 Every FAST seconds while any NBA game is on or tips off within the hour, else every SLOW seconds, it reads the
-current-week matchups of each saved basketball Sleeper league and appends the changes to the snapshot log."""
+current-week matchups of each saved basketball Sleeper league and appends the changes to the snapshot log.
+It also refreshes the injury feeds and logs pre-game statuses (ffproj.nba.injuries.poll), which sets the wait to the
+injury cadence (12 min, 4 min near a tipoff) when that is shorter."""
 from __future__ import annotations
 
 import datetime as dt
@@ -34,7 +36,13 @@ def poll_once(now: dt.datetime | None = None) -> dict:
             n += 1
         except Exception:
             pass          # Sleeper hiccups: the next poll tries again
-    return {"interval": interval(now, week), "leagues": n}
+    wait = interval(now, week)
+    try:    # injury news rides the same poller: refresh the feeds and log status changes (ffproj.nba.injuries)
+        from . import injuries
+        wait = min(wait, injuries.poll(now)["interval"])
+    except Exception:
+        pass          # ESPN / NBA hiccups: the next poll tries again
+    return {"interval": wait, "leagues": n}
 
 
 def interval(now: dt.datetime, week: int) -> int:

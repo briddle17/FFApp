@@ -170,6 +170,19 @@ class VarianceModel:
         for j in range(n):
             zz = np.interp(u[:, j], QGRID, self._zq_at(proj[j], pos[j]))
             out[:, j] = np.maximum(proj[j] + sd[j] * zz, FLOOR.get(pos[j], -2))
+        # Questionable players (p_avail < 1): `proj` is the expected value, so the draw above is scaled to his
+        # points if he plays (proj / p_avail) and he scores 0 in the other (1 - p_avail) of the draws.
+        if "p_avail" in players:
+            pa = players.p_avail.fillna(1.0).to_numpy(float).clip(0.05, 1.0)
+            hit = np.where(pa < 1)[0]
+            if len(hit):
+                cp = proj / pa
+                csd = self.sd(cp, pos)
+                plays = np.random.default_rng(None if seed is None else seed + 104729).random(u.shape) < pa[None, :]
+                for j in hit:
+                    cond = np.maximum(cp[j] + csd[j] * np.interp(u[:, j], QGRID, self._zq_at(cp[j], pos[j])),
+                                      FLOOR.get(pos[j], -2))
+                    out[:, j] = np.where(plays[:, j], cond, 0.0)
         # players with no game (bye/out) score zero
         no_game = ~players.game_id.map(lambda g: isinstance(g, str)).to_numpy() | (proj <= 0)
         out[:, no_game] = 0.0

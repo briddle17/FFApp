@@ -158,7 +158,9 @@ def blend_week(proj: pd.DataFrame, weekly_ecr: pd.DataFrame | None, weight=None)
     if weekly_ecr is None or weekly_ecr.empty:
         return proj.assign(model_proj=proj.proj, expert_rank=np.nan, expert_factor=1.0)
     ours = proj.drop_duplicates("player_id").set_index("player_id")
-    fac = expert_factors(ours.proj, ours.position, weekly_ecr, weight)
+    # Experts rank a Questionable player as if he plays: compare on his if-he-plays number (proj / p_avail).
+    pa = ours.p_avail.fillna(1.0).clip(lower=0.05) if "p_avail" in ours else 1.0
+    fac = expert_factors(ours.proj / pa, ours.position, weekly_ecr, weight)
     out = _scale(proj, proj.player_id.map(fac).fillna(1.0).to_numpy())
     out["expert_rank"] = out.player_id.map(weekly_ecr.drop_duplicates("player_id").set_index("player_id").pos_rank)
     return out

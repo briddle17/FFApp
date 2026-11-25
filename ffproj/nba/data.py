@@ -10,8 +10,9 @@ Two things worth knowing about this source:
   * It is refreshed about once a day, so games from "today" are often missing: `box_game_ids` / `box_lag` tell
     the lock-in builder which finished games have no box score yet (see ffproj.nba.week).
 No technicals / flagrants in this data (league tf / ff weights are ignored by the projections).
-Injury news: Sleeper `injury_status` becomes a P(play) override (`injury_p_play`): "Out" covers only the next game
-unless the injury is major (long-term status, old start date, or surgery / fracture / torn... in the notes).
+Injury news: the status (ESPN feed first, Sleeper `injury_status` as fallback, see ffproj.nba.injuries) becomes a
+P(play) override (`injury_p_play`): "Out" covers only the next game unless the injury is major (long-term status,
+a return date after the week, an old start date, or surgery / fracture / torn... in the notes).
 """
 from __future__ import annotations
 
@@ -176,12 +177,20 @@ def match_sleeper_to_espn(box: pd.DataFrame, sleeper: dict, manual: dict[str, st
 MAJOR_STATUSES = {"IR", "Sus", "DNR", "PUP", "NA", "COV"}
 MAJOR_DAYS = 14
 MAJOR_WORDS = ("surgery", "fracture", "torn", "tear", "rupture", "acl", "achilles", "season", "indefinite", "broken")
-P_PLAY_BY_STATUS = {"Doubtful": 0.10, "Questionable": 0.55, "Probable": 0.90, "DTD": 0.60, "GTD": 0.50}
+P_PLAY_BY_STATUS = {"Doubtful": 0.10, "Questionable": 0.55, "Probable": 0.90, "DTD": 0.60, "GTD": 0.50,
+                    "Available": 0.95}   # "Available": the official report cleared him for tonight (not a fitted number)
+# These constants are still the judgment calls above: ffproj.nba.injuries logs every pre-game status so
+# scripts/nba_injury_rates.py can fit real play rates once there is data (docs/DECISIONS.md, 2026-11-19).
 
 
 def injury_p_play(status: str | None, start_date: str | None = None, body_part: str | None = None,
-                  notes: str | None = None, today: dt.date | None = None) -> tuple[float | None, bool]:
-    """(p_play override or None, applies_to_all_games). See the comment above for what "major" means."""
+                  notes: str | None = None, today: dt.date | None = None, return_date: str | None = None,
+                  week_end: dt.date | None = None) -> tuple[float | None, bool]:
+    """(p_play override or None, applies_to_all_games). See the comment above for what "major" means.
+
+    `return_date` (ESPN's expected return, "YYYY-MM-DD") makes an "Out" major when it falls after `week_end` (the
+    last day of the week being projected): he misses every game of the week. Without `week_end` the return date
+    counts as major when it is MAJOR_DAYS or more away. The keyword rule still applies on top of it."""
     if not status:
         return None, False
     if status in MAJOR_STATUSES:
@@ -191,6 +200,12 @@ def injury_p_play(status: str | None, start_date: str | None = None, body_part: 
         major = False
         try:
             major = (today - dt.date.fromisoformat(str(start_date)[:10])).days >= MAJOR_DAYS if start_date else False
+        except ValueError:
+            pass
+        try:
+            if return_date:
+                back = dt.date.fromisoformat(str(return_date)[:10])
+                major = major or (back > week_end if week_end else (back - today).days >= MAJOR_DAYS)
         except ValueError:
             pass
         text = f"{body_part or ''} {notes or ''}".lower()

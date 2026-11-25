@@ -7,7 +7,7 @@ from .leagues.base import League, LeagueTeam
 from .variance import VarianceModel, matchup
 
 SIM_COLS = ["player_id", "name", "position", "team", "opp", "game_id", "proj", "actual", "p10", "p90", "locked",
-            "injury"]
+            "injury", "p_avail"]
 
 
 def lineup_frame(team: LeagueTeam, proj: pd.DataFrame, starters_only: bool = True) -> pd.DataFrame:
