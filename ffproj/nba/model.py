@@ -18,8 +18,11 @@ Pipeline for one player-game (everything is a function of games BEFORE it):
 
 Fitting needs the whole history (about a minute); `load_fit` caches the fitted parameters in data_cache/ so
 startup does not pay for it, and projecting only needs the last two seasons of state.
-Known limits: no tf / ff (technicals, flagrants) data; players and games are independent given the state (no pace,
-blowout or opponent effect); the 2026-27 early season is over-projected by ~0.7 points; 40+/50+ tails are +-30%.
+Game context (docs/METHODOLOGY.md 14.6): an early-season term in the minutes / availability models (stale prior-
+season minutes), per game and sim one shared margin and pace draw (starters' minutes in blowouts, both teams'
+production) driven by the teams' scoring form, and the opponent's points allowed scaling each counting-stat rate.
+Known limits: no tf / ff (technicals, flagrants) data; 40+/50+ tails are about +-20%; team totals are slightly
+over-dispersed.
 """
 from __future__ import annotations
 
@@ -52,9 +55,18 @@ HL_MIN = (4.0, 12.0, 40.0)   # minutes averages, in played games
 HL_START = 6.0
 HL_PLAY = (6.0, 20.0)        # availability, in rostered games
 LATENT = ["fga", "tpa", "fta", "reb", "ast", "stl", "blk", "tov"]   # copula dimensions
+SCORING_VOL = ("fga", "tpa", "fta")
 POS = {"G": "G", "PG": "G", "SG": "G", "F": "F", "SF": "F", "PF": "F", "C": "C"}
-MIN_FEATS = ["m0", "m1", "m2", "st", "b2b", "rest2", "home", "miss_short", "miss_long", "back1", "back2"]
-PLAY_FEATS = ["pe6", "pe20", "m1", "st", "b2b", "rest2", "lcm", "back1"]
+MIN_FEATS = ["m0", "m1", "m2", "st", "b2b", "rest2", "home", "miss_short", "miss_long", "back1", "back2",
+             "early", "early_m"]
+PLAY_FEATS = ["pe6", "pe20", "m1", "st", "b2b", "rest2", "lcm", "back1", "early"]
+EARLY_TAU = 6.0              # team games; early = exp(-games played this season / tau), see build_state
+BLOW_FEATS = ["bw", "bw_m", "bl", "bl_m"]   # blowout terms of the minutes model (realised margin in training)
+MODEL_VER = 2                # bump when Params / feature layout changes: older cached fits are refitted
+HL_TEAM = 20.0               # half-life (team games) of the points-for / points-against form
+SD_MARGIN = 13.4             # sd of (final margin - line); research/nba2/games.py (8,500 games, 2019-20..2026-27)
+SD_PACE = 0.04               # sd of the shared per-game log production factor (loading 0.51 x sd(log total/line) 0.078)
+HFA = 1.5                    # home edge (points) in the team-rating fallback for a missing line
 MIN_EDGES = np.array([10, 16, 22, 28, 34])
 K_PRIOR, HL_RATE = 60.0, 25.0
 FIT_TTL_DAYS = 7             # refit weekly: coefficients barely move inside a week
@@ -90,8 +102,11 @@ def build_state(box: pd.DataFrame, tg: pd.DataFrame, hl_rate: float = HL_RATE) -
     """Sorted per-(player, game) frame with PRE-game features. Rows whose `played` is NaN are upcoming games: they
     get the player's latest state and schedule-derived rest, nothing else."""
     df = box[box["season_type"] == 2].copy()
-    df = df.merge(tg[["game_id", "team_id", "rest_days", "b2b", "home"]], on=["game_id", "team_id"], how="left")
+    t2 = tg.sort_values(["team_id", "game_date_time"]).copy()
+    t2["gs"] = t2.groupby(["team_id", "season"]).cumcount().astype(float)     # team games already played this season
+    df = df.merge(t2[["game_id", "team_id", "rest_days", "b2b", "home", "gs"]], on=["game_id", "team_id"], how="left")
     df = df.sort_values(["athlete_id", "game_date_time"]).reset_index(drop=True)
+    df = team_form(df)
     n = len(df)
     known = df["played"].notna().to_numpy()
     played = df["played"].fillna(False).to_numpy().astype(bool)
@@ -162,6 +177,50 @@ def build_state(box: pd.DataFrame, tg: pd.DataFrame, hl_rate: float = HL_RATE) -
     df["back1"] = ((df["cm"] == 0) & (df["sr"] == 1)).astype(float)
     df["back2"] = ((df["cm"] == 0) & (df["sr"] == 2)).astype(float)
     df["lcm"] = np.log1p(df["cm"])
+    df["early"] = np.exp(-df["gs"].fillna(60.0) / EARLY_TAU)
+    df["early_m"] = df["early"] * (df["m1"] - 24.0)
+    df["bw_m"] = df["bw"] * (df["m1"] - 24.0) / 10.0
+    df["bl_m"] = df["bl"] * (df["m1"] - 24.0) / 10.0
+    return df
+
+
+def team_form(df: pd.DataFrame) -> pd.DataFrame:
+    """Add team scoring form and the realised blowout terms to a (player, game) frame.
+
+    t_pf / t_pa: the player's team's points for / against, exponentially weighted over its previous games (half-life
+    HL_TEAM, carried across seasons); o_pf / o_pa the same for the opponent; lg the league average points per team
+    game at that time; opp_def = log(o_pa / lg), > 0 against a leaky defence. All are as of BEFORE the game (an
+    upcoming game gets the latest form). bw / bl: how far the team's final margin went past +10 / -10 in units of
+    10 points (0 for games not played yet): training-only regressors of the minutes model, since a blowout
+    sits the starters of BOTH teams."""
+    pl = df[df["played"] == True]  # noqa: E712
+    pf = pl.groupby(["game_id", "team_id"]).agg(pf=("points", "sum"), t=("game_date_time", "first")).reset_index()
+    opp = pf[["game_id", "team_id", "pf"]].rename(columns={"team_id": "opp", "pf": "pa"})
+    tg = pf.merge(opp, on="game_id")
+    tg = tg[tg["team_id"] != tg["opp"]].sort_values(["team_id", "t"])
+    g = tg.groupby("team_id")
+    tg["pf_post"] = g["pf"].transform(lambda x: x.ewm(halflife=HL_TEAM, min_periods=3).mean())
+    tg["pa_post"] = g["pa"].transform(lambda x: x.ewm(halflife=HL_TEAM, min_periods=3).mean())
+    lg = tg.sort_values("t")[["t", "pf"]].copy()
+    lg["lg"] = lg["pf"].ewm(halflife=900).mean()
+    tg = tg.sort_values("t")
+    key = df[["team_id", "opponent_team_id", "game_date_time"]].copy()
+    key["i"] = np.arange(len(key))
+    key = key.sort_values("game_date_time")
+    for side, col in (("t", "team_id"), ("o", "opponent_team_id")):
+        r = tg[["team_id", "t", "pf_post", "pa_post"]].rename(
+            columns={"team_id": col, "pf_post": side + "_pf", "pa_post": side + "_pa"})
+        key = pd.merge_asof(key, r, left_on="game_date_time", right_on="t", by=col, allow_exact_matches=False)
+        key = key.drop(columns="t")
+    key = pd.merge_asof(key, lg[["t", "lg"]], left_on="game_date_time", right_on="t", allow_exact_matches=False)
+    key = key.sort_values("i")
+    for c in ("t_pf", "t_pa", "o_pf", "o_pa", "lg"):
+        df[c] = key[c].to_numpy()
+    df["opp_def"] = np.log(df["o_pa"] / df["lg"]).fillna(0.0)
+    mine = df[["game_id", "team_id"]].merge(tg[["game_id", "team_id", "pf", "pa"]], on=["game_id", "team_id"], how="left")
+    mg = (mine["pf"] - mine["pa"]).to_numpy()
+    df["bw"] = np.nan_to_num(np.maximum(mg - 10.0, 0.0) / 10.0)
+    df["bl"] = np.nan_to_num(np.maximum(-mg - 10.0, 0.0) / 10.0)
     return df
 
 
@@ -221,7 +280,10 @@ class Params:
     play_icpt: float = 0.0
     alpha: dict = None                # Gamma dispersion per latent stat
     Cl: np.ndarray = None             # latent copula correlation
-    hot: float = 0.15                 # sd of the shared lognormal per-game production factor (tail knob)
+    hot: float = 0.15                 # sd of the per-player-game lognormal production factor (tail knob)
+    hot_sc: float = 0.07              # same, for the shooting volume (fga / tpa / fta): the 40+ / 50+ tail knob
+    nblow: int = len(BLOW_FEATS)      # trailing entries of `beta` that are blowout terms
+    def_beta: dict = None             # per latent stat: log-rate slope on opp_def (opponent points allowed)
     fitted_on: str = ""               # last game date in the fitting data
     fitted_at: float = 0.0
 
@@ -233,21 +295,24 @@ def fit(df: pd.DataFrame, priors: dict, train_seasons, K: float = K_PRIOR, hl_ra
     lr = LogisticRegression(C=1.0, max_iter=500).fit(tr[PLAY_FEATS], tr["played"].astype(int))
     P.play_coef, P.play_icpt = lr.coef_[0].copy(), float(lr.intercept_[0])
     pl = tr[tr["played"] == True]  # noqa: E712
-    Xm = np.column_stack([np.ones(len(pl)), pl[MIN_FEATS].to_numpy()])
+    Xm = np.column_stack([np.ones(len(pl)), pl[MIN_FEATS + BLOW_FEATS].to_numpy()])
     y = pl["minutes"].to_numpy()
     P.beta = np.linalg.lstsq(Xm.T @ Xm + 1e-3 * np.eye(Xm.shape[1]), Xm.T @ y, rcond=None)[0]
     res = y - Xm @ P.beta
     P.edges = MIN_EDGES
-    b = np.digitize(Xm @ P.beta, MIN_EDGES)
+    b = np.digitize(Xm @ P.beta, MIN_EDGES)   # the pools are the noise AROUND the blowout-aware prediction
     P.pools = [res[b == k] for k in range(len(MIN_EDGES) + 1)]
     # dispersion + residual correlation of the counting stats given ACTUAL minutes
     r = shrunk_rates(pl, priors, K)
     m = pl["minutes"].to_numpy()
     Z, v_lat = [], []
-    P.alpha = {}
+    P.alpha, P.def_beta = {}, {}
+    xd = pl["opp_def"].to_numpy()
     for c in LATENT:
         mu = r[c] * m
         yv = pl[RAW[c]].to_numpy()
+        Xd = np.column_stack([np.ones(len(mu)), xd]) * mu[:, None]      # weighted slope of actual / expected - 1
+        P.def_beta[c] = float(np.linalg.lstsq(Xd, yv - mu, rcond=None)[0][1])
         a = max(np.mean((yv - mu) ** 2 - mu) / np.mean(mu ** 2), 0.005)
         P.alpha[c] = a
         var = mu + a * mu ** 2
@@ -279,7 +344,8 @@ def load_fit(season: int | None = None, force: bool = False, box: pd.DataFrame |
         try:
             with open(path, "rb") as f:
                 blob = pickle.load(f)
-            return blob["params"], blob["priors"]
+            if blob.get("ver") == MODEL_VER:
+                return blob["params"], blob["priors"]
         except Exception:
             pass   # unreadable / from an older class layout: refit below
     if box is None:
@@ -294,7 +360,7 @@ def load_fit(season: int | None = None, force: bool = False, box: pd.DataFrame |
     CACHE_DIR.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
     with open(tmp, "wb") as f:
-        pickle.dump({"params": params, "priors": priors}, f)
+        pickle.dump({"params": params, "priors": priors, "ver": MODEL_VER}, f)
     tmp.replace(path)
     return params, priors
 
@@ -307,19 +373,36 @@ def p_play(df: pd.DataFrame, P: Params) -> np.ndarray:
 
 
 def min_pred(df: pd.DataFrame, P: Params) -> np.ndarray:
-    return np.column_stack([np.ones(len(df)), df[MIN_FEATS].to_numpy()]) @ P.beta
+    """Minutes | play with no blowout (the blowout terms are added per simulated margin, see blow_delta)."""
+    k = len(P.beta) - P.nblow
+    return np.column_stack([np.ones(len(df)), df[MIN_FEATS].to_numpy()]) @ P.beta[:k]
 
 
-def sim_minutes(pred: np.ndarray, pp: np.ndarray, P: Params, n_sim: int, rng) -> np.ndarray:
-    """minutes[rows, sim], 0 where he does not play."""
+def blow_delta(m1: np.ndarray, mt: np.ndarray, P: Params) -> np.ndarray:
+    """Minutes shift [rows, sim] from the simulated final margin mt (the player's team perspective): winners and
+    losers of a blowout both sit their starters, rotation players gain. Slope on (m1 - 24) / 10 per 10 points
+    past a 10-point margin."""
+    cw, cwm, cl, clm = P.beta[-P.nblow:]
+    mc = ((m1 - 24.0) / 10.0)[:, None]
+    bw = np.maximum(mt - 10.0, 0.0) / 10.0
+    bl = np.maximum(-mt - 10.0, 0.0) / 10.0
+    return (cw + cwm * mc) * bw + (cl + clm * mc) * bl
+
+
+def sim_minutes(pred: np.ndarray, pp: np.ndarray, P: Params, n_sim: int, rng,
+                delta: np.ndarray | None = None) -> np.ndarray:
+    """minutes[rows, sim], 0 where he does not play. `delta` [rows, sim] shifts the prediction per world (blowouts)."""
     n = len(pred)
-    b = np.digitize(pred, P.edges)
+    pk = pred[:, None] + (0.0 if delta is None else delta)
+    pk = np.broadcast_to(pk, (n, n_sim))
+    b = np.digitize(pk, P.edges)
     e = np.empty((n, n_sim))
     for k, pool in enumerate(P.pools):
-        idx = np.where(b == k)[0]
-        if len(idx):
-            e[idx] = rng.choice(pool, size=(len(idx), n_sim))
-    m = np.clip(np.round(pred[:, None] + e), 1, 53)
+        mk = b == k
+        c = int(mk.sum())
+        if c:
+            e[mk] = rng.choice(pool, size=c)
+    m = np.clip(np.round(pk + e), 1, 53)
     return np.where(rng.random((n, n_sim)) < pp[:, None], m, 0.0)
 
 
@@ -335,17 +418,23 @@ def _gamma_inv(alpha: float):
     return _GAMMA_GRID[key]
 
 
-def sample_parametric(r: dict, mins: np.ndarray, P: Params, rng) -> np.ndarray:
-    """Sampler "P". r: rates for these rows; mins[rows, sim]. Returns samples[rows, sim, stat]."""
+def sample_parametric(r: dict, mins: np.ndarray, P: Params, rng, pace: np.ndarray | None = None) -> np.ndarray:
+    """Sampler "P". r: rates for these rows; mins[rows, sim]; pace [rows, sim] the shared per-game production
+    multiplier (None = independent games). Returns samples[rows, sim, stat]."""
     n, s = mins.shape
     L = np.linalg.cholesky(P.Cl)
     u = norm.cdf(rng.standard_normal((n, s, len(LATENT))) @ L.T)
     cnt = {}
     hot = np.exp(P.hot * rng.standard_normal((n, s)) - P.hot ** 2 / 2) if P.hot > 0 else 1.0
+    hot_sc = hot
+    if P.hot_sc != P.hot:   # scoring bursts get their own factor; corr with the shared one is what it is
+        hot_sc = np.exp(P.hot_sc * rng.standard_normal((n, s)) - P.hot_sc ** 2 / 2)
+    if pace is not None:
+        hot, hot_sc = hot * pace, hot_sc * pace
     for j, c in enumerate(LATENT):
         ug, gv = _gamma_inv(P.alpha[c])
         g = np.interp(u[..., j], ug, gv)
-        cnt[c] = rng.poisson(r[c][:, None] * mins * g * hot)
+        cnt[c] = rng.poisson(r[c][:, None] * mins * g * (hot_sc if c in SCORING_VOL else hot))
     fga = cnt["fga"]
     tpa = np.minimum(cnt["tpa"], fga)
     fta = cnt["fta"]
@@ -363,6 +452,59 @@ def sample_parametric(r: dict, mins: np.ndarray, P: Params, rng) -> np.ndarray:
     out[..., S_IDX["ftm"]] = ftm
     out[..., S_IDX["fta"]] = fta
     return out
+
+
+# ------------------------------------------------------------------------------------------ the game context
+
+def game_context(rows: pd.DataFrame, lines: pd.DataFrame | None = None) -> tuple:
+    """(game index per row, home-perspective expected margin per game, expected total per game, side per row).
+
+    From the betting line (`lines`: index game_id, columns hm = home margin the market expects, tot) where there
+    is one, else from the two teams' scoring form: each side scores the mean of its own points for and the
+    opponent's points against; the home side gets HFA. Rows of one game share an index."""
+    gid = rows["game_id"].astype(str).to_numpy()
+    gids, inv = np.unique(gid, return_inverse=True)
+    side = np.where(rows["home_away"].to_numpy() == "home", 1.0, -1.0)
+    me = (rows["t_pf"].to_numpy() + rows["o_pa"].to_numpy()) / 2
+    you = (rows["o_pf"].to_numpy() + rows["t_pa"].to_numpy()) / 2
+    cnt = np.bincount(inv, minlength=len(gids))
+
+    def mean_by_game(v):
+        ok = np.isfinite(v)
+        return np.bincount(inv, weights=np.where(ok, v, 0.0), minlength=len(gids)) / np.maximum(
+            np.bincount(inv, weights=ok.astype(float), minlength=len(gids)), 1)
+    hm = mean_by_game(side * (me - you)) + HFA
+    tot = mean_by_game(me + you)
+    if lines is not None and len(lines):
+        ln = lines.reindex(gids)
+        ok = ln["hm"].notna().to_numpy()
+        hm = np.where(ok, ln["hm"].to_numpy(), hm)
+        tot = np.where(ln["tot"].notna().to_numpy(), ln["tot"].to_numpy(), tot)
+    return inv, np.nan_to_num(hm), tot, side, len(gids)
+
+
+def simulate_rows(rows: pd.DataFrame, P: Params, priors: dict, n_sim: int, rng, pp: np.ndarray,
+                  lines: pd.DataFrame | None = None, game: bool = True, defense: bool = True) -> np.ndarray:
+    """samples[rows, sim, stat] for state rows (all of a game's rows must be in one call: sim k of every player
+    in a game shares that game's draws).
+
+    game: draw one final margin (expected margin + SD_MARGIN noise) and one pace factor (lognormal, sd SD_PACE)
+    per game and sim; the margin shifts starters' minutes, the pace factor scales both teams' production.
+    defense: scale each counting stat's rate by exp(slope * opp_def), the opponent's recent points allowed."""
+    pred = min_pred(rows, P)
+    r = shrunk_rates(rows, priors, P.K)
+    if defense and P.def_beta:
+        od = rows["opp_def"].to_numpy()
+        for c in LATENT:
+            r[c] = r[c] * np.exp(P.def_beta[c] * od)
+    delta = pace = None
+    if game:
+        inv, hm, tot, side, G = game_context(rows, lines)
+        margin = hm[:, None] + SD_MARGIN * rng.standard_normal((G, n_sim))
+        delta = blow_delta(rows["m1"].to_numpy(), side[:, None] * margin[inv], P)
+        pace = np.exp(SD_PACE * rng.standard_normal((G, n_sim)) - SD_PACE ** 2 / 2)[inv]
+    mins = sim_minutes(pred, pp, P, n_sim, rng, delta)
+    return sample_parametric(r, mins, P, rng, pace)
 
 
 # ------------------------------------------------------------------------------------------- the projection
@@ -448,13 +590,18 @@ def apply_absence(rows: pd.DataFrame) -> pd.DataFrame:
 def project_games(start, end, box: pd.DataFrame | None = None, sched: pd.DataFrame | None = None,
                   params: Params | None = None, priors: dict | None = None, n_sim: int = 500, seed: int = 0,
                   p_play_override: dict | None = None, first_game_only: dict | None = None,
-                  force: bool = False) -> Projection:
+                  force: bool = False, lines: pd.DataFrame | None = None, use_lines: bool = False) -> Projection:
     """Sample every player's stat line for each game with tipoff in [start, end) (ET) that has no box score yet.
 
     p_play_override: {athlete_id: p} applied to ALL of that player's games in the window (Out-like statuses);
     first_game_only: {athlete_id: p} applied to his first game in the window only (Questionable / Doubtful).
     The state pass only runs over the last STATE_SEASONS seasons (the learned parameters and the position priors
-    come from the full-history fit in `load_fit`)."""
+    come from the full-history fit in `load_fit`).
+
+    The game factor (shared margin and pace per game, opponent defence) is driven by the two teams' scoring form.
+    Market lines (`lines` frame, or `use_lines` to fetch them with ffproj.nba.odds) are supported but off by
+    default: the backtest showed no gain over the team ratings (docs/METHODOLOGY.md 14.6) and they cost a network
+    round trip."""
     cur = D.current_season()
     if box is None:
         box = D.load_player_box(range(D.FIRST_SEASON, cur + 1), force)
@@ -478,9 +625,14 @@ def project_games(start, end, box: pd.DataFrame | None = None, sched: pd.DataFra
     fo = rows["athlete_id"].map(first_game_only or {})
     pp = np.where(fo.notna() & (rows["gno"].to_numpy() == 0), fo.fillna(0).to_numpy(), pp)
     rng = np.random.default_rng(seed)
-    mins = sim_minutes(min_pred(rows, params), pp, params, n_sim, rng)
-    r = shrunk_rates(rows, priors, params.K)
-    samples = sample_parametric(r, mins, params, rng)
+    if lines is None and use_lines:
+        try:
+            from . import odds
+            home = dict(zip(sched["game_id"].astype(str), sched["home_abbreviation"]))
+            lines = odds.game_lines(rows["game_id"].unique(), home)
+        except Exception:
+            lines = None      # no market lines: game_context falls back to the team ratings
+    samples = simulate_rows(rows, params, priors, n_sim, rng, pp, lines)
     opp_team = {}
     for sid, ab in zip(sched["home_id"], sched["home_abbreviation"]):
         opp_team[sid] = nba_team(ab)
