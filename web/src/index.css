@@ -163,6 +163,7 @@ table {
 .prose-ff ul { list-style: disc; }
 .prose-ff ol { list-style: decimal; }
 .prose-ff li { margin: 0.25rem 0; }
+.prose-ff code { overflow-wrap: anywhere; }
 .prose-ff code { background: var(--surface-3); padding: 0.1rem 0.35rem; border-radius: 5px; font-size: 0.86em; }
 .prose-ff pre { background: var(--surface-2); border: 1px solid var(--line); padding: 0.8rem 1rem; border-radius: 10px; overflow-x: auto; }
 .prose-ff pre code { background: none; padding: 0; }

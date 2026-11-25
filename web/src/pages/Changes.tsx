@@ -31,11 +31,11 @@ function fmt(unit: ChangePart["unit"], v: number | null): string {
 
 export default function Changes() {
   useTitle("What Changed");
-  const { leagues, season, week, scoringLabel } = useApp();
+  const { season, week, scoringLabel } = useApp();
   const [params, setParams] = useSearchParams();
-  const lgParam = params.get("lg");
-  const league = useLeagueChoice(lgParam === "all" ? null : lgParam);
-  const lgKey = lgParam === "all" ? null : league?.key ?? null;
+  const allPlayers = params.get("players") === "all";
+  const league = useLeagueChoice();
+  const lgKey = allPlayers ? null : league?.key ?? null;
   const win = (WINDOWS.find((w) => w.value === params.get("since"))?.value ?? "24h") as ChangeWindow;
   const q = useChanges(lgKey, win);
   const d = q.data;
@@ -60,8 +60,8 @@ export default function Changes() {
         meta={<Badge>{season} &middot; Week {week}</Badge>}
       />
       <div className="mb-4 flex flex-wrap items-center gap-2">
-        <Select label="Players" value={lgKey ?? "all"} onChange={(e) => setParams((p) => { const n = new URLSearchParams(p); n.set("lg", e.target.value); n.delete("group"); return n; }, { replace: true })} className="w-full sm:w-96">
-          {leagues.map((l) => <option key={l.key} value={l.key}>{l.name}: my matchup + free agents</option>)}
+        <Select label="Players" value={allPlayers || !league ? "all" : "mine"} onChange={(e) => setParams((p) => { const n = new URLSearchParams(p); if (e.target.value === "all") n.set("players", "all"); else n.delete("players"); n.delete("group"); return n; }, { replace: true })} className="w-full sm:w-96">
+          {league && <option value="mine">{league.name}: my matchup + free agents</option>}
           <option value="all">All players ({scoringLabel})</option>
         </Select>
         <Segmented label="Since" value={win} onChange={(v) => set("since", v)} options={WINDOWS} />

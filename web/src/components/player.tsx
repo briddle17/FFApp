@@ -2,9 +2,12 @@ import { useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { AlertTriangle } from "lucide-react";
 import { useApp } from "@/app/context";
+import { useInjury } from "@/app/injuries";
+import { statusKey } from "@/lib/injury";
 import { cn } from "@/lib/cn";
 import { initials, pts, range as fmtRange } from "@/lib/format";
 import { Badge } from "@/components/ui/Card";
+import { InjuryChip, InjuryDetail, InjuryDot } from "@/components/injury";
 
 /** Position colour pulled toward the text colour so labels in it reach 4.5:1 on their own tint in both themes. */
 export const readable = (c: string) => `color-mix(in srgb, ${c} 38%, var(--fg))`;
@@ -82,11 +85,14 @@ export function InjuryTag({ status, className }: { status: string | null | undef
 }
 
 /** Avatar + name (linked to player detail) + secondary line. */
-export function PlayerCell({ id, name, headshot, position, team, opp, injury, sub, size = 34 }: {
+export function PlayerCell({ id, name, headshot, position, team, opp, injury, sub, size = 34, injuryDetail }: {
   id?: string | null; name: string; headshot?: string | null; position?: string | null; team?: string | null;
   opp?: string | null; injury?: string | null; sub?: ReactNode; size?: number;
+  /** Football: also show the practice line, chance to play and latest news under the name. */
+  injuryDetail?: boolean;
 }) {
   const { sportHref } = useApp();
+  const info = useInjury(id);
   const empty = name === "(empty)";
   const nameEl = id && !empty ? (
     <Link to={sportHref(`players/${encodeURIComponent(id)}`)} className="truncate font-semibold hover:text-accent hover:underline" onClick={(e) => e.stopPropagation()}>
@@ -101,7 +107,8 @@ export function PlayerCell({ id, name, headshot, position, team, opp, injury, su
       <div className="min-w-0 leading-tight">
         <div className="flex min-w-0 items-center gap-1.5">
           {nameEl}
-          <InjuryTag status={injury} className="shrink-0" />
+          {info && statusKey(info) ? <InjuryChip info={info} className="shrink-0" /> : <InjuryTag status={injury} className="shrink-0" />}
+          <InjuryDot id={id} />
         </div>
         <div className="mt-0.5 flex items-center gap-1.5 text-[12px] text-muted">
           {sub ?? (
@@ -112,6 +119,7 @@ export function PlayerCell({ id, name, headshot, position, team, opp, injury, su
             </>
           )}
         </div>
+        {injuryDetail && info && <InjuryDetail info={info} compact className="mt-0.5" />}
       </div>
     </div>
   );

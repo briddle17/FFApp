@@ -59,7 +59,7 @@ function AlertRow({ a }: { a: LineupAlert }) {
           </span>
         )}
         {!swap && <span className="text-muted">No playable replacement on your bench</span>}
-        <Link to={sportHref(`optimizer?lg=${encodeURIComponent(a.league_key)}`)}>
+        <Link to={sportHref("optimizer", { league: a.league_key })}>
           <Button size="sm" variant="ghost">Optimizer<ArrowRight className="size-3.5" aria-hidden /></Button>
         </Link>
       </div>

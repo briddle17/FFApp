@@ -12,6 +12,7 @@ import { Button } from "@/components/ui/Button";
 import { CardSkeleton, EmptyState, ErrorState } from "@/components/ui/States";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { PositionChip } from "@/components/player";
+import { useIsPhone } from "@/lib/useMedia";
 
 type Tone = "good" | "bad" | "warn" | "neutral" | "accent";
 
@@ -212,6 +213,27 @@ function PickupRow({ p, horizon }: { p: ReceiptPickup; horizon: number }) {
 }
 
 function LeagueTable({ d }: { d: ReceiptsResponse }) {
+  const phone = useIsPhone();
+  if (phone) {
+    return (
+      <ul className="space-y-2" aria-label="League table">
+        {d.league.map((r) => (
+          <li key={r.team_id} className={cn("rounded-xl border border-line p-3", r.team_id === d.team_id ? "border-accent/50 bg-accent-soft" : "bg-surface")}>
+            <div className="flex items-center gap-2">
+              <span className="num w-6 shrink-0 text-muted">{r.rank}</span>
+              <span className="min-w-0 flex-1 truncate font-semibold">{r.name}</span>
+              <span className={cn("text-lg font-bold", GRADE_TONE[r.grade])}><span className="sr-only">Grade </span>{r.grade}</span>
+            </div>
+            <dl className="mt-2 grid grid-cols-3 gap-2 border-t border-line pt-2 text-[13px]">
+              <div><dt className="text-[11px] text-muted" title="Win chance given up at kickoff, per week">Win chance given up</dt><dd className="num font-semibold">{pct(r.given_up, 1)}</dd></div>
+              <div><dt className="text-[11px] text-muted" title="Projected points left at kickoff, per week">Points left</dt><dd className="num font-semibold">{pts(r.proj_gap)}</dd></div>
+              <div><dt className="text-[11px] text-muted">Record</dt><dd className="num font-semibold">{record(r)}</dd></div>
+            </dl>
+          </li>
+        ))}
+      </ul>
+    );
+  }
   return (
     <div className="overflow-x-auto" tabIndex={0} role="region" aria-label="League table, scrolls sideways">
       <table className="w-full text-[13px]">

@@ -1,6 +1,7 @@
-import { useMemo, useRef, useState, type ReactNode } from "react";
+import { useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { ArrowDown, ArrowUp } from "lucide-react";
+import { useIsPhone } from "@/lib/useMedia";
 import { cn } from "@/lib/cn";
 
 export interface Column<T> {
@@ -18,6 +19,13 @@ export interface Column<T> {
   sticky?: boolean;
   /** Sort descending first when the header is clicked (good for stats). */
   descFirst?: boolean;
+  /**
+   * On phones (card rows): "title" = the card's heading (default: the first column), "wide" = a full-width line,
+   * "action" = buttons at the card's foot (default for a column with no header text), "hide" = not shown.
+   */
+  phone?: "title" | "wide" | "action" | "hide";
+  /** Card label when `header` is not plain text. */
+  label?: string;
 }
 
 interface Props<T> {
@@ -33,10 +41,18 @@ interface Props<T> {
   empty?: ReactNode;
   caption?: string;
   dense?: boolean;
+  /** Under 640px: "cards" (default) shows each row as a card with label / value pairs, "table" keeps the scrolling table. */
+  phoneView?: "cards" | "table";
+  /** Label / value columns per card on phones (3 suits short numbers). */
+  phoneCols?: 2 | 3;
 }
 
+const CARD_PAGE = 25;
+
+const labelOf = (c: Column<unknown>) => c.label ?? (typeof c.header === "string" && c.header ? c.header : c.title ?? c.id);
+
 export function DataTable<T>({
-  rows, columns, rowKey, defaultSort, onRowClick, rowHeight = 52, maxHeight, rowClassName, empty, caption, dense,
+  rows, columns, rowKey, defaultSort, onRowClick, rowHeight = 52, maxHeight, rowClassName, empty, caption, dense, phoneView = "cards", phoneCols = 2,
 }: Props<T>) {
   const [sort, setSort] = useState(defaultSort ?? null);
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -58,7 +74,10 @@ export function DataTable<T>({
     });
   }, [rows, columns, sort]);
 
-  const virtual = maxHeight !== undefined;
+  const cards = useIsPhone() && phoneView === "cards";
+  const [shown, setShown] = useState(CARD_PAGE);
+  const sortId = useId();
+  const virtual = maxHeight !== undefined && !cards;
   const rv = useVirtualizer({
     count: virtual ? sorted.length : 0,
     getScrollElement: () => scrollRef.current,
@@ -81,6 +100,69 @@ export function DataTable<T>({
   }
 
   const cellPad = dense ? "px-2.5" : "px-3";
+
+  if (cards) {
+    const titleCol = columns.find((c) => c.phone === "title") ?? columns.find((c) => c.phone !== "hide" && c.phone !== "action" && c.header !== "") ?? columns[0];
+    const rest = columns.filter((c) => c !== titleCol && c.phone !== "hide");
+    const stats = rest.filter((c) => c.phone !== "action" && !(c.header === "" && !c.phone));
+    const actions = rest.filter((c) => c.phone === "action" || (c.header === "" && !c.phone));
+    const sortable = columns.filter((c) => c.sort);
+    const visible = sorted.slice(0, shown);
+    return (
+      <div>
+        {sortable.length > 0 && sort && (
+          <div className="mb-2 flex items-center gap-2">
+            <label className="text-[12px] font-medium text-muted" htmlFor={sortId}>Sort by</label>
+            <select
+              id={sortId} value={sort.id}
+              onChange={(e) => { const c = columns.find((x) => x.id === e.target.value); if (c) setSort({ id: c.id, dir: c.descFirst ? "desc" : "asc" }); }}
+              className="h-9 min-w-0 flex-1 cursor-pointer rounded-lg border border-line-strong bg-surface-2 px-2 text-sm"
+            >
+              {sortable.map((c) => <option key={c.id} value={c.id}>{labelOf(c as Column<unknown>)}</option>)}
+            </select>
+            <button
+              type="button" onClick={() => setSort({ id: sort.id, dir: sort.dir === "asc" ? "desc" : "asc" })}
+              aria-label={sort.dir === "asc" ? "Sorted low to high: switch to high to low" : "Sorted high to low: switch to low to high"}
+              className="grid size-9 cursor-pointer place-items-center rounded-lg border border-line-strong bg-surface-2"
+            >
+              {sort.dir === "asc" ? <ArrowUp className="size-4" aria-hidden /> : <ArrowDown className="size-4" aria-hidden />}
+            </button>
+          </div>
+        )}
+        <ul className="space-y-2" aria-label={caption}>
+          {visible.map((row, i) => (
+            <li
+              key={rowKey(row, i)}
+              onClick={onRowClick ? () => onRowClick(row) : undefined}
+              className={cn("rounded-xl border border-line bg-surface p-3 shadow-card", onRowClick && "cursor-pointer", rowClassName?.(row))}
+            >
+              <div className="min-w-0">{titleCol.cell(row)}</div>
+              {stats.length > 0 && (
+                <dl className={cn("mt-2.5 grid gap-x-3 gap-y-2.5 border-t border-line pt-2.5", phoneCols === 3 ? "grid-cols-3" : "grid-cols-2")}>
+                  {stats.map((c) => (
+                    <div key={c.id} className={cn("min-w-0", c.phone === "wide" && (phoneCols === 3 ? "col-span-3" : "col-span-2"))}>
+                      <dt className="text-[11px] font-medium text-muted">{labelOf(c as Column<unknown>)}</dt>
+                      <dd className="min-w-0 text-[14px] [&_.justify-end]:justify-start">{c.cell(row)}</dd>
+                    </div>
+                  ))}
+                </dl>
+              )}
+              {actions.length > 0 && <div className="mt-2.5 flex flex-wrap items-center justify-end gap-2 border-t border-line pt-2.5">{actions.map((c) => <span key={c.id}>{c.cell(row)}</span>)}</div>}
+            </li>
+          ))}
+        </ul>
+        {sorted.length > shown && (
+          <button
+            type="button" onClick={() => setShown((n) => n + CARD_PAGE)}
+            className="mt-3 w-full cursor-pointer rounded-lg border border-line-strong bg-surface-2 py-2 text-sm font-medium hover:bg-surface-3"
+          >
+            Show {Math.min(CARD_PAGE, sorted.length - shown)} more of {sorted.length - shown} left
+          </button>
+        )}
+        {sorted.length === 0 && <div className="rounded-xl border border-line bg-surface p-8 text-center text-[13px] text-muted">{empty ?? "Nothing to show."}</div>}
+      </div>
+    );
+  }
 
   return (
     <div

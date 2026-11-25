@@ -17,6 +17,8 @@ import { PageHeader } from "@/components/ui/PageHeader";
 import { SlotBadge } from "@/components/LineupTable";
 import { PlayerCell, PositionChip } from "@/components/player";
 import { StatTile } from "@/components/stats";
+import { useIsPhone } from "@/lib/useMedia";
+import { InjuryStamp } from "@/components/injury";
 
 const GAIN_EPS = 0.05; // below this a "gain" is rounding noise
 
@@ -50,8 +52,9 @@ function clearsIn(ms: number | null): string {
 export default function Waivers() {
   useTitle("Waiver Wire");
   const { leagues, sport, season, week, color } = useApp();
+  const phone = useIsPhone();
   const [params, setParams] = useSearchParams();
-  const league = useLeagueChoice(params.get("lg"));
+  const league = useLeagueChoice();
   const teamParam = params.get("team");
   const drop = params.get("drop") ?? "auto";
   const view: "players" | "streamers" = params.get("view") === "streamers" ? "streamers" : "players";
@@ -61,7 +64,6 @@ export default function Waivers() {
     setParams((p) => {
       const n = new URLSearchParams(p);
       if (v === null) n.delete(k); else n.set(k, v);
-      if (k === "lg") { n.delete("team"); n.delete("drop"); }
       if (k === "team") n.delete("drop");
       return n;
     }, { replace: true });
@@ -100,7 +102,7 @@ export default function Waivers() {
         cell: (r) => (
           <PlayerCell
             id={r.player_id} name={r.name} headshot={r.headshot}
-            position={r.position} team={r.team} injury={r.injury} size={32}
+            position={r.position} team={r.team} injury={r.injury} size={32} injuryDetail={phone}
             sub={r.status === "waivers" ? <span className="inline-flex items-center gap-1 text-warn"><Clock className="size-3" aria-hidden />Waivers {clearsIn(r.waivers_until)}</span>
               : r.drop && r.drop !== d.drop ? <span className="text-muted">for {d.roster.find((x) => x.platform_id === r.drop)?.name ?? "your " + r.position}</span> : undefined}
           />
@@ -128,7 +130,7 @@ export default function Waivers() {
           },
         },
         {
-          id: `role${w}`, header: `W${w} in your lineup`, width: 172, sort: (r) => r.weeks[k]?.gain ?? null, descFirst: true,
+          id: `role${w}`, header: `W${w} in your lineup`, width: 172, phone: "wide", sort: (r) => r.weeks[k]?.gain ?? null, descFirst: true,
           cell: (r) => <RoleCell w={r.weeks[k]} />,
         },
       );
@@ -162,14 +164,14 @@ export default function Waivers() {
       },
     );
     return cols;
-  }, [d]);
+  }, [d, phone]);
 
   const header = (
     <PageHeader
       icon={<UserPlus className="size-5" aria-hidden />}
       title="Waiver Wire"
       description="Every player nobody in your league rosters, projected with your league's scoring and valued by what they would add to your best lineup."
-      meta={<Badge>{season} &middot; Week {week}</Badge>}
+      meta={<><Badge>{season} &middot; Week {week}</Badge><InjuryStamp /></>}
     />
   );
 
@@ -187,9 +189,6 @@ export default function Waivers() {
     <div className="fade-in">
       {header}
       <div className="mb-4 flex flex-wrap items-center gap-2">
-        <Select label="League" value={league?.key ?? ""} onChange={(e) => set("lg", e.target.value)} className="w-full sm:w-64">
-          {leagues.map((l) => <option key={l.key} value={l.key}>{l.name}</option>)}
-        </Select>
         <Select label="Team" value={d?.team_id ?? teamParam ?? ""} disabled={!d} onChange={(e) => set("team", e.target.value)} className="w-full sm:w-56">
           {!d && <option value="">Loading teams...</option>}
           {d?.teams.map((t) => <option key={t.team_id} value={t.team_id}>{t.name}</option>)}
@@ -386,7 +385,7 @@ function DropAdvice({ d, auto, onPick }: { d: WaiversResponse; auto: boolean; on
               <li key={x.platform_id} className="flex flex-wrap items-center gap-x-2">
                 <span className="num w-4 text-muted">{i + 2}.</span>
                 <span className="font-semibold">{x.name}</span><span className="text-muted">({x.position})</span>
-                {x.why && <span className="min-w-0 flex-1 truncate text-muted" title={x.why}>{x.why}</span>}
+                {x.why && <span className="order-last basis-full pl-6 text-muted">{x.why}</span>}
                 <button type="button" onClick={() => onPick(x.platform_id)}
                   className="cursor-pointer rounded-md px-1.5 py-0.5 text-[12px] font-medium text-accent hover:bg-surface-2">Drop instead</button>
               </li>

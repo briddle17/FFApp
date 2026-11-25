@@ -83,6 +83,15 @@ def test_injury_info_is_additive_and_the_endpoints_say_when_injury_news_was_fetc
     assert "injury_updated_at" in d and "injury_info" in d["player"]
 
 
+def test_injuries_endpoint_returns_only_the_blocks_the_projections_carry(client):
+    full = client.get("/api/nfl/projections").json()
+    small = client.get("/api/nfl/injuries").json()
+    assert small["injury_updated_at"] == full["injury_updated_at"]
+    projected = {p["player_id"]: p["injury_info"] for p in full["players"] if p["injury_info"]}
+    assert projected and all(small["players"].get(k) == v for k, v in projected.items())    # it may hold a few more
+    assert len(small["players"]) < len(full["players"])                                       # but never the table
+
+
 def test_alert_check_sleeps_until_the_next_kickoff_window(monkeypatch):
     from datetime import datetime, timedelta, timezone
 

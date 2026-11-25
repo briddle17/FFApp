@@ -133,6 +133,15 @@ def projections(season: int | None = None, week: int | None = None, scoring: str
             "players": _with_injury(state.records(p, PLAYER_COLS), season, week)}
 
 
+@router.get("/injuries")
+def injury_news(season: int | None = None, week: int | None = None):
+    """Only the injury blocks ({player_id: injury_info}) and the feed time: what every football page needs for its
+    injury chips, without the whole projections table (about 100 players instead of about 700, and no row rebuild)."""
+    season, week = _when(season, week)
+    blocks, updated = _injury_blocks(season, week)
+    return {"season": season, "week": week, "injury_updated_at": updated, "players": blocks}
+
+
 @router.get("/players/{player_id}")
 def player(player_id: str, season: int | None = None, week: int | None = None, scoring: str | None = None,
            league: str | None = None):

@@ -42,3 +42,33 @@ export function HeatLegend({ unlined }: { unlined?: boolean }) {
     </div>
   );
 }
+
+/** Phone version of a heat grid: one card per player, a week label over each shaded cell. */
+export function HeatCards({ weeks, rows, label, totalLabel = "Total" }: {
+  weeks: { key: string; label: string; sub?: string }[];
+  rows: { key: string; title: ReactNode; total: ReactNode; cells: ReactNode[]; muted?: boolean }[];
+  label: string;
+  totalLabel?: string;
+}) {
+  const cols = Math.min(Math.max(weeks.length, 1), 4);
+  return (
+    <ul className="space-y-2" aria-label={label}>
+      {rows.map((r) => (
+        <li key={r.key} className="rounded-xl border border-line bg-surface p-3 shadow-card">
+          <div className="flex items-center justify-between gap-2">
+            <div className={cn("min-w-0 flex-1", r.muted && "text-muted")}>{r.title}</div>
+            <div className="shrink-0 text-right"><div className="text-[11px] text-muted">{totalLabel}</div><div className="num text-[15px] font-bold">{r.total}</div></div>
+          </div>
+          <div className="mt-2.5 grid gap-1.5" style={{ gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))` }}>
+            {weeks.map((w, i) => (
+              <div key={w.key} className="min-w-0">
+                <div className="mb-0.5 text-center text-[11px] font-medium text-muted">{w.label}{w.sub ? ` · ${w.sub}` : ""}</div>
+                {r.cells[i] ?? <div className="min-h-10" />}
+              </div>
+            ))}
+          </div>
+        </li>
+      ))}
+    </ul>
+  );
+}

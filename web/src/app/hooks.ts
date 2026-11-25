@@ -278,14 +278,14 @@ export function useRefresh() {
   });
 }
 
-/** Resolve which saved league a league-scoped page should show: ?lg= param, else scoring league, else default, else first. */
-export function useLeagueChoice(param: string | null) {
+/** The saved league a league-scoped page shows: the header's league (`?league=`), else the default, else the first.
+ * League pages have no picker of their own, so one choice drives every page. */
+export function useLeagueChoice() {
   const { leagues, scoring, defaultLeague } = useApp();
-  const chosen =
-    leagues.find((l) => l.key === param) ??
+  return (
     (scoring.kind === "league" ? leagues.find((l) => l.key === scoring.value) : undefined) ??
     defaultLeague ??
     leagues[0] ??
-    null;
-  return chosen;
+    null
+  );
 }

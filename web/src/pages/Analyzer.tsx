@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link } from "react-router-dom";
 import { BarChart3, Link2 } from "lucide-react";
 import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { useApp } from "@/app/context";
@@ -11,7 +11,6 @@ import { cn } from "@/lib/cn";
 import { Badge, Card, SectionTitle } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
 import { DataTable, type Column } from "@/components/ui/DataTable";
-import { Select } from "@/components/ui/Form";
 import { CardSkeleton, EmptyState, ErrorState } from "@/components/ui/States";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { StatTile } from "@/components/stats";
@@ -42,12 +41,9 @@ const expSeed = (t: AnalysisTeam) => t.seed_dist.reduce((s, p, i) => s + p * (i 
 export default function Analyzer() {
   useTitle("League Analyzer");
   const { leagues, season, week } = useApp();
-  const [params, setParams] = useSearchParams();
-  const league = useLeagueChoice(params.get("lg"));
+  const league = useLeagueChoice();
   const q = useAnalysis(league?.key);
   const d = q.data;
-  const setLg = (v: string) =>
-    setParams((p) => { const n = new URLSearchParams(p); n.set("lg", v); return n; }, { replace: true });
 
   const header = (
     <PageHeader
@@ -73,11 +69,6 @@ export default function Analyzer() {
   return (
     <div className="fade-in">
       {header}
-      <div className="mb-4 flex flex-wrap items-center gap-2">
-        <Select label="League" value={league?.key ?? ""} onChange={(e) => setLg(e.target.value)} className="w-full sm:w-64">
-          {leagues.map((l) => <option key={l.key} value={l.key}>{l.name}</option>)}
-        </Select>
-      </div>
 
       {q.isLoading && (
         <div className="space-y-4" role="status" aria-live="polite">
@@ -200,7 +191,7 @@ function SeedSection({ d }: { d: AnalysisResponse }) {
     <section aria-labelledby="seed-h">
       <SectionTitle title={<span id="seed-h">Seed odds</span>}
         hint={`Chance of finishing at each seed.${line ? ` The accent line marks the ${line}-team playoff cutoff.` : ""}${d.byes > 0 ? ` Seeds 1-${d.byes} get a first-round bye.` : ""}`} />
-      <Card padded={false} className="overflow-x-auto" tabIndex={0} role="region" aria-label="Seed odds table, scrolls sideways">
+      <Card padded={false} className="overflow-x-auto" tabIndex={0} role="region" aria-label="Seed odds table, scrolls sideways" data-matrix>
         <table className="border-collapse text-[12px]" style={{ minWidth: 150 + d.n_teams * 40 }}>
           <caption className="sr-only">Probability of each final seed by team</caption>
           <thead>
@@ -303,7 +294,7 @@ function WeeklySection({ d }: { d: AnalysisResponse }) {
   return (
     <section aria-labelledby="wk-h">
       <SectionTitle title={<span id="wk-h">Weekly scores</span>} hint="Each week's high score is bold, the low score is muted." />
-      <Card padded={false} className="overflow-x-auto" tabIndex={0} role="region" aria-label="Weekly scores table, scrolls sideways">
+      <Card padded={false} className="overflow-x-auto" tabIndex={0} role="region" aria-label="Weekly scores table, scrolls sideways" data-matrix>
         <table className="border-collapse text-[13px]" style={{ minWidth: 170 + d.weekly.length * 62 }}>
           <caption className="sr-only">Weekly scores by team</caption>
           <thead>

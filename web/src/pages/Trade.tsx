@@ -24,7 +24,7 @@ export default function Trade() {
   useTitle("Trade Calculator");
   const { leagues, season, week } = useApp();
   const [params, setParams] = useSearchParams();
-  const league = useLeagueChoice(params.get("lg"));
+  const league = useLeagueChoice();
   const rosters = useRosters(league?.key);
   const r = rosters.data;
 
@@ -111,10 +111,6 @@ export default function Trade() {
         onChange={(t) => update({ tab: t === "build" ? null : t })}
         options={[{ value: "build", label: "Build a trade" }, { value: "find", label: "Find trades" }]} />
       <div className="mb-4 flex flex-wrap items-center gap-2">
-        <Select label="League" value={league?.key ?? ""} className="w-full sm:w-60"
-          onChange={(e) => update({ lg: e.target.value, team: null, partner: null, give: null, get: null })}>
-          {leagues.map((l) => <option key={l.key} value={l.key}>{l.name}</option>)}
-        </Select>
         <Select label="My team" value={me?.team_id ?? ""} disabled={!r} className="w-full sm:w-52"
           onChange={(e) => update({ team: e.target.value, give: null, ...(e.target.value === partner?.team_id ? { partner: null, get: null } : {}) })}>
           {!r && <option value="">Loading teams...</option>}

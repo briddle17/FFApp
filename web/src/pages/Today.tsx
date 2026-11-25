@@ -14,6 +14,8 @@ import { Button } from "@/components/ui/Button";
 import { CardSkeleton, EmptyState, ErrorState } from "@/components/ui/States";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { PositionChip } from "@/components/player";
+import { InjuryWatch } from "@/components/InjuryWatch";
+import { InjuryDot, PlayerInjury } from "@/components/injury";
 import { WinProbabilityBar } from "@/components/stats";
 
 /** The move's worth in the league's unit, e.g. "+0.9% title odds" or "+4.4% win chance". */
@@ -34,11 +36,11 @@ function MoveRow({ m, d }: { m: TodayMove; d: TodayResponse }) {
   const action =
     m.kind === "lineup"
       ? m.compare
-        ? { to: sportHref("start-sit", { lg: d.key, ids: m.compare.join(",") }), label: "Compare", icon: <Scale className="size-3.5" aria-hidden /> }
-        : { to: sportHref("optimizer", { lg: d.key }), label: "Lineup", icon: <ArrowRight className="size-3.5" aria-hidden /> }
+        ? { to: sportHref("start-sit", { league: d.key, ids: m.compare.join(",") }), label: "Compare", icon: <Scale className="size-3.5" aria-hidden /> }
+        : { to: sportHref("optimizer", { league: d.key }), label: "Lineup", icon: <ArrowRight className="size-3.5" aria-hidden /> }
       : m.kind === "stream"
-        ? { to: sportHref("waivers", { lg: d.key, view: "streamers" }), label: "Plan", icon: <ArrowRight className="size-3.5" aria-hidden /> }
-        : { to: sportHref("waivers", { lg: d.key }), label: "Waivers", icon: <ArrowRight className="size-3.5" aria-hidden /> };
+        ? { to: sportHref("waivers", { league: d.key, view: "streamers" }), label: "Plan", icon: <ArrowRight className="size-3.5" aria-hidden /> }
+        : { to: sportHref("waivers", { league: d.key }), label: "Waivers", icon: <ArrowRight className="size-3.5" aria-hidden /> };
   // A move that rounds to 0.0% says so in words instead of showing a bare "+0.0% win chance" that looks like a bug.
   const raw = d.unit === "title" ? m.title_delta : m.win_delta;
   const flat = raw !== null && raw !== undefined && Math.abs(raw) < 0.0005;
@@ -50,6 +52,7 @@ function MoveRow({ m, d }: { m: TodayMove; d: TodayResponse }) {
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
           <span className="font-semibold">{m.title}</span>
+          <InjuryDot id={m.out?.player_id} />
           {m.injury_swap && <Badge tone="bad">Injury swap</Badge>}
           {m.price && (
             <Badge tone="accent" title="FAAB bid: what players like him usually go for in leagues like yours. The figures in brackets are the usual low and high bid.">
@@ -59,6 +62,7 @@ function MoveRow({ m, d }: { m: TodayMove; d: TodayResponse }) {
           {m.trend && <Badge tone="good" title={m.trend.why}>Role growing</Badge>}
         </div>
         <div className="mt-0.5 text-[13px] text-muted">{m.detail}</div>
+        {m.out && <PlayerInjury id={m.out.player_id} className="mt-1" />}
         {m.alternatives && m.alternatives.length > 0 && (
           <div className="mt-1 text-[12px] text-subtle">
             Or: {m.alternatives.map((a) => `${a.title.replace(/^(Add|Stream) /, "")}${worth(a, d.unit) ? ` (${worth(a, d.unit)})` : ""}`).join(", ")}
@@ -127,7 +131,7 @@ function LeagueToday({ league }: { league: LeagueSetting }) {
           {d?.waiver_type === "FAAB" && d.faab_left !== null && <Badge>${int(d.faab_left)} FAAB left</Badge>}
         </div>
       </div>
-      <Link to={sportHref("optimizer", { lg: league.key })} className="shrink-0">
+      <Link to={sportHref("optimizer", { league: league.key })} className="shrink-0">
         <Button size="sm">Lineup</Button>
       </Link>
     </div>
@@ -183,7 +187,7 @@ function LeagueToday({ league }: { league: LeagueSetting }) {
         <section aria-label="What changed">
           <div className="mb-1.5 flex items-center justify-between gap-2">
             <span className="flex items-center gap-1.5 text-[12px] font-semibold uppercase tracking-wide text-muted"><History className="size-3.5" aria-hidden />What changed (24h)</span>
-            <Link to={sportHref("changes", { lg: d.key })} className="text-[12px] text-accent hover:underline">All changes</Link>
+            <Link to={sportHref("changes", { league: d.key })} className="text-[12px] text-accent hover:underline">All changes</Link>
           </div>
           <ul className="space-y-1">
             {d.changes.map((c) => (
@@ -238,6 +242,7 @@ export default function Today() {
         </EmptyState>
       ) : (
         <div className="space-y-4">
+          <InjuryWatch />
           <AlertList />
           <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
             {mine.map((l) => <LeagueToday key={l.key} league={l} />)}

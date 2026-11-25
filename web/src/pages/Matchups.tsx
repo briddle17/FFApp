@@ -6,8 +6,9 @@ import { useApp } from "@/app/context";
 import { useLeague, useLeagueChoice } from "@/app/hooks";
 import { useTitle } from "@/lib/useTitle";
 import { Badge } from "@/components/ui/Card";
+import { InjuryStamp } from "@/components/injury";
 import { Button } from "@/components/ui/Button";
-import { Segmented, Select } from "@/components/ui/Form";
+import { Segmented } from "@/components/ui/Form";
 import { CardSkeleton, EmptyState, ErrorState } from "@/components/ui/States";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { MatchupCard } from "@/components/MatchupCard";
@@ -18,7 +19,7 @@ export default function Matchups() {
   const { leagues, season, week } = useApp();
   const [params, setParams] = useSearchParams();
   const tab = params.get("tab") === "custom" ? "custom" : "league";
-  const league = useLeagueChoice(params.get("lg"));
+  const league = useLeagueChoice();
   const q = useLeague(tab === "league" ? league?.key : null);
 
   const set = (k: string, v: string | null) =>
@@ -33,7 +34,7 @@ export default function Matchups() {
         icon={<Swords className="size-5" aria-hidden />}
         title="Matchups"
         description="Win chance comes from 20,000 simulated games that account for how teammates' and opponents' scores move together."
-        meta={<Badge>{season} &middot; Week {week}</Badge>}
+        meta={<><Badge>{season} &middot; Week {week}</Badge><InjuryStamp /></>}
         actions={
           <Segmented
             label="Matchup mode" value={tab} onChange={(v) => set("tab", v === "custom" ? "custom" : null)}
@@ -55,9 +56,6 @@ export default function Matchups() {
       ) : (
         <>
           <div className="mb-4 flex flex-wrap items-center gap-2">
-            <Select label="League" value={league?.key ?? ""} onChange={(e) => set("lg", e.target.value)} className="w-full sm:w-72">
-              {leagues.map((l) => <option key={l.key} value={l.key}>{l.name}</option>)}
-            </Select>
             {q.data && (
               <>
                 <Badge tone="accent">{q.data.scoring}</Badge>

@@ -1,3 +1,4 @@
+import type { InjuryInfo } from "./injury";
 import type {
   AlertsResponse, AnalysisResponse, ChangesResponse, CustomMatchupResponse, DuelResponse, LeagueDetail, LeagueIn, LeagueLookupItem, ModelReport,
   NbaLockIn, NbaLockResponse, NbaLockinResponse, NbaUndoLockResponse, NbaMatchupResponse, NbaWaiversResponse, NeedsResponse,
@@ -68,6 +69,10 @@ export const api = {
   refresh: () => request<{ ok: boolean }>("/api/refresh", { method: "POST" }),
 
   projections: (sport: string, c: Ctx) => request<ProjectionsResponse>(`/api/${sport}/projections${qs(ctxParams(c))}`),
+  /** Football only: the injury blocks by player id (no projections table), for the chips on every page. */
+  injuries: (c: Pick<Ctx, "season" | "week">) =>
+    request<{ season: number; week: number; injury_updated_at: string | null; players: Record<string, InjuryInfo> }>(
+      `/api/nfl/injuries${qs({ season: c.season, week: c.week })}`),
   player: (sport: string, id: string, c: Ctx) =>
     request<PlayerDetail>(`/api/${sport}/players/${encodeURIComponent(id)}${qs(ctxParams(c))}`),
   lookup: (sport: string, username: string, season?: number) =>

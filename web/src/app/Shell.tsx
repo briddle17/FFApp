@@ -1,11 +1,12 @@
 import { Suspense, useEffect, useRef, useState } from "react";
 import { NavLink, Outlet, matchPath, useLocation } from "react-router-dom";
 import { AlertBanner } from "@/components/LineupAlerts";
-import { Check, ChevronLeft, ChevronRight, ChevronsUpDown, Menu, Moon, RefreshCw, Sun, X } from "lucide-react";
+import { Check, ChevronLeft, ChevronRight, ChevronsUpDown, Menu, Moon, RefreshCw, SlidersHorizontal, Sun, X } from "lucide-react";
 import { useApp } from "./context";
 import { useRefresh } from "./hooks";
+import { InjuryProvider } from "./injuries";
 import { BRAND_ICON, PAGES, SPORT_ICONS, navSections, pagePath } from "./pages";
-import { IconButton } from "@/components/ui/Button";
+import { Button, IconButton } from "@/components/ui/Button";
 import { Select } from "@/components/ui/Form";
 import { CardSkeleton } from "@/components/ui/States";
 import { cn } from "@/lib/cn";
@@ -24,6 +25,28 @@ function useCurrentPage() {
   const { pathname } = useLocation();
   const { sport } = useApp();
   return PAGES.find((p) => matchPath({ path: pagePath(p, sport.id), end: true }, pathname));
+}
+
+/** Dialog focus handling shared by the nav drawer and the filter sheet: focus moves in, Tab stays inside, Escape closes,
+ * and focus goes back to whatever opened it. */
+function useDialogFocus(ref: React.RefObject<HTMLElement | null>, open: boolean, onClose: () => void) {
+  useEffect(() => {
+    if (!open) return;
+    const opener = document.activeElement as HTMLElement | null;
+    ref.current?.querySelector<HTMLElement>("button, a[href], select")?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") { onClose(); return; }
+      if (e.key !== "Tab" || !ref.current) return;
+      const f = [...ref.current.querySelectorAll<HTMLElement>("button:not([disabled]), a[href], select:not([disabled]), [tabindex]:not([tabindex='-1'])")];
+      if (f.length === 0) return;
+      const first = f[0], last = f[f.length - 1];
+      if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+    };
+    document.addEventListener("keydown", onKey);
+    return () => { document.removeEventListener("keydown", onKey); opener?.focus(); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
 }
 
 function Brand() {
@@ -191,14 +214,142 @@ function ScoringPicker() {
   );
 }
 
-function Topbar({ onMenu }: { onMenu: () => void }) {
-  const page = useCurrentPage();
+/** Phones: the league the pages show. Scoring presets live in the filter sheet; a preset in use shows as its own entry. */
+function LeagueSelect({ className }: { className?: string }) {
+  const { leagues, scoring, setScoring } = useApp();
+  const value = scoring.kind === "league" ? scoring.value : "preset";
+  return (
+    <Select
+      label="League"
+      value={value}
+      onChange={(e) => { if (e.target.value !== "preset") setScoring({ kind: "league", value: e.target.value }); }}
+      className={className}
+    >
+      {scoring.kind === "preset" && <option value="preset">Scoring: {scoring.value}</option>}
+      {leagues.map((l) => <option key={l.key} value={l.key}>{l.name}</option>)}
+    </Select>
+  );
+}
+
+function WeekSelect({ className }: { className?: string }) {
+  const { week, sport, setWeek } = useApp();
+  const weeks: number[] = [];
+  for (let w = 1; w <= sport.max_week; w++) weeks.push(w);
+  return (
+    <Select label="Week" value={week} onChange={(e) => setWeek(Number(e.target.value))} className={className}>
+      {weeks.map((w) => <option key={w} value={w}>Week {w}</option>)}
+    </Select>
+  );
+}
+
+/** Phones: season, scoring rules, refresh and theme in one bottom sheet, so the header stays a single row. */
+function FilterSheet({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const { sport, leagues, defaultLeague, season, setSeason, scoring, setScoring } = useApp();
+  const refresh = useRefresh();
+  const { theme, toggle } = useTheme();
+  const ref = useRef<HTMLDivElement>(null);
+  useDialogFocus(ref, open, onClose);
+  if (!open) return null;
+  const seasons: number[] = [];
+  for (let y = sport.season; y >= sport.first_season; y--) seasons.push(y);
+  const own = scoring.kind === "league" ? scoring.value : (defaultLeague ?? leagues[0])?.key;
+  return (
+    <div className="fixed inset-0 z-50 sm:hidden">
+      <div className="absolute inset-0 bg-black/60" onClick={onClose} aria-hidden />
+      <div ref={ref} role="dialog" aria-modal aria-label="Season and scoring" className="absolute inset-x-0 bottom-0 rounded-t-2xl border-t border-line-strong bg-surface p-4 pb-6 shadow-2xl">
+        <div className="mb-3 flex items-center justify-between">
+          <h2 className="text-base font-semibold">Season and scoring</h2>
+          <IconButton label="Close" onClick={onClose}><X className="size-5" aria-hidden /></IconButton>
+        </div>
+        <div className="space-y-3">
+          <div>
+            <span className="mb-1 block text-[12px] font-medium text-muted" aria-hidden>Season</span>
+            <Select label="Season" value={season} onChange={(e) => setSeason(Number(e.target.value))} className="w-full">
+              {seasons.map((y) => <option key={y} value={y}>{y}</option>)}
+            </Select>
+          </div>
+          <div>
+            <span className="mb-1 block text-[12px] font-medium text-muted" aria-hidden>Scoring rules</span>
+            <Select
+              label="Scoring rules"
+              value={scoring.kind === "league" ? "league" : `preset:${scoring.value}`}
+              onChange={(e) => {
+                const v = e.target.value;
+                if (v === "league") { if (own) setScoring({ kind: "league", value: own }); }
+                else setScoring({ kind: "preset", value: v.slice("preset:".length) });
+              }}
+              className="w-full"
+            >
+              {own && <option value="league">My league&rsquo;s own rules</option>}
+              {sport.scoring_presets.map((p) => <option key={p} value={`preset:${p}`}>{p}</option>)}
+            </Select>
+          </div>
+          <div className="flex gap-2 pt-1">
+            <Button className="flex-1" onClick={() => refresh.mutate()} disabled={refresh.isPending} icon={<RefreshCw className={cn("size-4", refresh.isPending && "animate-spin")} aria-hidden />}>
+              {refresh.isPending ? "Refreshing" : "Refresh data"}
+            </Button>
+            <Button className="flex-1" onClick={toggle} icon={theme === "dark" ? <Sun className="size-4" aria-hidden /> : <Moon className="size-4" aria-hidden />}>
+              {theme === "dark" ? "Light theme" : "Dark theme"}
+            </Button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ThemeAndRefresh() {
   const { theme, toggle } = useTheme();
   const refresh = useRefresh();
+  return (
+    <div className="flex items-center gap-1.5">
+      <IconButton
+        label={refresh.isPending ? "Refreshing" : "Refresh data"}
+        variant="secondary"
+        onClick={() => refresh.mutate()}
+        disabled={refresh.isPending}
+      >
+        <RefreshCw className={cn("size-4", refresh.isPending && "animate-spin")} aria-hidden />
+      </IconButton>
+      <IconButton label={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"} variant="secondary" onClick={toggle}>
+        {theme === "dark" ? <Sun className="size-4" aria-hidden /> : <Moon className="size-4" aria-hidden />}
+      </IconButton>
+    </div>
+  );
+}
+
+function Topbar({ onMenu }: { onMenu: () => void }) {
+  const page = useCurrentPage();
+  const { sport, season, scoring } = useApp();
   const showCtx = page?.context === "full";
+  const [sheet, setSheet] = useState(false);
+  const { pathname } = useLocation();
+  useEffect(() => setSheet(false), [pathname]);
+  const filtered = season !== sport.season || scoring.kind === "preset";
   return (
     <header className="sticky top-0 z-20 border-b border-line bg-bg/85 backdrop-blur supports-[backdrop-filter]:bg-bg/70">
-      <div className="mx-auto flex max-w-[1500px] flex-wrap items-center gap-x-3 gap-y-2 px-3 py-2.5 sm:px-6">
+      {/* Phone: one 56px row, league + week + a sheet for season and scoring. */}
+      <div className="mx-auto flex h-14 max-w-[1500px] items-center gap-2 px-3 sm:hidden" data-phone-header>
+        <IconButton label="Open navigation" onClick={onMenu}><Menu className="size-5" aria-hidden /></IconButton>
+        {showCtx ? (
+          <>
+            <LeagueSelect className="min-w-0 flex-1" />
+            <WeekSelect className="w-[104px] shrink-0" />
+            <IconButton label={filtered ? "Season and scoring (changed from default)" : "Season and scoring"} variant="secondary" className="relative shrink-0" onClick={() => setSheet(true)}>
+              <SlidersHorizontal className="size-4" aria-hidden />
+              {filtered && <span className="absolute right-1 top-1 size-2 rounded-full bg-accent" aria-hidden />}
+            </IconButton>
+            <FilterSheet open={sheet} onClose={() => setSheet(false)} />
+          </>
+        ) : (
+          <>
+            <div className="mr-auto"><Brand /></div>
+            <ThemeAndRefresh />
+          </>
+        )}
+      </div>
+      {/* Tablet and desktop: the full controls. */}
+      <div className="mx-auto hidden max-w-[1500px] flex-wrap items-center gap-x-3 gap-y-2 px-6 py-2.5 sm:flex">
         <IconButton label="Open navigation" className="lg:hidden" onClick={onMenu}><Menu className="size-5" aria-hidden /></IconButton>
         <div className="mr-auto flex items-center gap-2 lg:hidden"><Brand /></div>
         <div className={cn("order-last flex w-full flex-wrap items-center gap-2 lg:order-none lg:mr-auto lg:w-auto", !showCtx && "hidden lg:flex")}>
@@ -209,19 +360,7 @@ function Topbar({ onMenu }: { onMenu: () => void }) {
             </>
           )}
         </div>
-        <div className="flex items-center gap-1.5">
-          <IconButton
-            label={refresh.isPending ? "Refreshing" : "Refresh data"}
-            variant="secondary"
-            onClick={() => refresh.mutate()}
-            disabled={refresh.isPending}
-          >
-            <RefreshCw className={cn("size-4", refresh.isPending && "animate-spin")} aria-hidden />
-          </IconButton>
-          <IconButton label={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"} variant="secondary" onClick={toggle}>
-            {theme === "dark" ? <Sun className="size-4" aria-hidden /> : <Moon className="size-4" aria-hidden />}
-          </IconButton>
-        </div>
+        <ThemeAndRefresh />
       </div>
     </header>
   );
@@ -233,25 +372,10 @@ export function Shell() {
   const { sport } = useApp();
   useEffect(() => setDrawer(false), [pathname]);
   const drawerRef = useRef<HTMLElement>(null);
-  useEffect(() => {
-    if (!drawer) return;
-    // Focus moves into the drawer, Tab stays inside it, Escape closes it and focus goes back to what opened it.
-    const opener = document.activeElement as HTMLElement | null;
-    drawerRef.current?.querySelector<HTMLElement>("button, a[href]")?.focus();
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") { setDrawer(false); return; }
-      if (e.key !== "Tab" || !drawerRef.current) return;
-      const f = [...drawerRef.current.querySelectorAll<HTMLElement>("button:not([disabled]), a[href], [tabindex]:not([tabindex='-1'])")];
-      if (f.length === 0) return;
-      const first = f[0], last = f[f.length - 1];
-      if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
-      else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
-    };
-    document.addEventListener("keydown", onKey);
-    return () => { document.removeEventListener("keydown", onKey); opener?.focus(); };
-  }, [drawer]);
+  useDialogFocus(drawerRef, drawer, () => setDrawer(false));
 
   return (
+    <InjuryProvider>
     <div className="min-h-full" data-sport={sport.id}>
       <aside className="fixed inset-y-0 left-0 z-30 hidden w-64 border-r border-line bg-surface lg:block" aria-label="Sidebar">
         <SidebarContent />
@@ -279,5 +403,6 @@ export function Shell() {
         </main>
       </div>
     </div>
+    </InjuryProvider>
   );
 }
