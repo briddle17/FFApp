@@ -149,3 +149,48 @@ def test_upcoming_rows_and_absence():
                           "sr": [5.0, 5.0]})
     out = M.apply_absence(feats)
     assert out["cm"].tolist() == [0, 2] and out["miss_short"].tolist() == [0.0, 1.0] and out["pe6"].iloc[1] < out["pe6"].iloc[0]
+
+
+def test_lockin_and_matchup_do_not_write_the_points_log(client, tmp_path):
+    """The background poller (ffproj.nba.pointsjob) is the log's only writer: opening the pages adds no rows."""
+    log = tmp_path / "journal" / "nba_points_log.jsonl"
+    for path in ("/api/nba/lockin", "/api/nba/matchup"):
+        assert client.get(path, params={"league": KEY, "sims": 200}).status_code == 200
+    assert not log.exists() or log.read_text(encoding="utf-8") == ""
+
+
+def test_fresh_is_throttled_per_league(client, monkeypatch):
+    state._fresh_at.clear()
+    calls = []
+    real = S.build_bundle
+    monkeypatch.setattr(S, "build_bundle", lambda *a, **k: calls.append(1) or real(*a, **k))
+    for _ in range(3):
+        assert client.get("/api/nba/lockin", params={"league": KEY, "sims": 200, "fresh": "true"}).status_code == 200
+    assert len(calls) == 1          # the 2nd and 3rd taps within 30 s reuse the first forced rebuild
+
+
+def test_lockin_reports_its_age_and_matchup_too(client):
+    for path in ("/api/nba/lockin", "/api/nba/matchup"):
+        f = client.get(path, params={"league": KEY, "sims": 200}).json()["freshness"]
+        assert f["age_seconds"] >= 0 and f["built_at"] and f["stale"] is False
+
+
+def test_bundle_is_urgent_only_near_a_tipoff_or_live_game(client):
+    import datetime as dt
+    from api.routers import nba as R
+    b = S.build_bundle("L1", F.inputs(), None, 5, now=F.NOW, n_sim=200, league=F.league()[0], hints=F.league()[1])
+    games = [g for t in (b.me, b.opp) for pw in t.players.values() for g in pw.games if g.status != "final"]
+    assert games, "fixture needs an unplayed game"
+    first = min(R.cal._aware(g.tip) for g in games)
+    assert not b.urgent(first - dt.timedelta(hours=3))
+    assert b.urgent(first - dt.timedelta(minutes=30))   # a deadline within the hour
+    assert b.urgent(first + dt.timedelta(minutes=30))   # live / unresolved
+
+
+def test_stale_lockin_is_refused_when_urgent_and_allowed_otherwise(client, monkeypatch):
+    class B:
+        def __init__(self, urgent): self.u = urgent
+        def urgent(self, now=None): return self.u
+    assert nba._stale_ok(B(True), 100)            # young enough, urgent or not
+    assert not nba._stale_ok(B(True), 600)        # old and a game is close: wait for a fresh build
+    assert nba._stale_ok(B(False), 600)           # old but nothing close: serve it while it rebuilds

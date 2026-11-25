@@ -372,7 +372,7 @@ def waivers(key: str, team_id: str | None = None, season: int | None = None, wee
                 "waiver_type": (wi or {}).get("type"), "faab_budget": (wi or {}).get("budget"),
                 "faab_left": mine.get("faab_left"), "waiver_priority": mine.get("priority"),
                 "roster_size": lg.roster_size, "faab": faab, **res}
-    return state.clean(state.cached(("waivers", key, team_id, season, week, drop), 600, build))
+    return state.clean(state.cached(("waivers", key, team_id, season, week, drop), 600, build, stale_for=3600))
 
 
 def _faab(key: str, lg, team_id: str, season: int, week: int, rows: list[dict], wi: dict, ids: dict) -> dict:
@@ -475,7 +475,7 @@ def _season_ctx(key: str, season: int, week: int) -> dict:
         vals = values_mod.market_values(values_mod.our_values(lg, injuries.expected_projs(projs, avail), po), ecr, fc)
         return {"lg": lg, "info": info, "base": season_mod.standings(lg, info), "projs": projs, "ecr": ecr,
                 "fc": fc, "values": vals, "factors": factors, "avail": avail}
-    return state.cached(("season_ctx", key, season, week), 600, build)
+    return state.cached(("season_ctx", key, season, week), 600, build, stale_for=6 * 3600)
 
 
 def _vm():
@@ -521,7 +521,7 @@ def analysis(key: str, season: int | None = None, week: int | None = None, sims:
                 "has_max_pf": bool(info.week_points), "n_sims": sims, "weeks_played": int(res.week.nunique()),
                 "teams": teams, "weekly": weekly,
                 "schedule": {str(w): v for w, v in info.schedule.items()}}
-    return state.clean(state.cached(("analysis", key, season, week, sims), 600, build))
+    return state.clean(state.cached(("analysis", key, season, week, sims), 600, build, stale_for=3600))
 
 
 VALUE_COLS = ["player_id", "name", "position", "team", "injury", "headshot", "owner", "ros_pts", "ros_ppg", "games",
@@ -804,6 +804,20 @@ def _stream_drop(key: str, lg, team_id: str, plan: dict, season: int, week: int)
 PICKUPS = 4  # waiver adds priced per league in Today (best lineup gain first, then best FAAB worth)
 
 
+TODAY_NEAR_MAX_AGE = 360.0   # seconds: the oldest Today may be near kickoff or during games (lineup decisions)
+
+
+def _today_stale_ok(season: int, week: int, age: float, now=None) -> bool:
+    """Today may be served stale (while it rebuilds) only when no kickoff is within an hour and no game is on
+    (a game window is ~3.5 h from kickoff); otherwise it must be at most TODAY_NEAR_MAX_AGE old."""
+    if age <= TODAY_NEAR_MAX_AGE:
+        return True
+    now = now or datetime.now(timezone.utc)
+    from ffproj import alerts as A
+    kicks = A.kickoffs(load_games(), season, week).values()
+    return not any(k - timedelta(hours=1) <= now <= k + timedelta(hours=3.5) for k in kicks)
+
+
 @router.get("/leagues/{key}/today")
 def today(key: str, team_id: str | None = None, season: int | None = None, week: int | None = None,
           sims: int = Query(today_mod.N_SIMS, ge=1000, le=20000)):
@@ -895,8 +909,10 @@ def today(key: str, team_id: str | None = None, season: int | None = None, week:
             "n_sims": None if priced is None else priced["n_sims"], "top": today_mod.TOP,
             "waiver_type": None if wv is None else wv.get("waiver_type"),
             "faab_left": None if wv is None else wv.get("faab_left"),
-            "moves": ranked, "done": done, "changes": changes, "notes": notes})
-    return state.cached(("today", key, team_id, season, week, sims), 300, build)
+            "moves": ranked, "done": done, "changes": changes, "notes": notes,
+            "built_at": datetime.now(timezone.utc).isoformat()})   # the UI can say how old this answer is
+    return state.cached(("today", key, team_id, season, week, sims), 300, build, stale_for=1800,
+                        stale_ok=lambda _v, age: _today_stale_ok(season, week, age))
 
 
 def _pickup_move(r: dict, drop: dict | None, bid: dict | None, wv: dict) -> dict:

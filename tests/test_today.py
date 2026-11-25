@@ -214,3 +214,17 @@ def test_pricing_a_clearly_good_add_does_not_hurt_and_reports_every_add():
     assert set(p) >= {"title_delta", "win_delta", "playoff_delta", "ros_points"}
     assert p["title_delta"] > -0.05 and p["ros_points"] > 0
     assert np.isfinite(p["win_delta"]) and p["win_delta"] > -0.05
+
+
+def test_today_stale_window_closes_near_kickoff(monkeypatch):
+    import datetime as dt
+    from api.routers import nfl
+    ko = dt.datetime(2026, 11, 22, 18, 0, tzinfo=dt.timezone.utc)
+    monkeypatch.setattr(nfl, "load_games", lambda: None)
+    import ffproj.alerts as A
+    monkeypatch.setattr(A, "kickoffs", lambda g, s, w: {"KC": ko})
+    assert nfl._today_stale_ok(2026, 11, 100, now=ko)                                  # young: always fine
+    assert not nfl._today_stale_ok(2026, 11, 3000, now=ko - dt.timedelta(minutes=30))  # kickoff within the hour
+    assert not nfl._today_stale_ok(2026, 11, 3000, now=ko + dt.timedelta(hours=2))     # games on
+    assert nfl._today_stale_ok(2026, 11, 3000, now=ko - dt.timedelta(hours=5))         # quiet: stale is fine
+    assert nfl._today_stale_ok(2026, 11, 3000, now=ko + dt.timedelta(hours=6))
