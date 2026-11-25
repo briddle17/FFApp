@@ -388,3 +388,20 @@ read like a computation error. A mis-tap silenced advice for the slot all week w
 are not stored), only recorded ones. The 6 hour collapse rarely triggers on a day where most calls share one deadline.
 **Where:** `ffproj/nba/lockin.py plain_reason`, `ffproj/nba/locks.py remove_lock`, `api/routers/nba.py undo_lock`,
 `web/src/pages/LockIn.tsx`.
+
+## 2026-11-19 · NBA formats: best ball and H2H categories (backend), format detection
+
+**Decision:** Add best ball (best valid lineup per week or day from the per-game samples; team outlook, waivers, player
+values, optional values-only draft board) and H2H categories (per-sim category totals, per-category win chance and
+leverage, P(win) = more categories, daily lineup advice, waivers by expected categories won) as new endpoints under
+`/api/nba/bestball` and `/api/nba/cats`. A league's format comes from `ffproj/nba/formats.py` (a saved override wins).
+**Why:** Phase 5 of the plan. Verified on six real Sleeper NBA leagues: all are Lock-In (`game_mode = 1`); Sleeper's docs say it
+has no NBA categories format and give no NBA best-ball evidence, so these formats are reached by an explicit league override
+(`PUT /api/nba/leagues/{key}/format`) and detection of `best_ball = 1` / category hints is labelled assumed. The owner's league stays
+lock-in and its endpoints are unchanged. Best ball period defaults to the week (football help article), `day` supported.
+**Trade-offs:** Categories lineups are an assumption (no lineup history on Sleeper): the best valid lineup by season-to-date
+value each day, stated in every response. Backtested win chances are overconfident at the extremes and best-ball totals ~7
+percent high because P(play) is over-confident for stars and absences do not persist across a week (METHODOLOGY 14.7); a
+thinning recalibration helped but over-corrected and is not shipped. There is no expert-rank source, so the draft board is
+values only. Waiver value for categories is this week only.
+**Where:** `ffproj/nba/{formats,lines,bestball,cats,fmtservice,catservice}.py`, `api/routers/nba.py`, `docs/NBA_API.md` "Formats".

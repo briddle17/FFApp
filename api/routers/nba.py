@@ -12,7 +12,10 @@ from pydantic import BaseModel
 
 from ffproj import settings
 from ffproj.nba import calendar as cal
+from ffproj.nba import catservice as CS
 from ffproj.nba import data as D
+from ffproj.nba import fmtservice as FS
+from ffproj.nba import formats as FM
 from ffproj.nba import injuries as INJ
 from ffproj.nba import locks as locks_mod
 from ffproj.nba import model as M
@@ -201,7 +204,8 @@ def league(key: str, season: int | None = None, week: int | None = None):
     pairs.sort(key=lambda x: not x["is_mine"])
     return {"key": key, "name": lg.name, "platform": "sleeper", "season": season, "week": week,
             "scoring": lg.scoring.name, "unmapped": lg.scoring.unmapped, "lineup_slots": lg.slots,
-            "my_team_id": mine, "teams": teams, "matchups": pairs}
+            "my_team_id": mine, "teams": teams, "matchups": pairs,
+            "format": FS.resolve_format(lg, _entry(key))}
 
 
 # ---------------------------------------------------------------------------- lock-in advisor
@@ -353,3 +357,191 @@ def undo_lock(league: str, player_id: str, game_date: str | None = None, week: i
 def list_locks(week: int | None = None):
     _, week = _when(None, week)
     return {"week": week, "locks": locks_mod.load_locks(week)}
+
+
+# ---------------------------------------------------------------------------- formats (best ball, categories)
+
+@router.get("/formats")
+def formats():
+    """The formats the app can run and the category sets, for the league format chip and the page builders."""
+    return {"formats": [{"id": f, "label": FM.LABELS[f]} for f in FM.FORMATS], "periods": list(FM.PERIODS),
+            "category_sets": {k: FM.category_defs(v) for k, v in FM.CATEGORY_SETS.items()},
+            "categories": FM.category_defs(list(FM.CATEGORY_INFO))}
+
+
+class FormatBody(BaseModel):
+    format: str | None = None           # "lockin" | "bestball" | "categories"; null / "auto" clears the override
+    categories: str | list[str] | None = None
+    period: str | None = None           # "week" | "day" (best ball)
+
+
+@router.get("/leagues/{key}/format")
+def league_format(key: str):
+    """The league's format as the app will route it (a saved override wins over Sleeper's settings) and why."""
+    e = _entry(key)
+    lg = _league(key, _when(None, None)[1])
+    return {"key": key, **FS.resolve_format(lg, e),
+            "override": {k: e.get(k) for k in ("format", "categories", "period") if e.get(k) is not None},
+            "detected": lg.format}
+
+
+@router.put("/leagues/{key}/format")
+def set_league_format(key: str, body: FormatBody):
+    """Save (or clear) the format override on the league entry. Sleeper's NBA leagues are all lock-in today, so a best
+    ball or categories league must be told here (docs/NBA_API.md "Formats")."""
+    _entry(key)
+    if body.format not in (None, "auto", *FM.FORMATS):
+        raise HTTPException(400, f"format must be one of {', '.join(FM.FORMATS)} (or null)")
+    if body.period not in (None, *FM.PERIODS):
+        raise HTTPException(400, "period must be week or day")
+    if body.categories:
+        keys, bad = FM.normalize_categories(body.categories)
+        if bad or not keys:
+            raise HTTPException(400, f"unsupported categories: {', '.join(bad) or 'none usable'}")
+    d = settings.load()
+    for x in d["leagues"]:
+        if settings.league_key(x) == key:
+            for k in ("format", "categories", "period"):
+                x.pop(k, None)
+            if body.format not in (None, "auto"):
+                x["format"] = body.format
+                if body.categories:
+                    x["categories"] = body.categories
+                if body.period:
+                    x["period"] = body.period
+    settings.save(d)
+    state.clear("league")
+    return league_format(key)
+
+
+def _fmt_bundle(league: str, roster: str | None, week: int, sims: int, need_opp: bool, fresh: bool = False):
+    """The week's stat lines for a roster (best ball and categories), cached like `_bundle`."""
+    e = _entry(league)
+    rep = _report()
+
+    def build():
+        inp = _inputs()
+        lg = _league(league, week, ttl=0 if fresh else 120)
+        try:
+            return FS.build_bundle(e["league_id"], inp, roster, week, n_sim=sims, league=lg, report=rep, entry=e,
+                                   need_opp=need_opp)
+        except ValueError as err:
+            raise HTTPException(400, str(err))
+    key = ("league", "nba", "fmtbundle", league, roster, week, sims, need_opp, e.get("format"), str(e.get("categories")),
+           e.get("period"), rep.stamp)
+    if fresh and state.fresh_ok(("nba", "fresh", league)):
+        state.clear(("league", "nba"))
+    return state.cached(key, 120, build, stale_for=900, stale_ok=_stale_ok)
+
+
+def _mismatch(b, want: str, out: dict) -> dict:
+    """Say so when a what-if is run on a league that plays another format."""
+    if b.fmt["format"] != want:
+        out = {**out, "notes": [*(out.get("notes") or []), f"this league is {b.fmt['label'].lower()}: these numbers "
+                                f"are a what-if for the {FM.LABELS[want].lower()} format"]}
+    return out
+
+
+def _ros(week: int):
+    inp, rep = _inputs(), _report()
+    return state.cached(("proj", "nba", "ros", week, rep.stamp), 900, lambda: S.project_ros(inp, week, report=rep))
+
+
+def _tx(league: str, week: int):
+    e = _entry(league)
+    return (state.cached(("league", "nba", "drops", league, week), 300, lambda: S.drop_times(e["league_id"], week)),
+            state.cached(("league", "nba", "trending"), 300, sl.trending_adds))
+
+
+def _cats(categories: str | None):
+    return categories.split(",") if categories and "," in categories else categories
+
+
+@router.get("/bestball/team")
+def bestball_team(league: str, roster: str | None = None, week: int | None = None,
+                  sims: int = Query(S.N_SIM, ge=100, le=2000), fresh: bool = False):
+    """Best ball: expected best-lineup total this week (range, by day, who counts) and the next weeks."""
+    _, week = _when(None, week)
+    b = _fmt_bundle(league, roster, week, sims, False, fresh)
+    return _aged(b, _memo(b, "bb_team", lambda: _mismatch(b, FM.BESTBALL, state.clean(
+        FS.team_outlook(b, _ros(week))))))
+
+
+def _bb_waivers(b, league: str, week: int) -> dict:
+    """The best-ball waiver payload, rendered once per bundle (the players page reads the same one)."""
+    def build():
+        drops, trend = _tx(league, week)
+        return _mismatch(b, FM.BESTBALL, state.clean(FS.bb_waivers(b, _ros(week), drops, trend)))
+    return _memo(b, "bb_waivers", build)
+
+
+@router.get("/bestball/waivers")
+def bestball_waivers(league: str, roster: str | None = None, week: int | None = None,
+                     sims: int = Query(S.N_SIM, ge=100, le=2000), fresh: bool = False):
+    """Best ball: free agents by the gain in the roster's expected best-lineup total (this week + next weeks)."""
+    _, week = _when(None, week)
+    b = _fmt_bundle(league, roster, week, sims, False, fresh)
+    return _aged(b, _bb_waivers(b, league, week))
+
+
+@router.get("/bestball/players")
+def bestball_players(league: str, roster: str | None = None, week: int | None = None,
+                     sims: int = Query(S.N_SIM, ge=100, le=2000), fresh: bool = False):
+    """Best ball player values: what each of my players adds to the best lineup, and the best free agents."""
+    _, week = _when(None, week)
+    b = _fmt_bundle(league, roster, week, sims, False, fresh)
+
+    def build():
+        w = _bb_waivers(b, league, week)
+        return _mismatch(b, FM.BESTBALL, state.clean(FS.bb_players(b, _ros(week), {}, {}, waivers=w)))
+    return _aged(b, _memo(b, "bb_players", build))
+
+
+@router.get("/bestball/board")
+def bestball_board(league: str, roster: str | None = None, week: int | None = None,
+                   sims: int = Query(S.N_SIM, ge=100, le=2000), limit: int = Query(150, ge=1, le=600)):
+    """Draft board (optional): every projected player by expected points, value over replacement, round estimate.
+    Values only: there is no expert-ranking source for basketball."""
+    _, week = _when(None, week)
+    b = _fmt_bundle(league, roster, week, sims, False)
+    return _aged(b, _memo(b, f"bb_board{limit}", lambda: state.clean(FS.bb_board(b, _ros(week), limit))))
+
+
+@router.get("/cats/matchup")
+def cats_matchup(league: str, roster: str | None = None, week: int | None = None, categories: str | None = None,
+                 sims: int = Query(S.N_SIM, ge=100, le=2000), fresh: bool = False):
+    """H2H categories: per category mine vs his with win chance and leverage, P(win the matchup), expected
+    categories won and the swing categories. `categories`: "9cat", "8cat" or a comma list (default: the league's)."""
+    _, week = _when(None, week)
+    b = _fmt_bundle(league, roster, week, sims, True, fresh)
+    return _aged(b, _memo(b, f"cats_matchup{categories}", lambda: _mismatch(
+        b, FM.CATEGORIES, state.clean(CS.cats_matchup(b, _cats(categories))))))
+
+
+@router.get("/cats/lineup")
+def cats_lineup(league: str, roster: str | None = None, week: int | None = None, date: str | None = None,
+                categories: str | None = None, sims: int = Query(S.N_SIM, ge=100, le=2000), fresh: bool = False):
+    """Daily lineup advice: who to start on `date` (YYYY-MM-DD, default the next day with a game still to tip) by
+    category need, and what it is worth against the default lineup and the lineup set in Sleeper now."""
+    _, week = _when(None, week)
+    b = _fmt_bundle(league, roster, week, sims, True, fresh)
+    try:
+        day = dt.date.fromisoformat(date) if date else None
+    except ValueError:
+        raise HTTPException(400, "date must be YYYY-MM-DD")
+    return _aged(b, _memo(b, f"cats_lineup{date}{categories}", lambda: _mismatch(
+        b, FM.CATEGORIES, state.clean(CS.cats_lineup(b, day, _cats(categories))))))
+
+
+@router.get("/cats/waivers")
+def cats_waivers(league: str, roster: str | None = None, week: int | None = None, categories: str | None = None,
+                 sims: int = Query(S.N_SIM, ge=100, le=2000), fresh: bool = False):
+    """H2H categories: free agents by this week's change in expected categories won (and P(win)), each with its
+    cheapest drops and the per-category effect."""
+    _, week = _when(None, week)
+    b = _fmt_bundle(league, roster, week, sims, True, fresh)
+
+    def build():
+        drops, trend = _tx(league, week)
+        return _mismatch(b, FM.CATEGORIES, state.clean(CS.cat_waivers(b, drops, trend, _cats(categories))))
+    return _aged(b, _memo(b, f"cats_waivers{categories}", build))

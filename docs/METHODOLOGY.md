@@ -838,3 +838,59 @@ transactions doc says a FAAB claim carries `settings.waiver_bid`; this league's 
 
 **Open / not validated:** the waiver and trending signals have not been scored against outcomes; the engine's start rule is greedy
 (above); `d_p_win` carries Monte Carlo noise of about 0.5-1 point of win chance at 500 sims.
+
+### 14.7 Best ball and H2H categories (`formats.py`, `lines.py`, `bestball.py`, `cats.py`, `fmtservice.py`, `catservice.py`)
+
+Both reuse the per-game samples of 14.1/14.6 unchanged (`lines.py` turns a roster's week into stat lines [sims, 12]: real box
+lines for finished games, conditioned samples for live games, projections for the rest). No new stochastic model.
+
+**Format detection (`formats.detect`).** Verified on six real Sleeper NBA leagues (2025-26): all have `settings.game_mode = 1`,
+`type = 0`, no `best_ball`, no category field. Sleeper's support pages list only Lock-In and Game Pick for basketball and say
+categories "may be considered in the future". So detection is: saved override > `best_ball = 1` (assumed, football's key) > a
+category hint (assumed) > `game_mode = 1` (verified) > default lock-in. The owner's league is lock-in.
+
+**Best ball.** Per period (week = Mon-Sun by default, or day) the best valid lineup of the roster is taken per sim:
+max-weight feasible set over the slots, exact by greedy because slot eligibility is a transversal matroid. Feasibility is
+Hall's condition over the 32 subsets of positions (players inside T <= slots touching T), vectorised over sims; it equals the
+lock-in matcher (`lockin._Slots`) exactly (tested). A week-period score is the sum of a player's games. Roster value = expected
+best-lineup total; a player's value = the change when he is added or cut; waivers add the next 4 weeks (200-sim projection).
+
+**Categories.** Per sim, category totals = sums over started players' lines; FG% and FT% = summed makes / summed attempts
+(never averaged), TO lower wins. Per-category win chance counts ties half; P(win) = P(more categories won) + half of
+P(tie). Leverage = P(win | win category) - P(win | lose it). Lineups: Sleeper keeps no lineup history, so every day's lineup is
+the best valid one by season-to-date category value (each stat / sd of a rotation player-game, percentage categories as makes
+above the league's pooled percentage, TO negative); future games use the mean of the game's samples. Daily advice swaps players
+to maximise expected categories won on the same sims, starting from a lineup weighted by category closeness. Waivers re-run
+the roster with the add and each cheap drop.
+
+**Backtest** (`research/validate_formats.py`, not shipped): 2025-26, 10 Monday-Sunday weeks, model as of each Monday (box scores
+before the week, parameters fitted on seasons <= 2024-25, priors strictly from earlier seasons), 6 snake drafts per week of
+10 teams x 13 players from the top 150 players by season-to-date value with draft noise (60 rosters per week, 300 matchups,
+2,700 category outcomes, 600 best-ball rosters), real box lines scored with the same lineup rule. No historical injury feed.
+
+| per-category win chance (predicted bin) | n | mean predicted | observed |
+| --- | --- | --- | --- |
+| 0.0-0.1 | 313 | 0.039 | 0.105 |
+| 0.1-0.2 | 215 | 0.148 | 0.249 |
+| 0.2-0.3 | 215 | 0.251 | 0.265 |
+| 0.3-0.4 | 299 | 0.353 | 0.401 |
+| 0.4-0.5 | 296 | 0.451 | 0.439 |
+| 0.5-0.6 | 286 | 0.548 | 0.463 |
+| 0.6-0.7 | 285 | 0.647 | 0.625 |
+| 0.7-0.8 | 238 | 0.750 | 0.706 |
+| 0.8-0.9 | 216 | 0.850 | 0.762 |
+| 0.9-1.0 | 337 | 0.964 | 0.874 |
+
+Brier: categories 0.1925 (always 0.5: 0.2461), matchup 0.1988 (0.2467); matchup bins 0.7-0.8: 0.748 predicted, 0.643 observed;
+0.9-1.0: 0.961, 0.963; 0.1-0.2: 0.153, 0.300. Per category Brier: PTS .182, REB .172, AST .166, STL .204, BLK .166, 3PM .182,
+FG% .216, FT% .221, TO .223 (the percentage categories and TO are the least predictable).
+Best ball (weekly): realised best-lineup total 592.9, expected total bias +43.9, MAE 60.5, RMSE 79.1, z sd 1.39, the 10-90
+range covers 55.8 percent (50 percent range: 36.3). Daily: bias +75.1 on 666.6, MAE 88.4, coverage 46.2. The best lineup of the
+MEAN scores is lower (+28.4 weekly), as it must be (E[max] >= max of E), but still too high.
+**Cause (diagnosed):** among the drafted players the model's P(play) is 0.836 against a realised 0.737 (bins: predicted 0.97
+-> 0.90 played, 0.92 -> 0.75, 0.79 -> 0.47); stars rest and get hurt more than the model's average-population fit says, and the
+backtest has no injury news. In production news lowers P(play) for listed players but a healthy-looking star still carries
+the 0.97. Independent thinning of games to a map fitted on 2024-25 (`VADJ=indep`) gave categories Brier 0.1873, matchup 0.1975,
+best-ball bias -23.3, MAE 56.0, coverage 67.7: better but over-corrected (the map includes unknown injuries), so it was NOT
+shipped. Not tried to completion: an absence that carries across the week's games (the persistent variant did not finish).
+Needed upstream: calibrate P(play) for high-minute players and make absences persist across a week.
