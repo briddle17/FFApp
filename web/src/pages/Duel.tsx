@@ -22,7 +22,7 @@ const GOALS: { value: DuelGoal; label: string }[] = [
 const METRIC: Record<DuelGoal, { label: string; value: (c: DuelCandidate) => number | null; fmt: (n: number | null) => string }> = {
   win: { label: "win chance", value: (c) => c.win, fmt: (n) => pct(n, 1) },
   points: { label: "lineup projection", value: (c) => c.team_proj, fmt: pts },
-  floor: { label: "lineup floor (P10)", value: (c) => c.team_p10, fmt: pts },
+  floor: { label: "lineup low end", value: (c) => c.team_p10, fmt: pts },
 };
 
 const lastName = (name: string) => (name.endsWith("D/ST") ? name : name.split(" ").filter((p) => !/^(Jr|Sr|II|III|IV|V)\.?$/.test(p)).pop() ?? name);
@@ -88,7 +88,7 @@ export default function Duel() {
           label="Team" value={opt.data?.team_id ?? teamId ?? lg.data?.my_team_id ?? ""} disabled={!lg.data}
           onChange={(e) => set({ team: e.target.value, ids: null, slot: null })} className="w-full sm:w-64"
         >
-          {!lg.data && <option value="">Loading teams...</option>}
+          {!lg.data && <option value="">{lg.isError ? "Teams unavailable" : "Loading teams…"}</option>}
           {lg.data?.teams.map((t) => <option key={t.team_id} value={t.team_id}>{t.name}{t.team_id === lg.data!.my_team_id ? " (me)" : ""}</option>)}
         </Select>
         {opt.data?.opponent && <span className="text-[13px] text-muted">vs <span className="font-semibold text-fg">{opt.data.opponent}</span></span>}

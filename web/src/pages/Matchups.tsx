@@ -32,7 +32,7 @@ export default function Matchups() {
       <PageHeader
         icon={<Swords className="size-5" aria-hidden />}
         title="Matchups"
-        description="Win probability comes from 20,000 simulations that account for teammate and opponent correlations."
+        description="Win chance comes from 20,000 simulated games that account for how teammates' and opponents' scores move together."
         meta={<Badge>{season} &middot; Week {week}</Badge>}
         actions={
           <Segmented

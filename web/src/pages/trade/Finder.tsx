@@ -26,8 +26,8 @@ const METRICS: { key: Objective; label: string; short: string; kind: Kind; hint:
   { key: "champ_odds", label: "Title odds", short: "Title", kind: "odds", hint: "Chance to win the championship" },
   { key: "ros", label: "Rest-of-season points", short: "ROS pts", kind: "pts", hint: "Projected starting-lineup points over every remaining week" },
   { key: "playoff_pts", label: "Playoff-week points", short: "Playoff pts", kind: "pts", hint: "Projected lineup points in the fantasy playoff weeks only" },
-  { key: "floor", label: "Floor (bad weeks)", short: "Floor", kind: "pts", hint: "Your score in a bad week (10th percentile), averaged over the remaining weeks" },
-  { key: "ceiling", label: "Boom (big weeks)", short: "Boom", kind: "pts", hint: "Your score in a big week (90th percentile), averaged over the remaining weeks" },
+  { key: "floor", label: "Floor (bad weeks)", short: "Floor", kind: "pts", hint: "Your score in a bad week (a bad week for you), averaged over the remaining weeks" },
+  { key: "ceiling", label: "Boom (big weeks)", short: "Boom", kind: "pts", hint: "Your score in a big week (a big week for you), averaged over the remaining weeks" },
 ];
 const METRIC = Object.fromEntries(METRICS.map((m) => [m.key, m])) as Record<Objective, (typeof METRICS)[number]>;
 

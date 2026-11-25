@@ -117,9 +117,9 @@ export const PAGES: PageDef[] = [
     description: "Connect Sleeper or ESPN", component: lazy(() => import("@/pages/Leagues")),
   },
   {
-    id: "model", path: "model", label: "Model & Backtest", icon: FlaskConical, section: "Manage",
+    id: "model", path: "model", label: "Accuracy", icon: FlaskConical, section: "Manage",
     feature: "model", scope: "sport", context: "none",
-    description: "How accurate is it?", component: lazy(() => import("@/pages/Model")),
+    description: "How accurate are the projections?", component: lazy(() => import("@/pages/Model")),
   },
 ];
 

@@ -18,7 +18,7 @@ function SideSummary({ side, which, align }: { side: MatchupSide; which: "a" | "
       </div>
       {side.owner && <div className="truncate text-[12px] text-subtle">{side.owner}</div>}
       <div className={cn("num mt-1.5 text-3xl font-bold leading-none tracking-tight", lead ? "text-fg" : "text-muted")}>{pts(side.proj)}</div>
-      <div className="num mt-1 text-[12px] text-muted">{range(side.p10, side.p90)} <span className="text-subtle">(P10&ndash;P90)</span></div>
+      <div className="num mt-1 text-[12px] text-muted">{range(side.p10, side.p90)} <span className="text-subtle">(likely range)</span></div>
     </div>
   );
 }

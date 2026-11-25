@@ -98,8 +98,8 @@ export function CustomMatchup() {
           <SectionTitle title="Simulation result" hint={`${pct(r.win_a)} for Lineup A across 20,000 simulated games`} />
           <WinProbabilityBar a={{ label: "Lineup A", win: r.win_a }} b={{ label: "Lineup B", win: 1 - r.win_a }} />
           <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-            <StatTile label="Lineup A mean" value={pts(r.mean_a)} sub={`${range(r.pct_a["10"], r.pct_a["90"])} (P10–P90)`} />
-            <StatTile label="Lineup B mean" value={pts(r.mean_b)} sub={`${range(r.pct_b["10"], r.pct_b["90"])} (P10–P90)`} />
+            <StatTile label="Lineup A mean" value={pts(r.mean_a)} sub={`${range(r.pct_a["10"], r.pct_a["90"])} (likely range)`} />
+            <StatTile label="Lineup B mean" value={pts(r.mean_b)} sub={`${range(r.pct_b["10"], r.pct_b["90"])} (likely range)`} />
             <StatTile label="Projected margin" value={`${r.mean_a - r.mean_b >= 0 ? "+" : "−"}${Math.abs(r.mean_a - r.mean_b).toFixed(1)}`} sub="A minus B" tone={r.mean_a >= r.mean_b ? "good" : "bad"} />
             <StatTile label="Margin spread" value={`±${r.margin_sd.toFixed(1)}`} sub="1 standard deviation" />
           </div>

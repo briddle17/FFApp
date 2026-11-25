@@ -16,17 +16,17 @@ import { PageHeader } from "@/components/ui/PageHeader";
 import { PositionChip } from "@/components/player";
 import { WinProbabilityBar } from "@/components/stats";
 
-/** The move's worth in the league's unit, e.g. "+0.9% title" or "+4.4% win". */
+/** The move's worth in the league's unit, e.g. "+0.9% title odds" or "+4.4% win chance". */
 function worth(m: { title_delta: number | null; win_delta: number | null }, unit: TodayResponse["unit"]) {
   const v = unit === "title" ? m.title_delta : m.win_delta;
-  return v === null || v === undefined ? null : `${signedPct(v, 1)} ${unit === "title" ? "title" : "win"}`;
+  return v === null || v === undefined ? null : `${signedPct(v, 1)} ${unit === "title" ? "title odds" : "win chance"}`;
 }
 
 /** The other unit, shown smaller: this week's win chance under a title ranking and vice versa. */
 function secondary(m: TodayMove, unit: TodayResponse["unit"]) {
   const v = unit === "title" ? m.win_delta : m.title_delta;
   if (v === null || v === undefined || Math.abs(v) < 0.0005) return null;
-  return `${signedPct(v, 1)} ${unit === "title" ? "this week" : "title"}`;
+  return `${signedPct(v, 1)} ${unit === "title" ? "win chance this week" : "title odds"}`;
 }
 
 function MoveRow({ m, d }: { m: TodayMove; d: TodayResponse }) {
@@ -39,7 +39,10 @@ function MoveRow({ m, d }: { m: TodayMove; d: TodayResponse }) {
       : m.kind === "stream"
         ? { to: sportHref("waivers", { lg: d.key, view: "streamers" }), label: "Plan", icon: <ArrowRight className="size-3.5" aria-hidden /> }
         : { to: sportHref("waivers", { lg: d.key }), label: "Waivers", icon: <ArrowRight className="size-3.5" aria-hidden /> };
-  const w = worth(m, d.unit);
+  // A move that rounds to 0.0% says so in words instead of showing a bare "+0.0% win chance" that looks like a bug.
+  const raw = d.unit === "title" ? m.title_delta : m.win_delta;
+  const flat = raw !== null && raw !== undefined && Math.abs(raw) < 0.0005;
+  const w = flat ? "No change to your odds" : worth(m, d.unit);
   const sub = secondary(m, d.unit);
   return (
     <li className="flex items-start gap-3 rounded-xl bg-surface-2 p-3">
@@ -49,8 +52,8 @@ function MoveRow({ m, d }: { m: TodayMove; d: TodayResponse }) {
           <span className="font-semibold">{m.title}</span>
           {m.injury_swap && <Badge tone="bad">Injury swap</Badge>}
           {m.price && (
-            <Badge tone="accent" title="What players like him go for in leagues like yours (10th to 90th percentile)">
-              Expected ${m.price.mid} (${m.price.lo}–${m.price.hi})
+            <Badge tone="accent" title="FAAB bid: what players like him usually go for in leagues like yours. The figures in brackets are the usual low and high bid.">
+              Expected FAAB bid ${m.price.mid} (${m.price.lo}–${m.price.hi})
             </Badge>
           )}
           {m.trend && <Badge tone="good" title={m.trend.why}>Role growing</Badge>}
@@ -63,7 +66,7 @@ function MoveRow({ m, d }: { m: TodayMove; d: TodayResponse }) {
         )}
       </div>
       <div className="flex shrink-0 flex-col items-end gap-1.5 text-right">
-        <span className={cn("num text-[14px] font-bold", m.value > 0 ? "text-good" : "text-muted")}>{w ?? signed(m.points)}</span>
+        <span className={cn("num text-[14px] font-bold", m.value > 0 ? "text-good" : "text-muted")}>{w ?? `${signed(m.points)} pts`}</span>
         {sub && <span className="num text-[11px] text-subtle">{sub}</span>}
         <Link to={action.to}><Button size="sm" icon={action.icon}>{action.label}</Button></Link>
       </div>
@@ -74,7 +77,7 @@ function MoveRow({ m, d }: { m: TodayMove; d: TodayResponse }) {
 function Header({ d }: { d: TodayResponse }) {
   const better = d.win !== null && d.optimized_win !== null && d.optimized_win - d.win >= 0.001;
   return (
-    <div className="grid gap-3 sm:grid-cols-[1fr_auto] sm:items-end">
+    <div className="grid grid-cols-1 gap-3 sm:grid-cols-[1fr_auto] sm:items-end">
       <div className="min-w-0">
         <div className="text-[12px] font-medium uppercase tracking-wide text-muted">
           {d.opponent ? <>You vs <span className="text-fg">{d.opponent}</span></> : "No matchup this week"}
@@ -188,7 +191,7 @@ function LeagueToday({ league }: { league: LeagueSetting }) {
                 <PositionChip position={c.position} />
                 <span className="truncate font-medium">{c.name}</span>
                 <span className="truncate text-muted">{c.group === "opponent" ? "opponent · " : ""}{c.triggers[0] ?? c.parts[0]?.label ?? ""}</span>
-                <span className={cn("num ml-auto shrink-0 font-semibold", c.delta > 0 ? "text-good" : "text-bad")}>{signed(c.delta)}</span>
+                <span className={cn("num ml-auto shrink-0 font-semibold", c.delta > 0 ? "text-good" : "text-bad")}>{signed(c.delta)} pts</span>
               </li>
             ))}
           </ul>
@@ -236,7 +239,7 @@ export default function Today() {
       ) : (
         <div className="space-y-4">
           <AlertList />
-          <div className="grid gap-4 xl:grid-cols-2">
+          <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
             {mine.map((l) => <LeagueToday key={l.key} league={l} />)}
           </div>
         </div>

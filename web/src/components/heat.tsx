@@ -20,7 +20,7 @@ export function HeatCell({ tier, lined = true, highlight, title, children, class
       title={title}
       className={cn(
         "num flex min-h-10 flex-col items-center justify-center rounded-md px-1.5 py-1 text-center text-[13px] leading-tight",
-        !lined && "border border-dashed border-line-strong opacity-70",
+        !lined && "border border-dashed border-line-strong",
         highlight && "ring-2 ring-accent",
         className,
       )}

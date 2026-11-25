@@ -99,7 +99,7 @@ export function ToggleChip({ active, onClick, children, color, label }: {
       aria-pressed={active}
       aria-label={label}
       onClick={onClick}
-      style={active && color ? { borderColor: color, color, background: `color-mix(in srgb, ${color} 14%, transparent)` } : undefined}
+      style={active && color ? { borderColor: color, color: `color-mix(in srgb, ${color} 38%, var(--fg))`, background: `color-mix(in srgb, ${color} 14%, transparent)` } : undefined}
       className={cn(
         "h-8 cursor-pointer rounded-full border px-3 text-[13px] font-semibold transition",
         active ? (color ? "" : "border-accent bg-accent-soft text-accent") : "border-line-strong text-muted hover:text-fg hover:bg-surface-2",
