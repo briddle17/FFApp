@@ -1,0 +1,3 @@
+# extra packages for scripts/eval_report.py (the chart); the app itself doesn't need them
+-r requirements.txt
+matplotlib==3.11.2
