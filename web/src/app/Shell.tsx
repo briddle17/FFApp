@@ -57,7 +57,7 @@ function Brand() {
         <Icon className="size-[18px]" aria-hidden />
       </div>
       <div className="leading-tight">
-        <div className="text-[15px] font-bold tracking-tight">FFApp</div>
+        <div className="text-[14px] font-bold tracking-tight">FantasyProjections</div>
         <div className="text-[11px] text-subtle">Projection lab</div>
       </div>
     </div>

@@ -49,7 +49,7 @@ run the same code.
 
 ## Your decisions and projection history
 
-FFApp keeps a local journal in `journal/` (gitignored; move it with `FFAPP_JOURNAL_DIR`):
+FantasyProjections keeps a local journal in `journal/` (gitignored; move it with `FFAPP_JOURNAL_DIR`):
 
 - `decisions.jsonl`: your lineup vs the optimizer's at each change (logged by the background lineup check
   while the app runs), plus start/sit verdicts. Schema: `ffproj/journal.py`. API: `GET /api/nfl/decisions`.

@@ -27,7 +27,7 @@ async def lifespan(_: FastAPI):
     pointsjob.stop()
 
 
-app = FastAPI(title="FFApp", version=__version__, lifespan=lifespan)
+app = FastAPI(title="FantasyProjections", version=__version__, lifespan=lifespan)
 app.add_middleware(CORSMiddleware, allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
                    allow_methods=["*"], allow_headers=["*"])
 app.include_router(meta.router)

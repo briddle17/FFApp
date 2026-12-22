@@ -1,4 +1,4 @@
-# FFApp web
+# FantasyProjections web
 
 Vite + React + TypeScript (strict) + Tailwind CSS v4 + React Router + TanStack Query + Recharts.
 

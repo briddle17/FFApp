@@ -61,7 +61,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     return (
       <div className="mx-auto max-w-lg p-6 pt-24">
         <ErrorState
-          title="Cannot load FFApp"
+          title="Cannot load FantasyProjections"
           error={sportsQ.error ?? settingsQ.error}
           onRetry={() => { void sportsQ.refetch(); void settingsQ.refetch(); }}
         />

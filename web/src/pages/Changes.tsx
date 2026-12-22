@@ -79,7 +79,7 @@ export default function Changes() {
       {d && d.n_snapshots < 2 && (
         <EmptyState icon={<History className="size-5" aria-hidden />} title="Tracking has started">
           The first snapshot of week {week} was taken {when(d.tracking_since)}. Projections are rebuilt at most every 15 minutes
-          while FFApp runs (the lineup-alert check does it in the background), and every move will show up here with its reasons.
+          while FantasyProjections runs (the lineup-alert check does it in the background), and every move will show up here with its reasons.
         </EmptyState>
       )}
       {d && d.n_snapshots >= 2 && (
