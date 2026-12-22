@@ -14,6 +14,10 @@ import numpy as np
 import pandas as pd
 
 from .data import game_time_index
+from .scoring import fantasy_points, preset
+
+# Fixed scoring for the player-volatility feature, so `past_sd` means the same thing in every league.
+VOL_SCORING = preset("half")
 
 
 @dataclass
@@ -38,6 +42,7 @@ class Params:
     k_pass_td: float = 1000.0
     k_int: float = 600.0
     k_fum: float = 400.0            # touches
+    k_vol: float = 6.0              # played games of shrinkage for past_sd toward the positional mean
     k_def_games: float = 8.0        # opponent-vs-position factor
     k_fg_pct: float = 40.0
     # Game environment elasticities (implied points / league average).
@@ -169,8 +174,20 @@ def team_volume_design(tf: pd.DataFrame, f: Fitted, p: Params) -> dict[str, np.n
                 margin=margin, fga=np.asarray(fga))
 
 
-def fit_team_models(tf: pd.DataFrame, train_end: int, p: Params) -> Fitted:
-    tr = tf[(tf.season <= train_end) & tf.valid & tf.total_line.notna()]
+def train_mask(d: pd.DataFrame, train_end: int, before_week: int | None = None) -> pd.Series:
+    """Rows a fit may learn from: whole seasons through `train_end`, or, with `before_week`, every game
+    strictly before (`train_end` + 1 is not reached) week `before_week` of season `train_end`.
+
+    `before_week` is what an in-season live projection needs: fitting on season `train_end` as a whole would
+    let week 12's projection learn from weeks 12-18 of the same season.
+    """
+    if before_week is None:
+        return d.season <= train_end
+    return (d.season < train_end) | ((d.season == train_end) & (d.week < before_week))
+
+
+def fit_team_models(tf: pd.DataFrame, train_end: int, p: Params, before_week: int | None = None) -> Fitted:
+    tr = tf[train_mask(tf, train_end, before_week) & tf.valid & tf.total_line.notna()]
     f = Fitted(train_end=train_end)
     f.league = {
         "db": float(tr.team_db.mean()), "car": float(tr.team_car.mean()),
@@ -256,7 +273,9 @@ def defense_vs_position(players: pd.DataFrame, teams: pd.DataFrame, p: Params) -
 PLAYER_SHARE_COLS = ["targets", "rush_att", "pass_att", "sacks", "team_att", "team_car", "team_db"]
 PLAYER_EFF_COLS = ["targets", "rec", "rec_yds", "rec_td", "rush_att", "rush_yds", "rush_td", "pass_att", "pass_cmp",
                    "pass_yds", "pass_td", "pass_int", "fum_lost", "touches", "fg_att", "fg_made", "pat_att",
-                   "pat_made", "team_att", "team_car"]
+                   "pat_made", "team_att", "team_car",
+                   # First two moments of the player's own past fantasy points -> past_sd (see predict_players).
+                   "fp_hist", "fp_hist2"]
 
 
 def player_features(rows: pd.DataFrame, teams: pd.DataFrame, p: Params) -> pd.DataFrame:
@@ -264,6 +283,10 @@ def player_features(rows: pd.DataFrame, teams: pd.DataFrame, p: Params) -> pd.Da
     r = rows.merge(teams[["game_id", "team", "team_att", "team_car", "team_db", "qb_id"]].rename(
         columns={"qb_id": "game_qb"}), on=["game_id", "team"], how="left")
     r["touches"] = r.rush_att + r.rec + r.pass_att
+    # Half-PPR points this player actually scored, and their square: the exponentially weighted sums of the
+    # two (taken over strictly earlier games, like every other feature) give his own scoring volatility.
+    r["fp_hist"] = fantasy_points(r, VOL_SCORING)
+    r["fp_hist2"] = r.fp_hist ** 2
     r["tt"] = game_time_index(r.season, r.week, p.offseason_gap)
     r = r.sort_values(["player_id", "tt"]).reset_index(drop=True)
     r["valid"] = r.played & r.team_att.notna()
@@ -296,9 +319,9 @@ SHARE_SPECS = {
 }
 
 
-def fit_player_priors(pf: pd.DataFrame, train_end: int) -> dict:
+def fit_player_priors(pf: pd.DataFrame, train_end: int, before_week: int | None = None) -> dict:
     """League rates by position, plus 'newcomer' shares for players with almost no history."""
-    tr = pf[(pf.season <= train_end) & pf.valid]
+    tr = pf[train_mask(pf, train_end, before_week) & pf.valid]
     pri = {}
     for pos, g in tr.groupby("position"):
         d = {}
@@ -309,6 +332,13 @@ def fit_player_priors(pf: pd.DataFrame, train_end: int) -> dict:
         for name, (num, den, _) in SHARE_SPECS.items():
             src = new if len(new) > 50 else g
             d[name] = float(src[num].sum() / src[den].sum())
+        # Typical *within-player* scoring variance at this position: the target `past_sd` shrinks toward it.
+        # Pooling each player's own variance (rather than the spread of all rows) keeps the between-player
+        # differences in average scoring out of the prior.
+        v = g.groupby("player_id").fp_hist.agg(["var", "count"])
+        v = v[(v["count"] >= 4) & v["var"].notna()]
+        d["fp_var"] = float((v["var"] * (v["count"] - 1)).sum() / (v["count"] - 1).sum()) if len(v) else \
+            float(g.fp_hist.var())
         pri[pos] = d
     # Kicker distance mix of made field goals.
     k = tr[tr.position == "K"]
@@ -448,6 +478,22 @@ def predict_players(pf: pd.DataFrame, tp: pd.DataFrame, dvp: pd.DataFrame | None
             out.loc[k, c] = 0.0
     out = out.fillna({c: 0.0 for c in out.columns if out[c].dtype.kind == "f" and c not in
                       ("implied", "margin_line", "total_line")})
+
+    # --- spread features, for VarianceModel (see variance.VOL_COLS) ---------------------------------
+    # Player scoring volatility, as of this game. Exponentially weighted SD of his own past half-PPR points
+    # (strictly earlier played games only), shrunk toward the positional within-player variance with
+    # `k_vol` pseudo-games, so a four-game sample does not claim a precise spread.
+    nw = x.ef_W.to_numpy(float)
+    m1 = x.ef_S_fp_hist.to_numpy(float) / np.where(nw > 0, nw, 1.0)
+    m2 = x.ef_S_fp_hist2.to_numpy(float) / np.where(nw > 0, nw, 1.0)
+    prior_var = np.array([pri.get(q, {}).get("fp_var", 36.0) for q in pos])
+    out["past_sd"] = np.sqrt((nw * np.clip(m2 - m1 ** 2, 0.0, None) + p.k_vol * prior_var) / (nw + p.k_vol))
+    # How much of the projection is touchdown points. A 12-point line made of yardage is a far steadier week
+    # than the same line made of a touchdown: TDs are the lumpiest part of a stat line. Scaling by `w` cancels
+    # in the ratio, so this is computed before expected value is taken.
+    td_pts = out.pass_td.to_numpy() * VOL_SCORING.pass_td + \
+        (out.rush_td.to_numpy() + out.rec_td.to_numpy()) * VOL_SCORING.rush_td
+    out["td_share"] = np.clip(td_pts / np.maximum(fantasy_points(out, VOL_SCORING), 1.0), 0.0, 1.5)
     # Expected value = P(plays) x line-if-plays. Shares stay conditional on playing (what a manager reads).
     stat_cols = [c for c in COUNT_STATS if c in out]
     out[stat_cols] = out[stat_cols].to_numpy() * w[:, None]
@@ -518,11 +564,14 @@ class Engine:
         self.pf = player_features(rows, teams, params)
         self.dvp = defense_vs_position(players, teams, params) if params.def_weight else None
 
-    def fit(self, train_end: int) -> Fitted:
-        f = fit_team_models(self.tf, train_end, self.p)
-        f.priors = fit_player_priors(self.pf, train_end)
+    def fit(self, train_end: int, before_week: int | None = None) -> Fitted:
+        """Learn from seasons through `train_end`; `before_week` additionally cuts season `train_end` off
+        before that week (see `train_mask`), which is what an in-season projection must do."""
+        f = fit_team_models(self.tf, train_end, self.p, before_week)
+        f.priors = fit_player_priors(self.pf, train_end, before_week)
         # How much team volume the tracked players normally account for.
-        tr = self.pf[(self.pf.season <= train_end) & self.pf.valid & self.pf.position.isin(["QB", "RB", "WR", "TE"])]
+        tr = self.pf[train_mask(self.pf, train_end, before_week) & self.pf.valid
+                     & self.pf.position.isin(["QB", "RB", "WR", "TE"])]
         tg = tr.drop_duplicates(["game_id", "team"])
         f.league["tgt_per_att"] = float(tr.targets.sum() / tg.team_att.sum())
         f.league["car_cover"] = float(tr.rush_att.sum() / tg.team_car.sum())

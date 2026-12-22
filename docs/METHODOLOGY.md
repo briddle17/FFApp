@@ -48,6 +48,12 @@ Every history feature is an exponentially weighted sum over prior games:
     5-point bar, not just how well they're projected. On a fixed row set the effect disappears.
   - **Why the balance matters less than intuition suggests:** two-level shrinkage (section 3) already blends
     recent role with long-run role. The half-life only decides how much of the long-run role to borrow.
+  - **The baseline gets the same courtesy (audited).** The naive points-per-game baseline uses the same 4-week
+    half-life as the model, which could flatter the model if the baseline's own optimum were elsewhere. Tuned
+    independently on `TUNE_SEASONS`, it is: its best half-life is about 16 weeks (6.91 RMSE, against 7.19 at
+    4.0 weeks). A properly tuned baseline is still clearly behind the two-timescale structural model
+    (6.65 tune RMSE), so the comparison in section 10 and EVALUATION holds, if by a little less than the
+    4-week numbers imply.
 
 ## 3. Shrinkage: empirical-Bayes style
 
@@ -107,14 +113,41 @@ Gamma-Poisson) model. `k` is the prior's weight in pseudo-observations.
 
 ## 6. Distributions (floors, ceilings)
 
-- **Scale:** `sd = a + b·proj` per position. Residual spread grows with projection, though more slowly
-  than a Poisson count would.
+- **Scale:** `sd = a + b·proj + Σ c_k·(v_k − mean v_k)` per position (`ffproj/variance.py`). The first two terms
+  are the projection itself: residual spread grows with projection, though more slowly than a Poisson count
+  would.
+- **Player-level spread (`VOL_COLS`).** Two per-player features now enter the scale, both from
+  `model.predict_players`: `past_sd`, a shrunk, strictly-prior exponentially weighted SD of the player's own past
+  fantasy points, and `td_share`, how much of his projection is touchdown points. Both are centred, their
+  coefficients are constrained `c ≥ 0` (a reading can widen a range, never narrow it below the structural
+  scale), and they are fitted on the tuning seasons only. A frame without the columns still works: the terms
+  drop out and the spread falls back to `a + b·proj`, which is what a debutant or a D/ST gets. There is one
+  code path for backtest and live, so the live ranges are the ones that were scored.
 - **Shape:** empirical quantiles of standardised residuals, by projection bucket. Fantasy outcomes are
   right-skewed with a dud mass near 0, and low-projection players are more dud-prone. Bucketing fixed P10
   coverage, which had been at 13.5% instead of 10%.
-- **Holdout calibration:** 80% bands cover 79%; P10 and P90 tails are about 10% and 10.5%.
+- **Questionable players** carry `proj_full`, the if-he-plays projection, so the mixture range is built from the
+  conditional number rather than from `proj / p_avail` (a 5% chance to play would otherwise inflate it 20×;
+  `PA_DIV_FLOOR` bounds the fallback when the caller does not carry `proj_full`). Section 13 covers `p_avail`.
+- **Holdout calibration (2023–26, n = 17,612).** The player-level terms are a small, consistent gain:
+
+  | | before | after |
+  |---|---:|---:|
+  | mean pinball loss | 1.46652 | 1.46562 |
+  | P90 pinball loss | 1.2509 | 1.2479 |
+  | volatile-tercile coverage (80%) | 79.51% | 80.27% |
+  | volatile tercile above P90 | 11.70% | 11.41% |
+
+  The ceiling also stops being a relabelled projection: within a position, ranking by ceiling no longer matches
+  ranking by projection exactly (rank correlation WR .996, RB .998, TE .992, K .891, against 1.000 before).
+- **How much is left there, measured.** Not much. A blunt ceiling is largely structural: `past_sd` correlates
+  0.75–0.78 with the projection itself, so most of what a player's past volatility says is already in `b·proj`,
+  and its incremental R² on |residual| is only 0.0003–0.002. `td_share` carries the cleaner signal (TD-heavy
+  projections really are lumpier). This is why the gains above are in the third decimal: a player-level range
+  was the clearest next step, and it was worth about what the regression said it would be.
 - **Open issues:**
-  - QB and K land above P90 too often (12–13%). Their projections drifted low in later seasons.
+  - QB and K land above P90 too often (13.15% and 13.43%). The cause is now diagnosed, not guessed: see
+    section 10, item 1.
   - The tails are bounded by the most extreme residual in the data the shape was fitted on.
 
 ## 7. Correlation and matchups
@@ -124,9 +157,18 @@ Gamma-Poisson) model. `k` is the prior's weight in pseudo-observations.
   sample size.
 - **Learned values:** QB with own WR +0.28, QB with own TE +0.25, opposing QBs +0.18, D/ST with opposing
   QB −0.42.
-- **Limitations:**
-  - A Gaussian copula has no tail dependence, so it understates "everything booms together" shootouts.
-  - Pair correlations are averages over all WR ranks; a WR1-QB pair is more correlated than a WR4-QB pair.
+- **Limitations, both tested and both left default-off** (`VarianceModel.fit(wr_tiers=, copula_df=)`; the
+  defaults are `False` / `None`, i.e. pooled WR ranks and a Gaussian copula). Scored on 3,120 *paired* stacked
+  matchups — the lineups where correlation can matter at all — against the same draws:
+  - **WR role tiers.** Pair correlations are averages over all WR ranks, and the split is real in the data:
+    QB with a team's top receivers correlates 0.305, against 0.204 with its depth receivers. Splitting them
+    anyway made win probabilities slightly *worse* (+0.00004 ± 0.00006 Brier). Fitting two pair correlations
+    off a sample that used to fit one costs more than the finer structure buys.
+  - **Tail dependence.** A Gaussian copula has none, so it understates "everything booms together" shootouts.
+    A Student-t copula (df = 15, a shared shock scale) is indistinguishable from assuming independence
+    altogether: −0.00017 vs −0.00018 Brier against the Gaussian baseline.
+  - Neither is deleted; both stay as switches so the experiment is reproducible. The honest reading is that
+    on this scoring and these lineup sizes, the copula's *shape* is not where the remaining error lives.
 - **Validation:** synthetic held-out matchups score Brier 0.220, against 0.228 for the thread's ESPN-style
   formula. For randomly drawn lineups, correlations barely matter (independent players score the same
   0.220). They matter for stacked lineups.
@@ -173,6 +215,13 @@ evaluation is a single pass over the holdout, with a block bootstrap by week.
 - **Walk-forward features:** every feature uses only games strictly before the row.
 - **Two-way split:** tune on 2019–2022 and judge on 2023–2026. Every fitted piece (regressions, priors,
   variance model) only sees seasons before the window it's scored on.
+- **Expanding-window refits, and no past-week leak.** `backtest.backtest_frame` refits once per scored season
+  with `train_end = s − 1`, so season *s* is projected by a model that has never seen any part of it, and later
+  seasons get the benefit of the earlier ones rather than one frozen fit for the whole window.
+  `live.project_week` passes `before_week`, which cuts the current season off at the week being projected
+  (`model.train_mask`), so an in-season live fit learns only from games already played. Before this, a live fit
+  could see the rest of its own season: the measured effect was small (0.07 maximum absolute difference in
+  projected points) but it was a real past-week fit leak, and it is gone.
 - **Guarded coordinate search:** a change must cut RMSE by at least 0.2% to be adopted.
 - **RMSE objective, not MAE:** MAE rewards projecting medians, which under-projects skewed fantasy scores.
 - **Live-mode backtest** (`scripts/live_mode_backtest.py`): re-runs the actual live pipeline (roster pool,
@@ -195,12 +244,19 @@ The final tune kept every parameter, since no single change cut RMSE by 0.2% on 
 **Live-mode 2025 (Weeks 3–17, the real live pipeline):** overall bias −0.04, essentially unbiased.
 
 **Open items, in priority order:**
-1. QB/K above-P90 rate is 13–14%. Projections for the best weeks run low; try a recency-weighted level term.
+1. QB/K above-P90 rate is 13.15% / 13.43%, and the cause is a projection problem, not a range problem. An
+   oracle decomposition (re-scoring the holdout with the projection's level and scale errors removed, one at a
+   time) attributes it to a 2023–26 **level shift** (projections low by 0.71 points at QB, 0.48 at K) plus
+   **scale drift** (the spread of actuals grew 11.6% at QB, 7.0% at K). Removing both lands QB at 9.59% and K
+   at 10.23%, which is the target. The expanding-window refit of section 9 recovers only 0.6pp at QB and 0.1pp
+   at K: refitting recentres the quantiles on the *new* residuals, which preserves the mean error rather than
+   removing it. The fix has to be in the QB and K projections.
 2. Proportional share capping takes the same fraction from a WR1 as from a WR5 (section 4).
 3. The live-mode bias by target-share decile: the top decile is +0.5 over-projected in 2025.
-4. Questionable designation is binary. An empirical probability of playing would be better than treating
-   it as 100%.
-5. A Gaussian copula has no tail dependence (shootouts).
+4. A sitting Questionable player's volume does not move to his teammates (the chance of playing itself is now
+   priced; section 13).
+5. A Gaussian copula has no tail dependence (shootouts), though on stacked matchups a Student-t one did not
+   help (section 7).
 
 ## 11. Bugs found in the 2026-10-31 audit (all fixed)
 
@@ -282,6 +338,15 @@ league is in line with the experts' agreement with the market (0.96).
 its best projected lineup, and all starters are drawn jointly from the variance model. The standings
 tiebreaks and the bracket follow the league's settings. Trade before/after sims share random numbers, and a
 null trade gives exactly zero change.
+
+**Schedule luck, with a scale (`season.standings`).** The League Analyzer already reported luck as
+`actual wins − all-play expected wins`. A raw win differential says nothing about whether it is unusual, so the
+spread of that differential is now computed analytically over schedule permutations: a team's H2H opponent in a
+week is one draw from the other teams, so its wins are a sum of independent Bernoulli trials and
+`luck_sd = sqrt(Σ p·(1 − p))` over the weeks played, with `luck_z = luck / luck_sd`. No simulation, and exact
+under the permutation model. A team with 0 or 1 opponents to draw from gets `luck_sd` 0 and `luck_z` 0 rather
+than a divide-by-zero. The limit is the model: it assumes any opponent was equally likely each week, which is
+true of a random schedule and not of divisional or rivalry weeks.
 
 **Rest-of-season calibration** (`scripts/ros_calibration.py`, `ros.calibrate`). Earlier this section said
 ROS projections run "about 4% low". A closer look at the blended ROS numbers the app uses shows something
@@ -586,8 +651,9 @@ constant, and the sampler over-states 40+/50+ by about 1.3x, so tail bonuses are
 residual correlations between stats are reproduced to within 0.02.
 
 **Open:** newcomers (no history) use the position prior and were not backtested; the daily hoopR mirror can lag or
-be down (a stale cache is used). The numbers above are the v1 model; section 14.6 covers v2 (early-season fix,
-game context, tail calibration), which is what runs now.
+be down (a stale cache is used). The numbers above are the v1 model; what runs now is v1 plus section 14.6
+(early-season fix, game context, tail calibration), 14.8 (P(play) fitted on a complete player-game grid) and 14.9
+(within-week absence persistence, vacated minutes).
 
 **Cost:** fitting (~270k player-games, 8 seasons) takes about 4 s and is cached in
 `data_cache/nba_model_<season>.pkl` for a week; projecting a week for every player (about 1,250 player-games x 500
@@ -893,7 +959,7 @@ backtest has no injury news. In production news lowers P(play) for listed player
 the 0.97. Independent thinning of games to a map fitted on 2024-25 (`VADJ=indep`) gave categories Brier 0.1873, matchup 0.1975,
 best-ball bias -23.3, MAE 56.0, coverage 67.7: better but over-corrected (the map includes unknown injuries), so it was NOT
 shipped. Not tried to completion: an absence that carries across the week's games (the persistent variant did not finish).
-Needed upstream: calibrate P(play) for high-minute players and make absences persist across a week. (The first is done in 14.8: the cause was the box omitting absences; the numbers above are from before that fix.)
+Needed upstream: calibrate P(play) for high-minute players and make absences persist across a week. (The first is done in 14.8: the cause was the box omitting absences; the second in 14.9. The numbers above are from before both fixes.)
 
 ### 14.8 P(play) calibration: the box hides absences (`data.fill_absences`, `model.derive_absence`; research in `research/pp/`)
 
@@ -953,9 +1019,9 @@ what a roster really faces, every measure improves.
 
 Per-category Brier fell for all nine (PTS .182 to .168, FG% .216 to .214, TO .223 to .214). The category win chance is still
 over-confident at the extremes: 0.963 predicted / 0.888 realised in the top bin (was 0.964 / 0.874), 0.037 / 0.090 in the bottom
-(was 0.039 / 0.105); matchup 0.9-1.0: 0.961 / 0.909. What remains is variance, not P(play): an absence that carries across a
-week is not modelled (games share no availability draw), and P(play) for the 4th game of a week is 4 points high (0.734 vs 0.691,
-n = 734).
+(was 0.039 / 0.105); matchup 0.9-1.0: 0.961 / 0.909. What remains is variance, not the marginal P(play): an absence that carries
+across a week was not modelled (games shared no availability draw) - that is fixed in 14.9 - and P(play) for the 4th game of a
+week is still about 2.2 points high, which 14.9 shows is a separate problem.
 
 **Injury overrides, no double count.** An override REPLACES P(play) for the flagged player's games (`project_games`), so a flagged
 player never sees the baseline twice. The baseline now averages over absences the feed would announce, so an UNflagged player's
@@ -965,3 +1031,52 @@ is logging them now). Later games in the week have no news yet, so the baseline 
 
 **Name parsing (`officialreport.parse_player`).** The report's "ButlerIII,Jimmy" came out as "Jimmy ButlerIII"; a Jr / Sr / II /
 III / IV glued onto the last name is split off again ("Jimmy Butler III"; matching was unaffected, `match_key` drops the suffix).
+
+### 14.9 What ties a week together: absence persistence and vacated minutes (`model.fit_persistence`, `sim_play`, `vacated`; research in `research/nba/upgrade_eval.py`)
+
+Two gaps left by 14.8 were about the week, not the game: a player who sat Monday was drawn independently again on
+Wednesday, and a sidelined teammate's minutes went nowhere.
+
+**Within-week absence persistence (a 2-state Markov step).** Each game's availability draw is now conditioned on the
+previous game of the same week:
+
+```
+P(play | played it) = p + (1 - q) * rho        P(play | sat it out) = p - q * rho
+```
+
+with `q` the previous game's probability and `rho = Params.persist`. Both branches average back to `p` exactly, so
+**every game's marginal P(play) is unchanged** and nothing in 14.8's calibration moves; only the joint distribution
+over a week does. `rho` is fitted from the residual covariance of consecutive games,
+`rho = Σ (y_g - p_g)(y_{g-1} - p_{g-1}) / Σ p_{g-1}(1 - p_{g-1})`, so it is only the persistence the frozen pre-week
+state cannot already see (the streak flags of 14.8 carry the rest). Fitted at 0.589 to 0.676 by season, and clipped
+per draw to the range that keeps both branches inside [0, 1] (so it is 0 at `p` = 0 or 1).
+
+What it buys is the thing best ball and categories needed: the **variance of a player's games played in a week**. The
+ratio of simulated to observed variance went from 0.418 to 0.933 (var_sim 0.338 to 0.756, against 0.81 observed). An
+independent-draw week cannot produce enough all-in and all-out weeks, which is exactly the shape a weekly total cares
+about.
+
+**Not the same thing as the 4th-game gap.** P(play) for the 4th game of a week remains about 2.2 points high. That is a
+*marginal* error and persistence is a *joint* correction, so it cannot fix it: its cause is that the week is projected
+from one frozen state while `PLAY_FEATS` were fitted per game, so the later games of a week are predicted from a state
+that is several games stale. Listed separately on purpose.
+
+**Vacated minutes (`vac`, `vac_m`).** When teammates are out, their minutes go to whoever is left. The features are the
+sum of the sidelined teammates' prior exponentially weighted minutes per game (`vac`, in units of `VAC_SCALE` = 10) and
+the same crossed with the player's own minutes level (`vac_m`), both entering the minutes ridge; live, a teammate at or
+below `VAC_THRESH` = 0.15 P(play) counts as out. Walk-forward 2023-27 (n about 137k player-games):
+
+| | before | after |
+|---|---|---|
+| fantasy points RMSE | 7.7176 | 7.6978 |
+| minutes RMSE | 9.7783 | 9.7413 |
+| bias, 2+ rotation teammates out | -0.307 | +0.039 |
+
+The overall RMSE gain is small, as it has to be (most player-games have nobody out). The bias column is the point: the
+games where a rotation is short-handed were the ones the model got wrong, and they are now unbiased.
+
+**Rejected: a separate vacated-usage multiplier (`VAC_USAGE = False`).** The obvious companion - scaling the
+counting-stat rates by the vacated FGA (`vac_fga`, `Params.vac_beta`) - was worse in all five scored seasons (RMSE
+7.7002 to 7.7272, bias +0.14 to +0.46 in its own run of the same harness). The reason is double counting: the extra
+shot volume already arrives through the minutes the vacated-minutes term adds, and multiplying the per-minute rates on
+top of it adds it twice. Left in the code behind the switch so the experiment is reproducible.

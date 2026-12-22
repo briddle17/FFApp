@@ -1,0 +1,227 @@
+{
+  "generated": "2026-11-30",
+  "scoring": "half PPR",
+  "relevance_rule": "skill players projected (or, held-out only, baseline) >= 5.0 points",
+  "bootstrap": {
+    "resamples": 2000,
+    "held_out_cluster": "season-week",
+    "live_cluster": "game"
+  },
+  "heldout_seasons": [
+    2023,
+    2024,
+    2025,
+    2026
+  ],
+  "heldout_accuracy": [
+    {
+      "group": "QB",
+      "n": 2044,
+      "weeks": 74,
+      "rmse_model": 7.640075799723517,
+      "rmse_baseline": 8.506467883509734,
+      "rmse_gain_pct": 10.185097923731256,
+      "rmse_gain_pct_95ci": [
+        6.844608984692791,
+        13.428116268892763
+      ],
+      "mae_model": 5.960725213543285,
+      "mae_baseline": 6.77780061708056
+    },
+    {
+      "group": "RB",
+      "n": 3194,
+      "weeks": 74,
+      "rmse_model": 6.595469143969113,
+      "rmse_baseline": 6.995312517907837,
+      "rmse_gain_pct": 5.715875779890245,
+      "rmse_gain_pct_95ci": [
+        4.357111868224456,
+        7.059284468748797
+      ],
+      "mae_model": 5.087665170057696,
+      "mae_baseline": 5.41299237025488
+    },
+    {
+      "group": "WR",
+      "n": 4797,
+      "weeks": 74,
+      "rmse_model": 6.388364851548965,
+      "rmse_baseline": 6.794744954660192,
+      "rmse_gain_pct": 5.980799953830651,
+      "rmse_gain_pct_95ci": [
+        4.817081456873071,
+        7.157905489502462
+      ],
+      "mae_model": 4.926020105830902,
+      "mae_baseline": 5.291461149691245
+    },
+    {
+      "group": "TE",
+      "n": 1777,
+      "weeks": 74,
+      "rmse_model": 5.56063190607606,
+      "rmse_baseline": 5.939238442321438,
+      "rmse_gain_pct": 6.374664696866317,
+      "rmse_gain_pct_95ci": [
+        4.626096619674449,
+        8.485466427555512
+      ],
+      "mae_model": 4.29034131330097,
+      "mae_baseline": 4.635600829627805
+    },
+    {
+      "group": "All skill",
+      "n": 11812,
+      "weeks": 74,
+      "rmse_model": 6.564218301401302,
+      "rmse_baseline": 7.057608209500777,
+      "rmse_gain_pct": 6.990893989202829,
+      "rmse_gain_pct_95ci": [
+        5.676983726817707,
+        8.241116483512508
+      ],
+      "mae_model": 5.053147633851458,
+      "mae_baseline": 5.482858440672559
+    }
+  ],
+  "heldout_coverage_80": {
+    "QB": {
+      "n": 2057,
+      "in_80": 0.7695673310646572,
+      "in_50": 0.48176956733106463
+    },
+    "RB": {
+      "n": 3230,
+      "in_80": 0.8089783281733746,
+      "in_50": 0.5105263157894737
+    },
+    "TE": {
+      "n": 1777,
+      "in_80": 0.8019133370849747,
+      "in_50": 0.5014068655036579
+    },
+    "WR": {
+      "n": 4801,
+      "in_80": 0.79795875859196,
+      "in_50": 0.5019787544261612
+    },
+    "All skill": {
+      "n": 11865,
+      "in_80": 0.7966287399915718
+    }
+  },
+  "live": {
+    "season": 2026,
+    "weeks": [
+      9,
+      10,
+      11,
+      12
+    ],
+    "by_group": [
+      {
+        "group": "QB",
+        "n_projected": 116,
+        "n_played": 106,
+        "games": 57,
+        "rmse_played": 7.593083540337831,
+        "rmse_played_95ci": [
+          6.539552205950524,
+          8.582491400534005
+        ],
+        "rmse_all_projected": 8.240265411866497,
+        "rmse_heldout_same_rule": 7.484497200386009,
+        "bias_played": 0.3622725218262347,
+        "in_80_played": 0.8113207547169812,
+        "in_80_played_95ci": [
+          0.7289719626168224,
+          0.8867924528301887
+        ]
+      },
+      {
+        "group": "RB",
+        "n_projected": 194,
+        "n_played": 179,
+        "games": 57,
+        "rmse_played": 7.551412199435361,
+        "rmse_played_95ci": [
+          6.278358410139923,
+          8.8297879580324
+        ],
+        "rmse_all_projected": 7.785163031726273,
+        "rmse_heldout_same_rule": 6.716061034770743,
+        "bias_played": -0.8423863399008558,
+        "in_80_played": 0.7877094972067039,
+        "in_80_played_95ci": [
+          0.7176470588235294,
+          0.8571609862218997
+        ]
+      },
+      {
+        "group": "WR",
+        "n_projected": 240,
+        "n_played": 222,
+        "games": 57,
+        "rmse_played": 6.215834525289052,
+        "rmse_played_95ci": [
+          5.378897125869448,
+          7.1408413030260895
+        ],
+        "rmse_all_projected": 6.4471900376444395,
+        "rmse_heldout_same_rule": 6.542090678013235,
+        "bias_played": -0.2599831224977,
+        "in_80_played": 0.8558558558558559,
+        "in_80_played_95ci": [
+          0.8141462188254224,
+          0.8959276018099548
+        ]
+      },
+      {
+        "group": "TE",
+        "n_projected": 96,
+        "n_played": 92,
+        "games": 51,
+        "rmse_played": 5.0425462864679576,
+        "rmse_played_95ci": [
+          4.321766871265533,
+          5.76287912977844
+        ],
+        "rmse_all_projected": 5.209100494610426,
+        "rmse_heldout_same_rule": 5.73644156176708,
+        "bias_played": 1.2666562712489111,
+        "in_80_played": 0.8478260869565217,
+        "in_80_played_95ci": [
+          0.7717164855072464,
+          0.9213483146067416
+        ]
+      },
+      {
+        "group": "All skill",
+        "n_projected": 646,
+        "n_played": 599,
+        "games": 57,
+        "rmse_played": 6.742994909114612,
+        "rmse_played_95ci": [
+          6.068153352972675,
+          7.4275191918976775
+        ],
+        "rmse_all_projected": 7.061819597325506,
+        "rmse_heldout_same_rule": 6.657200551983806,
+        "bias_played": -0.08943262732597983,
+        "in_80_played": 0.8263772954924875,
+        "in_80_played_95ci": [
+          0.7915992859179213,
+          0.8590923802288043
+        ]
+      }
+    ],
+    "timing": {
+      "median_hours_before_kickoff": 68.75583333333333,
+      "share_within_24h": 0.1238390092879257,
+      "no_shows": 47,
+      "no_show_share": 0.07275541795665634,
+      "mean_projection_of_no_shows": 9.682000108519697
+    }
+  }
+}

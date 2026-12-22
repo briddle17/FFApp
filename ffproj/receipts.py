@@ -5,7 +5,8 @@ week's kickoff view (ffproj.history.kickoff_view: pre-game projections, known ou
 kept at last week's projection), in three currencies:
 
 * projected points left at kickoff (the process: what was knowable),
-* win chance at kickoff against the opponent's actual starters (variance model, common random numbers),
+* win chance at kickoff against the opponent's actual starters, against the win-maximizing lineup the
+  Optimizer would have given you (variance model, common random numbers),
 * real points (what happened), kept apart from the grade.
 
 Validated on 616 past team-weeks in 5 league-seasons (docs/DECISIONS.md, 2026-11-03): the model's lineup beat
@@ -25,9 +26,9 @@ import numpy as np
 import pandas as pd
 
 from .history import TeamWeek
-from .optimizer import eligible, max_points
+from .optimizer import Lineup, _local_search, eligible, max_points
 
-N_SIMS = 4000
+N_SIMS = 20000
 HORIZON = 4               # weeks a pickup is judged over
 BASELINE_SEASONS = 3      # earlier seasons of a league read for your baseline
 GOOD_PROCESS = 0.02       # win chance given up at or under this is a good week (the research median is 1.7%)
@@ -108,12 +109,25 @@ def calls(pool: pd.DataFrame, started: list[int], model: list[int], slots: list[
     return sorted(out, key=lambda c: -c["proj_gap"])
 
 
+def win_max(pool: pd.DataFrame, slots: list[str], start: list[int], mine: np.ndarray,
+            theirs: np.ndarray) -> Lineup:
+    """The win-maximizing lineup, the same search Today and the Optimizer run: start from the max-points
+    lineup and take swaps that gain win probability on these simulations (common random numbers)."""
+    def score(assign) -> Lineup:
+        idx = [i for i in assign if i is not None]
+        s = mine[:, idx].sum(axis=1)
+        return Lineup(list(assign), float(pool.value[idx].sum()),
+                      float((s > theirs).mean() + 0.5 * (s == theirs).mean()))
+    return _local_search(pool, slots, score(start), score)
+
+
 def grade_week(t: TeamWeek, opp: TeamWeek | None, slots: list[str], kv: pd.DataFrame, meta: dict[str, dict],
                vm, n_sims: int = N_SIMS, seed: int = 0, exclude: set[str] = frozenset()) -> dict:
     """One team-week. `exclude`: platform ids that could not be started (taxi squad)."""
     pool = lineup_pool([p for p in t.players if p not in exclude or p in t.starters], kv, t.points, meta)
     started = _started(pool, t.starters)
-    model = [i for i in max_points(pool, slots) if i is not None]
+    assign = max_points(pool, slots)
+    model = [i for i in assign if i is not None]
     best = [i for i in max_points(pool.assign(value=pool.actual), slots) if i is not None]
     # The platform's total can differ from the sum of player points (adjustments): carry the difference into
     # the model's and the hindsight totals so all three lineups are compared on the same footing.
@@ -132,7 +146,10 @@ def grade_week(t: TeamWeek, opp: TeamWeek | None, slots: list[str], kv: pd.DataF
         def win(idx):
             s = mine[:, idx].sum(axis=1)
             return float((s > theirs).mean() + 0.5 * (s == theirs).mean())
-        out.update(win_started=win(started), win_model=win(model), opp_total=opp.total,
+        # Graded against the win-maximizing lineup (what Today would have told you to start), not the
+        # max-points one; with no opponent starters to beat the search has nothing to chase and the two agree.
+        best_win = win_max(pool, slots, assign, mine, theirs).win if len(opool) else win(model)
+        out.update(win_started=win(started), win_model=max(best_win, win(model)), opp_total=opp.total,
                    won=1.0 if t.total > opp.total else 0.5 if t.total == opp.total else 0.0)
     return out
 

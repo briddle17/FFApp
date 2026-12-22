@@ -14,8 +14,10 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const BASE = process.env.BASE_URL ?? "http://127.0.0.1:8000";
-const OUT = process.env.OUT_DIR ?? join(dirname(fileURLToPath(import.meta.url)), "..", "screenshots");
-const AXE_DEFAULT = "C:/Users/brenn/Desktop/Personal Projects/FFApp/FFApp/user app test/shared/web/node_modules/axe-core/axe.min.js";
+const HERE = dirname(fileURLToPath(import.meta.url));
+const OUT = process.env.OUT_DIR ?? join(HERE, "..", "screenshots");
+// web/node_modules/axe-core if it happens to be installed; otherwise the CDN below.
+const AXE_DEFAULT = join(HERE, "..", "node_modules", "axe-core", "axe.min.js");
 const AXE_PATH = process.env.AXE_PATH ?? AXE_DEFAULT;
 const AXE_CDN = "https://cdnjs.cloudflare.com/ajax/libs/axe-core/4.10.2/axe.min.js";
 const filter = process.argv[2];

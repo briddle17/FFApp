@@ -18,6 +18,10 @@ Pipeline for one player-game (everything is a function of games BEFORE it):
 
 Fitting needs the whole history (about a minute); `load_fit` caches the fitted parameters in data_cache/ so
 startup does not pay for it, and projecting only needs the last two seasons of state.
+Two things tie a week together rather than a single game: availability persists inside the week (a player who
+sits Monday is likelier to sit Wednesday - a 2-state Markov step per game that keeps each game's marginal p_play,
+`fit_persistence` / `sim_play`), and sidelined TEAMMATES hand their minutes and shot volume to whoever is left
+(`vacated`, the VAC_FEATS of the minutes ridge and Params.vac_beta on the counting-stat rates).
 Game context (docs/METHODOLOGY.md 14.6): an early-season term in the minutes / availability models (stale prior-
 season minutes), per game and sim one shared margin and pace draw (starters' minutes in blowouts, both teams'
 production) driven by the teams' scoring form, and the opponent's points allowed scaling each counting-stat rate.
@@ -57,8 +61,9 @@ HL_PLAY = (6.0, 20.0)        # availability, in rostered games
 LATENT = ["fga", "tpa", "fta", "reb", "ast", "stl", "blk", "tov"]   # copula dimensions
 SCORING_VOL = ("fga", "tpa", "fta")
 POS = {"G": "G", "PG": "G", "SG": "G", "F": "F", "SF": "F", "PF": "F", "C": "C"}
-MIN_FEATS = ["m0", "m1", "m2", "st", "b2b", "rest2", "home", "miss_short", "miss_long", "back1", "back2",
-             "early", "early_m"]
+VAC_FEATS = ["vac", "vac_m"]      # minutes vacated by sidelined teammates (see `vacated`)
+MIN_FEATS = (["m0", "m1", "m2", "st", "b2b", "rest2", "home", "miss_short", "miss_long", "back1", "back2",
+              "early", "early_m"] + VAC_FEATS)
 CM_FLAGS = ("cm1", "cm2", "cm3", "cm47", "cm8", "cm20")      # current absence streak: 1, 2, 3, 4-7, 8+, 20+ games
 PLAY_FEATS = (["pe6", "pe20", "m1", "st", "b2b", "rest2", "lcm", "back1", "early"]
               + list(CM_FLAGS) + ["srl", "b2b_m", "b2b_ok", "late"]
@@ -66,7 +71,14 @@ PLAY_FEATS = (["pe6", "pe20", "m1", "st", "b2b", "rest2", "lcm", "back1", "early
 LATE_GAMES = 65              # team games played: the stretch where stars sit (rest, tanking, nursing)
 EARLY_TAU = 6.0              # team games; early = exp(-games played this season / tau), see build_state
 BLOW_FEATS = ["bw", "bw_m", "bl", "bl_m"]   # blowout terms of the minutes model (realised margin in training)
-MODEL_VER = 3                # bump when Params / feature layout changes: older cached fits are refitted
+MODEL_VER = 4                # bump when Params / feature layout changes: older cached fits are refitted
+VAC_THRESH = 0.15            # live: a teammate at or below this P(play) counts as out for the vacated features
+VAC_SCALE = 10.0             # vacated minutes / FGA enter the models in units of 10
+VAC_USAGE = False            # the vacated-FGA multiplier on the counting-stat rates. OFF: the walk-forward
+                             # (research/nba/upgrade_eval.py) rejected it - the extra volume is already in the
+                             # minutes the vacated-minutes term adds, so it double counts (+0.46 fantasy points of
+                             # bias, RMSE 7.98 -> 8.01). Kept as a switch so the experiment is reproducible.
+WEEK0 = "2018-01-01"         # a Monday: the anchor of the Mon-Sun week numbering (see `week_no`)
 HL_TEAM = 20.0               # half-life (team games) of the points-for / points-against form
 SD_MARGIN = 13.4             # sd of (final margin - line); research/nba2/games.py (8,500 games, 2019-20..2026-27)
 SD_PACE = 0.04               # sd of the shared per-game log production factor (loading 0.51 x sd(log total/line) 0.078)
@@ -179,9 +191,41 @@ def build_state(box: pd.DataFrame, tg: pd.DataFrame, hl_rate: float = HL_RATE, t
     df["home"] = df["home"].astype(float)
     df["early"] = np.exp(-df["gs"].fillna(60.0) / EARLY_TAU)
     df["early_m"] = df["early"] * (df["m1"] - 24.0)
+    df["wk"] = week_no(df["game_date"])
     derive_absence(df)
+    vacated(df)
     df["bw_m"] = df["bw"] * (df["m1"] - 24.0) / 10.0
     df["bl_m"] = df["bl"] * (df["m1"] - 24.0) / 10.0
+    return df
+
+
+def week_no(dates) -> np.ndarray:
+    """Monday-anchored week number of a date column: the fantasy week a game belongs to (WEEK0 is a Monday)."""
+    d = pd.to_datetime(dates).dt.normalize()
+    return ((d - pd.Timestamp(WEEK0)).dt.days // 7).to_numpy()
+
+
+def vacated(df: pd.DataFrame, out: np.ndarray | None = None) -> pd.DataFrame:
+    """In place: the volume a player's SIDELINED TEAMMATES leave behind in this team game.
+
+    `vac` is the sum of those teammates' exponentially weighted minutes per game in units of VAC_SCALE (a minutes-
+    model feature), `vac_m` the same crossed with the player's own minutes level, `vac_fga` their FGA per game in
+    the same units (the counting-stat rate multiplier, see Params.vac_beta). Everything here is pre-game: a
+    teammate's average comes from HIS state before this game, no realised stat of anyone's is read, and the player
+    himself is always excluded from his own team's sum, so a row never sees its own availability. `out` is the
+    sidelined mask, by default the rows that did not play (backtest); project_games passes p_play <= VAC_THRESH."""
+    sm, wm = df["Sm1"].to_numpy(), df["Wm1"].to_numpy()
+    mv = np.where(wm > 0, sm / np.maximum(wm, 1e-9), 0.0)        # EW minutes per played game, unshrunk: a player
+    s_min = df["S_min"].to_numpy()                               # with no history vacates nothing
+    fv = np.where(s_min > 0, df["S_fga"].to_numpy() / np.maximum(s_min, 1e-9), 0.0) * mv
+    if out is None:
+        out = (df["played"] == False).to_numpy()                 # noqa: E712
+    o = np.asarray(out, dtype=float)
+    key, uniq = pd.factorize(df["game_id"].astype(str) + "|" + df["team_id"].astype(str))
+    n = len(uniq)
+    df["vac"] = (np.bincount(key, weights=mv * o, minlength=n)[key] - mv * o) / VAC_SCALE
+    df["vac_fga"] = (np.bincount(key, weights=fv * o, minlength=n)[key] - fv * o) / VAC_SCALE
+    df["vac_m"] = df["vac"].to_numpy() * (df["m1"].to_numpy() - 24.0) / 10.0
     return df
 
 
@@ -310,16 +354,63 @@ class Params:
     hot_sc: float = 0.07              # same, for the shooting volume (fga / tpa / fta): the 40+ / 50+ tail knob
     nblow: int = len(BLOW_FEATS)      # trailing entries of `beta` that are blowout terms
     def_beta: dict = None             # per latent stat: log-rate slope on opp_def (opponent points allowed)
+    vac_beta: dict = None             # per latent stat: log-rate slope on vac_fga (None = no usage redistribution)
+    persist: float = 0.0              # within-week lag-1 absence persistence, see fit_persistence / sim_play
     fitted_on: str = ""               # last game date in the fitting data
     fitted_at: float = 0.0
 
 
-def fit(df: pd.DataFrame, priors: dict, train_seasons, K: float = K_PRIOR, hl_rate: float = HL_RATE) -> Params:
-    """Fit on played / rostered rows of `train_seasons` only."""
+FREEZE = ["pe6", "pe20", "m1", "st", "cm", "sr"]   # the state PLAY_FEATS reads; frozen per week by freeze_week
+
+
+def freeze_week(df: pd.DataFrame) -> pd.DataFrame:
+    """Copy of `df` with every state column of FREEZE replaced by its value at the player's FIRST game of the week.
+
+    This is how the live projection sees a week: one state pass up to the window, then every game of the week is
+    sampled from that same state (build_state never updates state on a row whose `played` is NaN). Schedule terms
+    (b2b, rest, home, team games played) stay per game. Fitting the within-week persistence on anything else would
+    measure a correlation the sampler cannot have."""
+    out = df.copy()
+    g = out.groupby(["athlete_id", "season", "wk"], sort=False)
+    for c in FREEZE:
+        out[c] = g[c].transform("first")
+    out["early_m"] = out["early"] * (out["m1"] - 24.0)
+    return derive_absence(out)
+
+
+def fit_persistence(df: pd.DataFrame, coef: np.ndarray, icpt: float, train_seasons) -> float:
+    """Within-week absence persistence rho: P(play | played the team's previous game that week) minus
+    P(play | sat that one out), net of what the frozen-state P(play) already predicts.
+
+    Estimated by moments on the complete team-game grid (fill_absences) of the TRAINING seasons only. Under the
+    transition in `sim_play`, Cov(y_g, y_{g-1}) = rho * p_{g-1} * (1 - p_{g-1}), so
+        rho = sum (y_g - p_g)(y_{g-1} - p_{g-1}) / sum p_{g-1}(1 - p_{g-1})
+    over consecutive within-week pairs. Residuals, not raw rates: the streak flags of PLAY_FEATS already carry the
+    persistence that is visible BEFORE the week, and rho is only the part the frozen state cannot see."""
+    tr = df[df["season"].isin(train_seasons) & population(df) & df["played"].notna()]
+    tr = tr.sort_values(["athlete_id", "game_date_time"])
+    fz = freeze_week(tr)
+    z = fz[PLAY_FEATS].to_numpy() @ coef + icpt
+    p = 1 / (1 + np.exp(-z))
+    y = fz["played"].to_numpy().astype(float)
+    k = fz.groupby(["athlete_id", "season", "wk"], sort=False).cumcount().to_numpy()
+    pair = k[1:] == k[:-1] + 1           # only inside one player-week: a new group restarts the counter at 0
+    den = float(np.sum((p[:-1] * (1 - p[:-1]))[pair]))
+    if den <= 0:
+        return 0.0
+    num = float(np.sum(((y[1:] - p[1:]) * (y[:-1] - p[:-1]))[pair]))
+    return float(np.clip(num / den, 0.0, 1.0))
+
+
+def fit(df: pd.DataFrame, priors: dict, train_seasons, K: float = K_PRIOR, hl_rate: float = HL_RATE,
+        vac_usage: bool = VAC_USAGE) -> Params:
+    """Fit on played / rostered rows of `train_seasons` only. `vac_usage` adds the (rejected, see VAC_USAGE)
+    vacated-FGA slope to the counting-stat rates."""
     P = Params(K=K, hl_rate=hl_rate)
     tr = df[df["season"].isin(train_seasons) & population(df) & df["played"].notna()]
     lr = LogisticRegression(C=1.0, max_iter=500).fit(tr[PLAY_FEATS], tr["played"].astype(int))
     P.play_coef, P.play_icpt = lr.coef_[0].copy(), float(lr.intercept_[0])
+    P.persist = fit_persistence(df, P.play_coef, P.play_icpt, train_seasons)
     pl = tr[tr["played"] == True]  # noqa: E712
     Xm = np.column_stack([np.ones(len(pl)), pl[MIN_FEATS + BLOW_FEATS].to_numpy()])
     y = pl["minutes"].to_numpy()
@@ -333,12 +424,17 @@ def fit(df: pd.DataFrame, priors: dict, train_seasons, K: float = K_PRIOR, hl_ra
     m = pl["minutes"].to_numpy()
     Z, v_lat = [], []
     P.alpha, P.def_beta = {}, {}
-    xd = pl["opp_def"].to_numpy()
+    P.vac_beta = {} if vac_usage else None
+    # weighted slopes of actual / expected - 1 on the opponent's defence and (optionally) the vacated FGA
+    xs = [np.ones(len(pl)), pl["opp_def"].to_numpy()] + ([pl["vac_fga"].to_numpy()] if vac_usage else [])
     for c in LATENT:
         mu = r[c] * m
         yv = pl[RAW[c]].to_numpy()
-        Xd = np.column_stack([np.ones(len(mu)), xd]) * mu[:, None]      # weighted slope of actual / expected - 1
-        P.def_beta[c] = float(np.linalg.lstsq(Xd, yv - mu, rcond=None)[0][1])
+        Xd = np.column_stack(xs) * mu[:, None]
+        cf = np.linalg.lstsq(Xd, yv - mu, rcond=None)[0]
+        P.def_beta[c] = float(cf[1])
+        if vac_usage:
+            P.vac_beta[c] = float(cf[2])
         a = max(np.mean((yv - mu) ** 2 - mu) / np.mean(mu ** 2), 0.005)
         P.alpha[c] = a
         var = mu + a * mu ** 2
@@ -415,9 +511,50 @@ def blow_delta(m1: np.ndarray, mt: np.ndarray, P: Params) -> np.ndarray:
     return (cw + cwm * mc) * bw + (cl + clm * mc) * bl
 
 
+def prev_game(rows: pd.DataFrame) -> np.ndarray:
+    """Row number of each player's PREVIOUS game in the window, -1 for his first one: the dependency `sim_play`
+    walks. Correct as long as the frame is ordered by tipoff within a player, which build_state guarantees."""
+    pos = pd.Series(np.arange(len(rows)), index=rows.index)
+    return pos.groupby(rows["athlete_id"].to_numpy()).shift(1).fillna(-1).to_numpy().astype(int)
+
+
+def sim_play(pp: np.ndarray, P: Params, n_sim: int, rng, prev: np.ndarray | None = None) -> np.ndarray:
+    """available[rows, sim]. Independent Bernoulli(pp) without `prev`; with it (row -> the player's previous game
+    in the window, from `prev_game`) each later game is a 2-state Markov step off that game's simulated draw:
+
+        P(play | played it)  = p + (1 - q) * rho        P(play | sat it out) = p - q * rho
+
+    with q the previous game's probability and rho = Params.persist. Both branches average back to p exactly, so
+    every game keeps its MARGINAL p_play: an injury override, a known Out at 0.0 and a lock at 1.0 all survive
+    (rho is clipped to the range that keeps the two branches inside [0, 1], which is 0 at p = 0 or p = 1). What
+    changes is the joint: a player who sits Monday is likelier to sit Wednesday, which is what the week's
+    games-played distribution was missing. Different players - and so different teams - stay independent."""
+    u = rng.random((len(pp), n_sim))
+    rho = float(P.persist or 0.0)
+    if prev is None or rho <= 0 or not len(pp):
+        return u < pp[:, None]
+    out = np.zeros((len(pp), n_sim), dtype=bool)
+    pv = np.where(prev >= 0, prev, 0)
+    done = prev < 0
+    out[done] = u[done] < pp[done, None]
+    while not done.all():
+        i = np.where(~done & done[pv])[0]
+        if not len(i):
+            break                      # unsorted input: whatever is left stays independent
+        p, q = pp[i], pp[pv[i]]
+        r = np.clip(np.minimum(rho, np.minimum((1 - p) / np.maximum(1 - q, 1e-12), p / np.maximum(q, 1e-12))), 0.0, 1.0)
+        a, b = (p + (1 - q) * r)[:, None], (p - q * r)[:, None]
+        out[i] = u[i] < np.where(out[pv[i]], a, b)
+        done[i] = True
+    if not done.all():
+        out[~done] = u[~done] < pp[~done, None]
+    return out
+
+
 def sim_minutes(pred: np.ndarray, pp: np.ndarray, P: Params, n_sim: int, rng,
-                delta: np.ndarray | None = None) -> np.ndarray:
-    """minutes[rows, sim], 0 where he does not play. `delta` [rows, sim] shifts the prediction per world (blowouts)."""
+                delta: np.ndarray | None = None, prev: np.ndarray | None = None) -> np.ndarray:
+    """minutes[rows, sim], 0 where he does not play. `delta` [rows, sim] shifts the prediction per world (blowouts),
+    `prev` links a player's games within the week (see sim_play)."""
     n = len(pred)
     pk = pred[:, None] + (0.0 if delta is None else delta)
     pk = np.broadcast_to(pk, (n, n_sim))
@@ -429,7 +566,7 @@ def sim_minutes(pred: np.ndarray, pp: np.ndarray, P: Params, n_sim: int, rng,
         if c:
             e[mk] = rng.choice(pool, size=c)
     m = np.clip(np.round(pk + e), 1, 53)
-    return np.where(rng.random((n, n_sim)) < pp[:, None], m, 0.0)
+    return np.where(sim_play(pp, P, n_sim, rng, prev), m, 0.0)
 
 
 _GAMMA_GRID: dict = {}
@@ -510,26 +647,32 @@ def game_context(rows: pd.DataFrame, lines: pd.DataFrame | None = None) -> tuple
 
 
 def simulate_rows(rows: pd.DataFrame, P: Params, priors: dict, n_sim: int, rng, pp: np.ndarray,
-                  lines: pd.DataFrame | None = None, game: bool = True, defense: bool = True) -> np.ndarray:
+                  lines: pd.DataFrame | None = None, game: bool = True, defense: bool = True,
+                  prev: np.ndarray | None = None) -> np.ndarray:
     """samples[rows, sim, stat] for state rows (all of a game's rows must be in one call: sim k of every player
     in a game shares that game's draws).
 
     game: draw one final margin (expected margin + SD_MARGIN noise) and one pace factor (lognormal, sd SD_PACE)
     per game and sim; the margin shifts starters' minutes, the pace factor scales both teams' production.
-    defense: scale each counting stat's rate by exp(slope * opp_def), the opponent's recent points allowed."""
+    defense: scale each counting stat's rate by exp(slope * opp_def), the opponent's recent points allowed.
+    prev: links a player's games inside the window so his availability persists across them (see sim_play)."""
     pred = min_pred(rows, P)
     r = shrunk_rates(rows, priors, P.K)
     if defense and P.def_beta:
         od = rows["opp_def"].to_numpy()
         for c in LATENT:
             r[c] = r[c] * np.exp(P.def_beta[c] * od)
+    if P.vac_beta:
+        vf = rows["vac_fga"].to_numpy()
+        for c in LATENT:
+            r[c] = r[c] * np.exp(P.vac_beta[c] * vf)
     delta = pace = None
     if game:
         inv, hm, tot, side, G = game_context(rows, lines)
         margin = hm[:, None] + SD_MARGIN * rng.standard_normal((G, n_sim))
         delta = blow_delta(rows["m1"].to_numpy(), side[:, None] * margin[inv], P)
         pace = np.exp(SD_PACE * rng.standard_normal((G, n_sim)) - SD_PACE ** 2 / 2)[inv]
-    mins = sim_minutes(pred, pp, P, n_sim, rng, delta)
+    mins = sim_minutes(pred, pp, P, n_sim, rng, delta, prev)
     return sample_parametric(r, mins, P, rng, pace)
 
 
@@ -645,6 +788,9 @@ def project_games(start, end, box: pd.DataFrame | None = None, sched: pd.DataFra
     pp = np.where(ov.notna(), ov.fillna(0).to_numpy(), pp)
     fo = rows["athlete_id"].map(first_game_only or {})
     pp = np.where(fo.notna() & (rows["gno"].to_numpy() == 0), fo.fillna(0).to_numpy(), pp)
+    # the week's absentees are only known once the overrides are in: redo the vacated-volume features on them
+    vacated(rows, out=pp <= VAC_THRESH)
+    prev = prev_game(rows)
     rng = np.random.default_rng(seed)
     if lines is None and use_lines:
         try:
@@ -653,7 +799,7 @@ def project_games(start, end, box: pd.DataFrame | None = None, sched: pd.DataFra
             lines = odds.game_lines(rows["game_id"].unique(), home)
         except Exception:
             lines = None      # no market lines: game_context falls back to the team ratings
-    samples = simulate_rows(rows, params, priors, n_sim, rng, pp, lines)
+    samples = simulate_rows(rows, params, priors, n_sim, rng, pp, lines, prev=prev)
     opp_team = {}
     for sid, ab in zip(sched["home_id"], sched["home_abbreviation"]):
         opp_team[sid] = nba_team(ab)

@@ -289,7 +289,9 @@ def project_week(players: pd.DataFrame, teams: pd.DataFrame, season: int, week: 
     teams0 = teams
     teams = assign_starting_qbs(teams0, players, target, season, week, injured)
     eng = Engine(players, teams, params, target_rows=target)
-    f = eng.fit(train_end=season)
+    # Only games strictly before this week: fitting on `season` as a whole would let a past week's
+    # "pre-game" projection learn league rates and volume coefficients from the weeks that followed it.
+    f = eng.fit(train_end=season, before_week=week)
     # Whole week: target rows for pending games plus the already-played rows of finished games, whose
     # features only use earlier games, so their projection is the honest pre-game number.
     in_week = lambda d: (d.season == season) & (d.week == week)  # noqa: E731
@@ -303,7 +305,7 @@ def project_week(players: pd.DataFrame, teams: pd.DataFrame, season: int, week: 
     if qb1:
         eng2 = Engine(players, assign_starting_qbs(teams0, players, alt_target, season, week, injured), params,
                       target_rows=alt_target)
-        p2 = eng2.predict(eng2.fit(train_end=season), mask_players=in_week, mask_teams=in_week)
+        p2 = eng2.predict(eng2.fit(train_end=season, before_week=week), mask_players=in_week, mask_teams=in_week)
         p2 = p2[p2.game_id.isin(set(alt_target.game_id)) & p2.team.isin(set(qb1))]
         alt = p2[["player_id", "game_id"]].assign(proj_alt=fantasy_points(p2, scoring, expected=True))
 
@@ -354,20 +356,25 @@ def project_week(players: pd.DataFrame, teams: pd.DataFrame, season: int, week: 
     out["qb1"] = np.where(flip, out.team.map({t: q for t, (q, _) in qb1.items()}), None)
     out["qb1_starts"] = np.where(flip, out.team.map({t: s for t, (_, s) in qb1.items()}), True).astype(bool)
 
+    # The if-he-plays projection stays on the frame: `variance.simulate` needs it to condition a Questionable
+    # player's draw, and rebuilding it there as proj / p_avail blows up at a 5% chance to play.
+    out["proj_full"] = out.proj_full.fillna(out.proj)
     if vm is not None:
         pos = out.position.to_numpy()
+        vol = vm.vol_features(out)  # player spread features; rows without them get the positional spread
         for q, name in [(0.1, "p10"), (0.5, "p50"), (0.9, "p90")]:
-            out[name] = vm.quantile(out.proj, pos, q)
+            out[name] = vm.quantile(out.proj, pos, q, vol)
             # A Questionable player's range is a mixture: a (1 - p) chance of 0, else his if-he-plays outcome.
             for i in np.where(disc)[0]:
                 p_ = float(out.p_avail.iat[i])
                 out.iat[i, out.columns.get_loc(name)] = 0.0 if q <= 1 - p_ else float(
-                    vm.quantile(out.proj_full.iloc[[i]], pos[[i]], (q - (1 - p_)) / p_)[0])
+                    vm.quantile(out.proj_full.iloc[[i]], pos[[i]], (q - (1 - p_)) / p_,
+                                None if vol is None else vol[[i]])[0])
         # Finished games keep their pre-game range (useful to see a boom/bust); only certain zeros collapse.
         zero = out.proj.to_numpy() <= 0
         for name in ("p10", "p50", "p90"):
             out.loc[zero, name] = 0.0
-    out = out.drop(columns="proj_full")
+    out["proj_full"] = out.proj_full.round(2)
     out["proj"] = out.proj.round(2)
     out["actual"] = out.actual.round(2)
     out["low_data"] = out.n_prior.fillna(0) < 3

@@ -4,7 +4,7 @@ import pandas as pd
 from ffproj.leagues import espn, sleeper
 from ffproj.model import ew_prior
 from ffproj.scoring import Scoring, expected_pa_points, fantasy_points, pa_points, preset
-from ffproj.variance import QGRID, VarianceModel, matchup
+from ffproj.variance import PA_DIV_FLOOR, QGRID, VarianceModel, matchup
 
 
 def test_ew_prior_matches_brute_force():
@@ -149,3 +149,67 @@ def test_bucketed_quantiles_capture_projection_dependent_shape_and_roundtrip():
     old = vm.to_dict()
     old.pop("zq_b")   # pre-bucket artifact: falls back to the pooled shape
     assert VarianceModel.from_dict(old).quantile(np.array([7.0]), ["WR"], 0.5).shape == (1,)
+
+
+def _volatile_bt(n=8000, seed=5):
+    """Two kinds of WR at the same projection: one whose weeks swing twice as wide as the other's."""
+    rng = np.random.default_rng(seed)
+    proj = rng.uniform(5, 20, n)
+    swingy = rng.random(n) < 0.5
+    spread = np.where(swingy, 0.5, 0.25) * proj
+    return pd.DataFrame({"position": "WR", "proj": proj, "actual": proj + rng.normal(0, spread),
+                         # spread over games, or the pair-correlation self-merge is n^2 rows
+                         "game_id": ["g%d" % (i // 8) for i in range(n)], "team": "T",
+                         "player_id": np.arange(n),
+                         # past_sd is what a player's own history would have reported about that swing
+                         "past_sd": spread + rng.normal(0, 0.3, n)})
+
+
+def test_player_volatility_widens_the_range_at_equal_projection():
+    bt = _volatile_bt()
+    vm = VarianceModel.fit(bt)
+    assert vm.vol_coef["WR"][0] > 0
+    # Same projection, different history: the volatile player must get the wider range.
+    steady, volatile = np.array([[3.0]]), np.array([[9.0]])
+    p, pos = np.array([12.0]), ["WR"]
+    assert vm.sd(p, pos, volatile)[0] > vm.sd(p, pos, steady)[0] * 1.3
+    assert vm.quantile(p, pos, 0.9, volatile)[0] > vm.quantile(p, pos, 0.9, steady)[0] + 1.0
+    assert vm.quantile(p, pos, 0.1, volatile)[0] < vm.quantile(p, pos, 0.1, steady)[0] - 1.0
+    # ... and that has to reach the simulator, which reads the column off the frame.
+    row = {"player_id": "w1", "position": "WR", "team": "X", "game_id": "g1", "proj": 12.0}
+    wide = vm.simulate(pd.DataFrame([{**row, "past_sd": 9.0}]), 20000, seed=1).std()
+    tight = vm.simulate(pd.DataFrame([{**row, "past_sd": 3.0}]), 20000, seed=1).std()
+    assert wide > tight * 1.3
+
+
+def test_variance_model_works_without_the_volatility_columns():
+    import json
+    bt = _volatile_bt()
+    vm = VarianceModel.fit(bt)
+    plain = VarianceModel.fit(bt.drop(columns="past_sd"))
+    assert plain.vol_cols == [] and not plain.vol_coef
+    p, pos = np.array([12.0]), ["WR"]
+    # A caller that passes no features at all, and a frame that carries none, both fall back to a + b * proj.
+    assert vm.vol_features(pd.DataFrame([{"proj": 1.0}])) is None
+    assert np.isclose(vm.sd(p, pos)[0], vm.sd(p, pos, np.array([[vm.vol_mean["WR"][0]]]))[0])
+    row = pd.DataFrame([{"player_id": "w1", "position": "WR", "team": "X", "game_id": "g1", "proj": 12.0}])
+    assert vm.simulate(row, 2000).std() > 1.0
+    # A pre-volatility artifact has no vol_* keys at all.
+    old = {k: v for k, v in vm.to_dict().items() if not k.startswith("vol_")}
+    assert np.isclose(VarianceModel.from_dict(old).quantile(p, pos, 0.9)[0], plain.quantile(p, pos, 0.9)[0],
+                      atol=0.5)
+
+
+def test_questionable_player_uses_proj_full_and_never_blows_up():
+    vm = _toy_vm()
+    row = {"player_id": "w1", "position": "WR", "team": "X", "game_id": "g1", "p_avail": 0.05}
+    # proj_full present: the 5% of draws where he plays are worth his if-he-plays projection, not 20x it.
+    given = vm.simulate(pd.DataFrame([{**row, "proj": 0.6, "proj_full": 12.0}]), 40000, seed=2)[:, 0]
+    assert 10.0 < given[given > 0].mean() < 15.0
+    assert np.isclose(given.mean(), 0.6, atol=0.6)
+    # Absent (or unusable), proj / p_avail is floored at PA_DIV_FLOOR so a 5% chance cannot imply 20x.
+    for extra in ({}, {"proj_full": np.nan}, {"proj_full": 0.0}):
+        sims = vm.simulate(pd.DataFrame([{**row, "proj": 0.6, **extra}]), 40000, seed=2)[:, 0]
+        played = sims[sims > 0]
+        assert played.mean() < 0.6 / PA_DIV_FLOOR + 4.0
+        assert played.max() < 60.0

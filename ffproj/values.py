@@ -67,7 +67,7 @@ def starter_levels(ppg: pd.Series, position: pd.Series, slots: list[str], n_team
     for s in single + multi:
         pos_ok = ELIGIBLE.get(s, {s})
         cand = df[df.position.isin(pos_ok) & ~df.index.isin(started)]
-        started.update(cand.index[:n_teams if s in single else n_teams])
+        started.update(cand.index[:n_teams])
     out = {}
     for pos, g in df.groupby("position"):
         on = g[g.index.isin(started)].ppg

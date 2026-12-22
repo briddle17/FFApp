@@ -9,8 +9,17 @@ __pycache__/
 *.pyc
 .pytest_cache/
 
+# Node / web build (reinstalled with `npm install`, rebuilt with `npm run build`)
+node_modules/
+dist/
+
 # Downloaded / regenerable data (re-fetched on demand)
 data_cache/
+# Check output: screenshots written by web/scripts, and scratch research notebooks / dumps.
+screenshots/
+research/
+# Local scratch copy of the app used for manual UI checks.
+user app test/
 
 # Artifacts: keep the small JSON the app reads at runtime (params, variance model, backtest summaries);
 # skip bulky regenerable outputs.

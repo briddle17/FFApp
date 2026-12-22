@@ -11,6 +11,84 @@ Entry format: date, title, then **Decision**, **Why**, **Trade-offs**, **Where**
 
 ---
 
+## 2026-12-21 · Football ranges: a player-level spread, and the ceiling is structurally blunt
+
+**Decision:** The per-position spread becomes `sd = a + b·proj + Σ c_k·(v_k − mean v_k)` with two per-player
+features (`variance.VOL_COLS`): `past_sd`, a shrunk strictly-prior exponentially weighted SD of the player's own
+past fantasy points, and `td_share`, the share of his projection that is touchdown points. The features are
+centred, their coefficients constrained `c ≥ 0`, and fitted on the tuning seasons only; a frame without the
+columns falls back to `a + b·proj` (debutants, D/ST). One code path serves the backtest and live, and Questionable
+players carry `proj_full` so the mixture range is built from the if-he-plays projection instead of
+`proj / p_avail`. WR role tiers and a Student-t copula were tested and left default-off.
+**Why:** The clearest open item in EVALUATION was that two players at the same projection got the same range, so
+the ceiling could never flag upside (rank correlation with the projection 1.000). Holdout 2023-26 (n = 17,612):
+mean pinball 1.46652 to 1.46562, P90 pinball 1.2509 to 1.2479, volatile-tercile coverage 79.51% to 80.27%
+(above-P90 11.70% to 11.41%), and the ceiling now orders a position differently from the projection (WR .996,
+RB .998, TE .992, K .891).
+**Trade-offs:** The gain is in the third decimal, and the docs now say why rather than selling it: a blunt ceiling
+is largely structural. `past_sd` correlates 0.75-0.78 with the projection, so most of what it knows is already in
+`b·proj`; its incremental R² on |residual| is 0.0003-0.002, and `td_share` carries the cleaner signal. Tested and
+NOT shipped, on 3,120 paired stacked matchups: WR role tiers (measured QB-WRtop r = 0.305 vs WRdepth 0.204) were
+slightly worse (+0.00004 ± 0.00006 Brier), and a Student-t copula (df = 15) is indistinguishable from independence
+(-0.00017 vs -0.00018). Both stay as switches (`fit(wr_tiers=, copula_df=)`) so the experiments are reproducible.
+QB/K above-P90 is untouched by any of this: it is a projection-level problem (next entry's section 10 item).
+**Where:** `ffproj/variance.py` (`VOL_COLS`, `corr_pos`, `copula_df`), `ffproj/model.py` (`past_sd`, `td_share`,
+`k_vol`), `ffproj/live.py` (`proj_full`), `tests/test_core.py`, METHODOLOGY 6 / 7 / 10, EVALUATION 2.
+
+## 2026-12-21 · Football: expanding-window refits, and no past-week fit leak
+
+**Decision:** `backtest.backtest_frame` refits once per scored season with `train_end = s − 1` instead of holding
+one fit for the whole window, and `live.project_week` passes `before_week` so an in-season live fit sees only
+games strictly before the week being projected (`model.train_mask`). QB/K above-P90 was then diagnosed rather
+than guessed at, by an oracle decomposition on the holdout.
+**Why:** A live fit could previously learn from later weeks of its own season. The measured effect was small
+(0.07 maximum absolute difference in projected points) but it was a genuine leak and cheap to close, and a
+per-season refit is what the walk-forward design claims to do anyway. The diagnosis: the 13.15% / 13.43% QB and K
+above-P90 rates come from a 2023-26 projection level shift (+0.71 QB, +0.48 K) plus scale drift (+11.6% QB,
++7.0% K); removing both lands QB at 9.59% and K at 10.23%.
+**Trade-offs:** Refitting per season costs backtest time. It does not fix the tails: quantile recentring preserves
+the mean error, so the expanding refit recovers only 0.6pp at QB and 0.1pp at K. The remaining fix has to be in
+the QB and K projections, and is still open.
+**Where:** `ffproj/backtest.py` (`backtest_frame(expanding=)`), `ffproj/model.py` (`train_mask`, `fit`),
+`ffproj/live.py::project_week`, METHODOLOGY 9 and 10.
+
+## 2026-12-21 · League Analyzer: schedule luck gets a scale, computed not simulated
+
+**Decision:** `season.standings` reports `luck_sd` and `luck_z` beside `luck` (actual wins − all-play expected
+wins). A team's weekly H2H opponent is one draw from the other teams, so its wins are a sum of independent
+Bernoulli trials and the permutation spread is exact: `luck_sd = sqrt(Σ p·(1 − p))` over the weeks played, with
+`luck_z = luck / luck_sd` (0 when `luck_sd` is 0).
+**Why:** "+2.3 wins of luck" says nothing about whether that is remarkable. A z-score does, and in a 10- or
+12-team league the analytical answer is free: no simulation, no random numbers to disagree with the season sim's.
+**Trade-offs:** The permutation model assumes any opponent was equally likely each week, which is true of a random
+schedule and not of divisional or rivalry weeks. Single-opponent weeks give `luck_sd` 0 rather than an error.
+**Where:** `ffproj/season.py::standings`, `tests/test_season.py`, METHODOLOGY 12.
+
+## 2026-12-21 · Basketball: a week is one correlated thing (absence persistence, vacated minutes)
+
+**Decision:** Two within-week couplings ship in the NBA per-game model. (1) Availability persists: a 2-state
+Markov step per game conditions each draw on the previous game of the same week,
+`P(play | played it) = p + (1 − q)·rho`, `P(play | sat) = p − q·rho`, which preserves every game's marginal
+P(play) exactly (`fit_persistence`, `sim_play`; fitted rho 0.589-0.676 by season, clipped per draw to keep both
+branches in [0, 1]). (2) Sidelined teammates hand over their minutes: `vac` (their prior exponentially weighted
+minutes per game, in units of `VAC_SCALE`) and `vac_m` (crossed with the player's own minutes level) join the
+minutes ridge; live, a teammate at or below `VAC_THRESH` = 0.15 P(play) counts as out. A separate vacated-usage
+rate multiplier was tested and rejected (`VAC_USAGE = False`).
+**Why:** 14.7/14.8 left both gaps named. Independent draws cannot make enough all-in or all-out weeks, which is
+exactly what best ball and categories depend on: the simulated-to-observed variance ratio of a player's weekly
+games played went from 0.418 to 0.933 (var_sim 0.338 to 0.756 against 0.81 observed), with no change to any
+marginal. Vacated minutes, walk-forward 2023-27 (n about 137k): fantasy RMSE 7.7176 to 7.6978, minutes RMSE
+9.7783 to 9.7413, and the bias on games with 2+ rotation teammates out -0.307 to +0.039.
+**Trade-offs:** The overall RMSE gain from vacated minutes is small by construction (most player-games have
+nobody out); the value is in the short-handed games, which were the biased ones. Persistence is a joint
+correction and cannot fix a marginal error: P(play) for the 4th game of a week is still about 2.2 points high,
+a separate problem (the week is projected from one frozen state while `PLAY_FEATS` were fitted per game).
+The vacated-usage multiplier was worse in all five scored seasons (RMSE 7.7002 to 7.7272, bias +0.14 to +0.46):
+the extra volume already arrives through the added minutes, so multiplying the per-minute rates counts it twice.
+It stays behind the switch so the experiment is reproducible.
+**Where:** `ffproj/nba/model.py` (`fit_persistence`, `sim_play`, `Params.persist`, `vacated`, `VAC_FEATS`,
+`VAC_USAGE`, `VAC_THRESH`), `tests/test_nba_model.py`, METHODOLOGY 14.9.
+
 ## 2026-11-19 · Football: one league choice, phone card rows, injury news on every page
 
 **Decision:** The header league picker is the only league choice on football pages. `?league=` is the one URL
@@ -171,7 +249,7 @@ sports' leagues, and a basketball league key is a 404 on the football router and
 
 **Decision:** A new Receipts page grades every finished regular-season week for every team in a Sleeper league,
 rebuilt from the platform's history (`ffproj/history.py`) rather than from a log the app had to be running to
-keep. Your started lineup is compared with the model's best projected lineup at kickoff, in projected points,
+keep. Your started lineup is compared with the model's recommended lineup at kickoff, in projected points,
 win chance against your opponent's actual starters, and real points. The letter grade uses only the win chance
 given up (cut-offs from the research distribution: A <= 0.5%, B <= 2%, C <= 5%, D <= 10% a week; a season's
 cut-offs are tighter because averages vary less). Each week gets a plain verdict ("Right calls, bad luck", "The
@@ -186,11 +264,17 @@ a league is connected), in memory only: a restart rebuilds them (~7 s this seaso
 almost one for one (slope 0.95); the win chance at kickoff is calibrated (Brier 0.225); and the process gap is a
 stable trait (odd vs even weeks +0.73) that relates to winning (-0.31 with win%), while hindsight bench points
 are noisier. Backfilling means new users get a full season of receipts on day one, in any Sleeper league.
-**Trade-offs:** Sleeper only (ESPN has no comparable public history yet). The comparison is the max-points
-lineup (what was validated), not the win-maximizing one Today recommends, so a lineup can beat the model on
-win chance. A player's taxi status is today's, not that week's. Grades are about process: the page shows real
+**Trade-offs:** Sleeper only (ESPN has no comparable public history yet). A player's taxi status is today's, not that week's. Grades are about process: the page shows real
 results and hindsight bench points but keeps them out of the grade. About 7 s for a cold season, then cached.
-**Where:** `ffproj/receipts.py`, `ffproj/leagues/sleeper.py` (`player_ref`, `taxi`), `api/routers/nfl.py`
+**Update (since shipped):** the benchmark is now the **win-maximizing** lineup, not the max-points one. Receipts
+calls `win_max()` (the max-points assignment, then `_local_search`), the same search Today and the Optimizer run,
+so the lineup a week is graded against is the lineup the app actually recommended; a user can no longer be marked
+down against a benchmark the app never told them to set, and no lineup can beat its own benchmark on win chance.
+With no opponent starters to beat the search has nothing to chase and the two agree. `N_SIMS` went from 4,000 to
+20,000 so that the graded win-chance differences are larger than the Monte Carlo noise in them (grades cut at
+0.5% / 2% / 5% / 10% a week, which 4,000 sims could not resolve cleanly).
+**Where:** `ffproj/receipts.py` (`win_max`, `N_SIMS`), `ffproj/optimizer.py` (`_local_search`, `max_points`),
+`ffproj/leagues/sleeper.py` (`player_ref`, `taxi`), `api/routers/nfl.py`
 (`/leagues/{key}/receipts`, `_kickoff`, `_receipt_week`), `web/src/pages/Receipts.tsx`.
 
 ## 2026-11-04 · FAAB advisor v2: worth, role trend and an expected price; no win chances

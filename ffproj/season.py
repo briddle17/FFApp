@@ -51,8 +51,13 @@ def standings(league: League, info: SeasonInfo) -> pd.DataFrame:
     out["high"], out["low"] = np.nan, np.nan
     if res.empty:
         out["efficiency"] = out["luck"] = out["avg_pf"] = out["avg_pa"] = out["form"] = np.nan
+        out["luck_sd"] = out["luck_z"] = np.nan
         return out
     pts = res.set_index(["week", "team_id"]).points
+    # How much luck a team could have had from the schedule: its H2H opponent is one draw from the other
+    # teams, so each week contributes p(1-p) wins of variance. The median game is deterministic given the
+    # team's own score, so it adds none.
+    var_luck = pd.Series(0.0, index=out.index)
     for w, g in res.groupby("week"):
         scores = g.set_index("team_id").points
         n = len(scores)
@@ -61,8 +66,11 @@ def standings(league: League, info: SeasonInfo) -> pd.DataFrame:
             if t not in out.index:
                 continue
             above, below = (scores > p).sum(), (scores < p).sum()
-            out.loc[t, ["ap_wins", "ap_losses", "ap_ties"]] += [below, above, n - 1 - above - below]
-            out.loc[t, "exp_wins"] += (below + 0.5 * (n - 1 - above - below)) / max(n - 1, 1)
+            ties = n - 1 - above - below
+            out.loc[t, ["ap_wins", "ap_losses", "ap_ties"]] += [below, above, ties]
+            out.loc[t, "exp_wins"] += (below + 0.5 * ties) / max(n - 1, 1)
+            p_win = (below + 0.5 * ties) / max(n - 1, 1)
+            var_luck[t] += p_win * (1.0 - p_win)
             out.loc[t, "pf"] += p
             out.loc[t, "high"] = np.nanmax([out.loc[t, "high"], p])
             out.loc[t, "low"] = np.nanmin([out.loc[t, "low"], p])
@@ -85,6 +93,8 @@ def standings(league: League, info: SeasonInfo) -> pd.DataFrame:
     weeks = res.week.nunique()
     out["efficiency"] = out.pf / out.max_pf.replace(0, np.nan)
     out["luck"] = out.wins + 0.5 * out.ties - out.exp_wins
+    out["luck_sd"] = np.sqrt(var_luck)
+    out["luck_z"] = np.where(out.luck_sd > 0, out.luck / out.luck_sd.replace(0, np.nan), 0.0)
     out["avg_pf"] = out.pf / weeks
     out["avg_pa"] = out.pa / out.games.replace(0, np.nan)
     last3 = res[res.week > res.week.max() - 3].groupby("team_id").points.mean()
