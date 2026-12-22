@@ -10,7 +10,8 @@ Reported per team:
   * rest of season: projected starting-lineup points, regular season and playoff weeks separately;
   * season outcome: projected wins, playoff %, title %;
   * value: our ROS value and the trade market's (FantasyCalc) on each side of the deal.
-A side that receives more players than it sends drops its least valuable bench players to stay legal; a side
+A side that receives more players than it sends drops its least valuable bench players to stay legal (and its
+least valuable starters too, if there is not enough bench to cut); a side
 that sends more fills the open spots with the free agents who add the most to its lineup.
 """
 from __future__ import annotations
@@ -49,8 +50,15 @@ def apply_trade(league: League, a: str, b: str, a_gives: list[str], b_gives: lis
         extra = len(active) - league.roster_size if league.roster_size else 0
         if extra > 0:
             keep = {s.platform_id for s in incoming}
-            cands = sorted([s for s in active if s.platform_id not in keep and not s.starter],
+            droppable = [s for s in active if s.platform_id not in keep]
+            cands = sorted([s for s in droppable if not s.starter],
                            key=lambda s: val.get(s.player_id, 0.0))[:extra]
+            if len(cands) < extra:
+                # Not enough bench to cut: the roster has to be legal, so the cheapest starters go too.
+                cut = {s.platform_id for s in cands}
+                rest = sorted([s for s in droppable if s.platform_id not in cut],
+                              key=lambda s: val.get(s.player_id, 0.0))
+                cands += rest[:extra - len(cands)]
             t.roster = [s for s in t.roster if s not in cands]
             dropped[t.team_id] = [s.name for s in cands]
     lg.teams[a], lg.teams[b] = ta, tb

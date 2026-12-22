@@ -81,8 +81,13 @@ are listed in the app.
 ## Known limitations (v1)
 
 - No in-game live updating. A game is either not started (projected) or final (locked).
-- Injury handling is binary. Out or Doubtful players are zeroed. Questionable players are flagged but projected
-  normally.
+- Injury handling is probabilistic, not binary: Out and Doubtful players are zeroed (0 of 43 held-out Doubtful
+  players suited up), while a Questionable player carries a calibrated chance to play from his status, his last
+  practice of the week and his position (about 90% after a full practice, 70% limited, 53% DNP; QBs have their
+  own, much lower base rate). His projection is that probability times his if-he-plays points, his range is a
+  mixture with the rest of the mass at zero, and simulations draw him as a coin flip. The remaining limitation
+  is that a sitting Questionable player's volume does not move to his teammates, and it applies to the current
+  week only. See section 13 of `docs/METHODOLOGY.md`.
 - Opponent-vs-position adjustments are available (`def_weight`), but the tuner decides whether they help.
 - The backtest knows which players actually suited up. Live projections rely on the injury report, so
   real-world accuracy will be slightly worse than the backtest when late scratches happen.

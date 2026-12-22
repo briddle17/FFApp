@@ -7,7 +7,10 @@ from .leagues.base import League, LeagueTeam
 from .variance import VarianceModel, matchup
 
 SIM_COLS = ["player_id", "name", "position", "team", "opp", "game_id", "proj", "actual", "p10", "p90", "locked",
-            "injury", "p_avail"]
+            "injury", "p_avail",
+            # Carried for variance.simulate, not for display: the if-he-plays projection and the per-player
+            # spread features. API responses pick their columns explicitly, so these never reach a payload.
+            "proj_full", "past_sd", "td_share"]
 
 
 def lineup_frame(team: LeagueTeam, proj: pd.DataFrame, starters_only: bool = True) -> pd.DataFrame:

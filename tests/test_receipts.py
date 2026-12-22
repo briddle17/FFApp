@@ -47,6 +47,20 @@ def test_same_lineup_is_an_A_whatever_happened():
     assert w["same_lineup"] and w["grade"] == "A" and w["verdict"] == "same" and w["calls"] == []
 
 
+def test_starting_the_win_max_lineup_gives_up_nothing():
+    # The grade is measured against the win-maximizing lineup: start it and nothing was left on the table.
+    pts = {"qb": 18, "qb2": 3, "wr1": 10, "wr2": 20, "rb1": 2}
+    t = _me(["qb", "wr1", "rb1"], pts)
+    pool = R.lineup_pool([p for p in t.players if p != "taxi"], KV, t.points, META)
+    opool = R.lineup_pool(OPP.starters, KV, OPP.points, META)
+    sims = _vm().simulate(pd.concat([pool, opool], ignore_index=True), n_sims=4000, seed=0)
+    mine, theirs = sims[:, :len(pool)], sims[:, len(pool):].sum(axis=1)
+    lu = R.win_max(pool, SLOTS, R.max_points(pool, SLOTS), mine, theirs)
+    starters = [pool.pid[i] for i in lu.assign if i is not None]
+    w = R.verdict(R.grade_week(_me(starters, pts), OPP, SLOTS, KV, META, _vm(), n_sims=4000, exclude={"taxi"}))
+    assert w["given_up"] == 0.0 and w["grade"] == "A"
+
+
 def test_platform_adjustments_carry_into_the_model_total():
     pts = {"qb": 18, "qb2": 3, "wr1": 10, "wr2": 20, "rb1": 2}
     w = R.grade_week(_me(["qb", "wr1", "wr2"], pts, total=50.0), None, SLOTS, KV, META, _vm(), exclude={"taxi"})

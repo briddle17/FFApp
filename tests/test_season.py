@@ -66,6 +66,19 @@ def test_standings_record_all_play_luck_and_max_pf():
     assert st.loc["a", "pf"] == 160 and st.loc["a", "pa"] == 185
 
 
+def test_standings_luck_carries_an_uncertainty():
+    lg, _ = _four()
+    st = S.standings(lg, _info())
+    # a's two weeks were a 100 (beats everyone: p = 1) and a 60 (beats nobody: p = 0): the schedule could not
+    # have given it anything else, so its luck has no spread.
+    assert st.loc["a", "luck_sd"] == pytest.approx(0.0) and st.loc["a", "luck_z"] == 0.0
+    # c scored 3rd of 4 (p = 1/3) then 1st (p = 1): var = 2/9 + 0.
+    assert st.loc["c", "luck_sd"] == pytest.approx(np.sqrt(2 / 9))
+    assert st.loc["c", "luck_z"] == pytest.approx((2 - 4 / 3) / np.sqrt(2 / 9))
+    # b was middling both weeks: var = 2/9 + 2/9.
+    assert st.loc["b", "luck_sd"] == pytest.approx(np.sqrt(4 / 9))
+
+
 def test_simulation_favours_the_strong_team_and_probabilities_add_up():
     lg, proj = _four(proj_a=30.0)
     info = _info()
@@ -119,6 +132,15 @@ def test_two_for_one_forces_a_drop_of_the_least_valuable_bench_player():
     names = [s.name for s in after.teams["a"].roster]
     assert dropped == {"a": ["a_wr"]} and set(names) == {"b_rb", "b_wr"}
     assert lg.teams["a"].roster[0].name == "a_rb"  # the original league is untouched
+
+
+def test_a_roster_with_no_bench_left_to_cut_drops_its_cheapest_starter():
+    lg, _ = _four()
+    vals = pd.DataFrame({"player_id": ["a_rb", "a_wr", "b_rb", "b_wr"], "value": [50.0, 1.0, 20.0, 5.0]})
+    # a sends its only bench player and gets two back: nothing but the starter is left to drop.
+    after, dropped = T.apply_trade(lg, "a", "b", ["a_wr"], ["b_rb", "b_wr"], vals)
+    assert dropped == {"a": ["a_rb"]}
+    assert [s.name for s in after.teams["a"].roster] == ["b_rb", "b_wr"]  # legal size, not 3
 
 
 # ---------------------------------------------------------------------------- expert blend & values

@@ -25,12 +25,23 @@ EVAL_SCORING = preset("half")
 RELEVANT_MIN = 5.0  # judge skill players where either model or baseline expects a real role
 
 
-def backtest_frame(players, teams, params: Params, seasons, train_end: int, engine: Engine | None = None):
-    """Projections vs actuals (half PPR) for every played player-game and D/ST game in `seasons`."""
+def backtest_frame(players, teams, params: Params, seasons, train_end: int, engine: Engine | None = None,
+                   expanding: bool = True):
+    """Projections vs actuals (half PPR) for every played player-game and D/ST game in `seasons`.
+
+    `expanding` (default): the learned pieces are refit before every season s on everything through s - 1, so
+    a four-season window is judged the way it would have been played rather than from one stale fit at its
+    start. `train_end` is then only the fallback cutoff for `expanding=False` (one fit for the whole window).
+    The returned `Fitted` is the last season's.
+    """
     eng = engine or Engine(players, teams, params)
-    f = eng.fit(train_end)
-    pred = eng.predict(f, mask_players=lambda d: d.season.isin(seasons) & d.valid,
-                       mask_teams=lambda d: d.season.isin(seasons) & d.valid)
+    seasons = sorted(seasons)
+    preds, f = [], None
+    for s in seasons:
+        f = eng.fit(s - 1) if expanding else (f or eng.fit(train_end))
+        in_season = lambda d, s=s: (d.season == s) & d.valid  # noqa: E731
+        preds.append(eng.predict(f, mask_players=in_season, mask_teams=in_season))
+    pred = pd.concat(preds, ignore_index=True)
     pred["proj"] = fantasy_points(pred, EVAL_SCORING, expected=True)
     act_p = players[players.season.isin(seasons)].copy()
     act_p["actual"] = fantasy_points(act_p, EVAL_SCORING)
@@ -110,7 +121,8 @@ def reference_rows(bt: pd.DataFrame) -> set:
 # ---------------------------------------------------------------------------
 
 SEARCH_SPACE = {
-    # Recency: a joint grid (2026-10-31) showed tuning RMSE still falling past 9 weeks of role memory.
+    # Recency: on a fixed row set 2.5-9 weeks of role memory perform alike and 20+ is worse, so the long end
+    # is kept searchable but is not expected to win (see Params.share_halflife).
     "share_halflife": [2.5, 4.0, 6.0, 9.0, 13.0, 20.0, 30.0],
     "eff_halflife": [8.0, 16.0, 32.0],
     "offseason_gap": [2.0, 4.0, 8.0, 16.0],
@@ -170,17 +182,38 @@ def tune(players, teams, base: Params | None = None, passes: int = 2, log=print)
 # Calibration
 # ---------------------------------------------------------------------------
 
-def interval_coverage(bt: pd.DataFrame, vm: VarianceModel) -> pd.DataFrame:
+def fit_walk_forward(bt_prior: pd.DataFrame, bt_eval: pd.DataFrame, **kw) -> dict:
+    """One variance model per evaluation season, each fit only on strictly earlier seasons.
+
+    The projections are already refit this way (`backtest_frame(expanding=True)`); fitting the spread once on
+    the oldest seasons and then judging four later ones holds it to a standard production does not use, since
+    `vm_prod` sees everything. It recovers part of the QB drift in 2023-2026 (see `run`).
+    """
+    out = {}
+    for s in sorted(bt_eval.season.unique()):
+        out[int(s)] = VarianceModel.fit(pd.concat([bt_prior, bt_eval[bt_eval.season < s]], ignore_index=True),
+                                        **kw)
+    return out
+
+
+def interval_coverage(bt: pd.DataFrame, vm) -> pd.DataFrame:
+    """`vm` is one VarianceModel, or a {season: VarianceModel} map from `fit_walk_forward`."""
     b = bt[relevant(bt)]
-    rows = []
-    for pos, g in list(b.groupby("position")) + [("ALL", b)]:
+    parts = []
+    for s, g in ([(None, b)] if isinstance(vm, VarianceModel) else list(b.groupby("season"))):
+        m = vm if s is None else vm[int(s)]
         pos_arr = g.position.to_numpy()
-        q = {lvl: vm.quantile(g.proj, pos_arr, lvl) for lvl in (0.1, 0.25, 0.75, 0.9)}
+        vol = m.vol_features(g)
+        q = {lvl: m.quantile(g.proj, pos_arr, lvl, vol) for lvl in (0.1, 0.25, 0.75, 0.9)}
         a = g.actual.to_numpy()
-        rows.append({"position": pos, "n": len(g),
-                     "in_80%_band": float(((a >= q[0.1]) & (a <= q[0.9])).mean()),
-                     "in_50%_band": float(((a >= q[0.25]) & (a <= q[0.75])).mean()),
-                     "below_p10": float((a < q[0.1]).mean()), "above_p90": float((a > q[0.9]).mean())})
+        parts.append(pd.DataFrame({"position": pos_arr,
+                                   "in_80%_band": (a >= q[0.1]) & (a <= q[0.9]),
+                                   "in_50%_band": (a >= q[0.25]) & (a <= q[0.75]),
+                                   "below_p10": a < q[0.1], "above_p90": a > q[0.9]}))
+    f = pd.concat(parts, ignore_index=True)
+    cols = ["in_80%_band", "in_50%_band", "below_p10", "above_p90"]
+    rows = [{"position": pos, "n": len(g), **{c: float(g[c].mean()) for c in cols}}
+            for pos, g in list(f.groupby("position")) + [("ALL", f)]]
     return pd.DataFrame(rows)
 
 
@@ -188,11 +221,15 @@ LINEUP = {"QB": 1, "RB": 2, "WR": 2, "TE": 1, "FLEX": 1, "K": 1, "DST": 1}
 
 
 def synthetic_matchups(bt: pd.DataFrame, vm: VarianceModel, per_week: int = 40, seed: int = 7,
-                       n_sims: int = 4000) -> pd.DataFrame:
+                       n_sims: int = 4000, stack: bool = False) -> pd.DataFrame:
     """Random but realistic lineups drawn from each week's startable players; returns predicted win % vs result.
 
     Also scores the 'ESPN-style' sd-sum formula from the thread and an independence assumption so the
     benefit of each modelling choice is visible.
+
+    `stack`: every lineup's WR slots are filled from its own QB's team where the week allows it (the
+    QB + WR1/WR2 build that makes same-game correlation matter most). Random lineups barely contain a stack,
+    so they cannot tell a correlation model from an independent one; stacked ones can.
     """
     from scipy.stats import norm
     rng = np.random.default_rng(seed)
@@ -207,19 +244,31 @@ def synthetic_matchups(bt: pd.DataFrame, vm: VarianceModel, per_week: int = 40, 
             used = set()
             for _side in range(2):
                 picks = []
+                qb_team = None
                 for pos, cnt in LINEUP.items():
                     src = pd.concat([pools["RB"], pools["WR"], pools["TE"]]) if pos == "FLEX" else pools[pos]
                     src = src[~src.player_id.isin(used)]
+                    if stack and pos == "WR" and qb_team is not None:
+                        own = src[src.team == qb_team].nlargest(cnt, "proj")
+                        if len(own):  # as many of the QB's own receivers as the pool offers
+                            picks.append(own)
+                            used.update(own.player_id)
+                            cnt -= len(own)
+                            src = src[~src.player_id.isin(used)]
+                        if cnt == 0:
+                            continue
                     take = src.sample(cnt, random_state=int(rng.integers(1 << 30)))
                     used.update(take.player_id)
                     picks.append(take)
+                    if pos == "QB":
+                        qb_team = take.team.iat[0]
                 lineups.append(pd.concat(picks, ignore_index=True))
             a, b = lineups
             res = matchup(vm, a, b, n_sims=n_sims, seed=int(rng.integers(1 << 30)))
             ind = matchup(vm, a, b, n_sims=n_sims, seed=int(rng.integers(1 << 30)), independent=True)
             # ESPN-style per the thread: sum of player SDs, sigma = sqrt((Ua^2+Ub^2)/2)
-            sa = vm.sd(a.proj, a.position.to_numpy()).sum()
-            sb = vm.sd(b.proj, b.position.to_numpy()).sum()
+            sa = vm.sd(a.proj, a.position.to_numpy(), vm.vol_features(a)).sum()
+            sb = vm.sd(b.proj, b.position.to_numpy(), vm.vol_features(b)).sum()
             espn = norm.cdf((a.proj.sum() - b.proj.sum()) / np.sqrt((sa ** 2 + sb ** 2) / 2))
             rows.append({"season": season, "week": week, "p_model": res["win_a"], "p_independent": ind["win_a"],
                          "p_espn_style": float(espn), "a_won": float(a.actual.sum() > b.actual.sum())})
@@ -257,9 +306,16 @@ def run(players, teams, do_tune: bool = True, log=print) -> dict:
     vm_tune = VarianceModel.fit(bt_tune)
     bt_hold, _ = backtest_frame(players, teams, params, HOLDOUT_SEASONS, min(HOLDOUT_SEASONS) - 1, eng)
     m_tune, m_hold = metrics(bt_tune), metrics(bt_hold)
-    cov = interval_coverage(bt_hold, vm_tune)
+    # Walk-forward spread (each season judged by a fit that saw only earlier ones), plus the stricter
+    # single-fit figure for comparison. QB and K still overshoot P90 under both: their 2023-2026 projections
+    # run low (bias +0.71 / +0.48) and their standardized residuals are 7-12% wider than in the tune period,
+    # and `fit` re-centres the residual shape so the projection stays the mean, which discards the bias.
+    # Neither is a spread defect, so neither is patched here (see docs/EVALUATION.md).
+    cov = interval_coverage(bt_hold, fit_walk_forward(bt_tune, bt_hold))
+    cov_fixed = interval_coverage(bt_hold, vm_tune)
     log("holdout metrics:\n" + m_hold.round(3).to_string(index=False))
-    log("holdout interval coverage:\n" + cov.round(3).to_string(index=False))
+    log("holdout interval coverage (walk-forward):\n" + cov.round(3).to_string(index=False))
+    log("holdout interval coverage (tune-only fit):\n" + cov_fixed.round(3).to_string(index=False))
     sm = synthetic_matchups(bt_hold, vm_tune)
     wc = win_calibration(sm)
     log("synthetic matchup Brier: " + ", ".join(f"{k}={v['brier']:.4f}" for k, v in wc.items()))
@@ -275,7 +331,9 @@ def run(players, teams, do_tune: bool = True, log=print) -> dict:
         "params": params.to_dict(), "tuning_history": history,
         "tune_metrics": m_tune.to_dict("records"), "holdout_metrics": m_hold.to_dict("records"),
         "holdout_by_season": by_season.to_dict("records"),
-        "holdout_coverage": cov.to_dict("records"), "win_calibration": wc, "n_synthetic_matchups": len(sm),
+        "holdout_coverage": cov.to_dict("records"),
+        "holdout_coverage_fixed_fit": cov_fixed.to_dict("records"),
+        "win_calibration": wc, "n_synthetic_matchups": len(sm),
         "correlations": {k: {"r": v, "n": vm_prod.corr_n.get(k)} for k, v in sorted(vm_prod.corr.items())},
         "tune_seasons": TUNE_SEASONS, "holdout_seasons": HOLDOUT_SEASONS,
     }

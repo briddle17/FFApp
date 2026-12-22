@@ -1,5 +1,6 @@
 """NBA model v2 pieces: market lines (parse, median, favourite), the per-game context (line vs team-rating
-fallback), the blowout minutes shift and the shared pace factor."""
+fallback), the blowout minutes shift and the shared pace factor, the within-week availability Markov chain and the
+teammate-out vacated-minutes features."""
 import numpy as np
 import pandas as pd
 
@@ -115,3 +116,101 @@ def test_missed_unlisted_games_count_as_an_absence_streak_in_the_state():
     assert tail[(tail["athlete_id"] == "b") & (tail["game_id"] == "g5")]["cm"].iloc[0] == 1
     p = M.p_play(df, M.Params(K=1.0, hl_rate=1.0, play_coef=np.zeros(len(M.PLAY_FEATS)), play_icpt=0.0))
     assert np.allclose(p, 0.5) and len(M.PLAY_FEATS) == len(set(M.PLAY_FEATS))
+
+
+# ------------------------------------------------------------------ within-week availability persistence
+
+def _week(pp, n_sim=40000, persist=0.6, seed=0):
+    """One player's week of len(pp) games: (availability[games, sim], prev)."""
+    pp = np.asarray(pp, dtype=float)
+    prev = np.arange(len(pp)) - 1
+    P = M.Params(K=60.0, hl_rate=25.0, persist=persist)
+    return M.sim_play(pp, P, n_sim, np.random.default_rng(seed), prev), prev
+
+
+def test_sim_play_keeps_each_game_marginal_and_makes_absences_persist():
+    pp = [0.80, 0.70, 0.75, 0.60]
+    play, _ = _week(pp)
+    assert np.allclose(play.mean(1), pp, atol=0.01)                 # marginals survive the chain
+    lag = [np.corrcoef(play[g - 1], play[g])[0, 1] for g in range(1, len(pp))]
+    assert min(lag) > 0.3                                           # a player who sits keeps sitting
+    # and the week's games-played spread widens: that is the whole point
+    ind, _ = _week(pp, persist=0.0)
+    assert play.sum(0).std() > 1.4 * ind.sum(0).std()
+    assert abs(np.corrcoef(ind[0], ind[1])[0, 1]) < 0.03
+    assert np.allclose(play.sum(0).mean(), ind.sum(0).mean(), atol=0.02)
+
+
+def test_sim_play_respects_a_known_out_and_a_lock():
+    play, _ = _week([0.6, 0.0, 0.9, 1.0])
+    assert not play[1].any() and play[3].all()                      # p = 0 and p = 1 are never moved off
+    assert abs(play[2].mean() - 0.9) < 0.01
+
+
+def test_sim_play_and_fit_persistence_are_inverse_round_trips():
+    """The moment estimator of fit_persistence recovers the rho the sampler was given (same formula, no frame)."""
+    pp = np.array([0.8, 0.7, 0.75, 0.6])
+    for rho in (0.25, 0.6):
+        play, _ = _week(pp, n_sim=200000, persist=rho, seed=3)
+        y, p = play.astype(float), pp[:, None]
+        num = float(np.sum((y[1:] - p[1:]) * (y[:-1] - p[:-1])))
+        den = float(np.sum(np.broadcast_to(p[:-1] * (1 - p[:-1]), y[:-1].shape)))
+        assert abs(num / den - rho) < 0.02
+
+
+def test_sim_play_is_independent_across_players():
+    pp = np.full(4, 0.7)
+    prev = np.array([-1, 0, -1, 2])                                 # two players, two games each
+    P = M.Params(K=60.0, hl_rate=25.0, persist=0.6)
+    play = M.sim_play(pp, P, 40000, np.random.default_rng(1), prev)
+    assert np.corrcoef(play[0], play[1])[0, 1] > 0.3                # same player: linked
+    assert abs(np.corrcoef(play[0], play[2])[0, 1]) < 0.03          # different players: not
+
+
+def test_prev_game_links_a_players_games_in_tipoff_order():
+    rows = pd.DataFrame({"athlete_id": ["a", "a", "b", "a"]}, index=[5, 6, 7, 8])
+    assert list(M.prev_game(rows)) == [-1, 0, -1, 1]
+
+
+# -------------------------------------------------------------- teammate-out vacated minutes and usage
+
+def _team_frame(out):
+    """Three teammates in one game: a 34-minute star, a 28-minute starter and a 10-minute reserve."""
+    mins = np.array([34.0, 28.0, 10.0])
+    return pd.DataFrame({"game_id": "g1", "team_id": "1", "athlete_id": ["star", "starter", "sub"],
+                         "Sm1": mins, "Wm1": 1.0, "S_min": mins * 10, "S_fga": mins * 10 * 0.2,
+                         "m1": mins, "played": ~np.asarray(out)})
+
+
+def test_vacated_hands_a_sidelined_stars_minutes_to_his_teammates_and_never_to_himself():
+    none = M.vacated(_team_frame([False, False, False]))
+    assert (none["vac"] == 0).all() and (none["vac_fga"] == 0).all() and not none[M.VAC_FEATS].isna().any().any()
+    out = M.vacated(_team_frame([True, False, False])).set_index("athlete_id")
+    assert out.loc["star", "vac"] == 0.0                              # his own absence is not his own opportunity
+    assert np.isclose(out.loc["starter", "vac"], 34.0 / M.VAC_SCALE)  # both of the others see the same 34 minutes
+    assert np.isclose(out.loc["sub", "vac"], 34.0 / M.VAC_SCALE)      # come free; the ridge decides who absorbs it
+    assert out.loc["sub", "vac_fga"] > 0 and not out[M.VAC_FEATS + ["vac_fga"]].isna().any().any()
+    both = M.vacated(_team_frame([True, True, False])).set_index("athlete_id")
+    assert np.isclose(both.loc["sub", "vac"], 62.0 / M.VAC_SCALE)     # two out: the sum of both averages
+
+
+def test_vacated_minutes_raise_a_teammates_projected_minutes():
+    P = _params()
+    P.beta[1 + M.MIN_FEATS.index("vac")] = 0.4
+    df = _team_frame([False, False, False])
+    for c in M.MIN_FEATS:
+        if c not in M.VAC_FEATS:
+            df[c] = 0.0
+    quiet = M.min_pred(M.vacated(df.copy()), P)
+    df2 = df.copy()
+    df2["played"] = [False, True, True]
+    loud = M.min_pred(M.vacated(df2), P)
+    assert loud[1] > quiet[1] + 1.0 and loud[2] > quiet[2] + 1.0      # the two left standing gain minutes
+    assert loud[0] == quiet[0] and np.isfinite(loud).all()            # the absent star's own row is unchanged
+
+
+def test_vacated_ignores_a_player_with_no_minutes_history():
+    df = _team_frame([True, False, False])
+    df.loc[0, ["Sm1", "Wm1", "S_min", "S_fga"]] = 0.0                 # the star has no state yet: vacates nothing
+    out = M.vacated(df).set_index("athlete_id")
+    assert (out["vac"] == 0).all() and not out["vac"].isna().any()
