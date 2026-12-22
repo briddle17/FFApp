@@ -141,9 +141,6 @@ The last saved projection was a median of 69 hours before kickoff, partly becaus
 
 ## Reproduce
 
-<!-- TODO before publishing: the scoring-format table and the range sections after "Coverage: about right" come from analysis scripts that aren't in this repo yet. Add them under scripts/ and list them here. -->
-
-
 ```powershell
 .venv\Scripts\python scripts\run_backtest.py          # writes artifacts/ (about 3 min)
 .venv\Scripts\python -m pip install -r requirements-eval.txt
