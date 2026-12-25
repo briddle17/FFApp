@@ -48,11 +48,19 @@ class Params:
     # Game environment elasticities (implied points / league average).
     td_env_exp: float = 1.0
     yd_env_exp: float = 0.35
-    def_weight: float = 0.0         # weight on opponent-vs-position factor (0 = Vegas only)
+    def_weight: float = 0.25        # weight on the opponent-vs-position funnel (0 = Vegas only)
     share_cap: bool = True
     share_norm: float = 1.0         # 0 = never redistribute vacated volume, 1 = fully (tuned)
     qb_context_weight: float = 1.0  # player history: weight of past games with a different starting QB (1 = blind)
     qb_context_weight_team: float = 1.0  # same, for team volume/scoring history
+    # Who absorbs the volume of a player who is not in the projection (see predict_players). Vacated carries go
+    # to the other backs and vacated targets mostly to the same position room, not evenly across the offence.
+    rb_vac_cap: float = 4.0         # max upward multiplier on RB carry share
+    rb_cshare_cap: float = 0.85     # max carry share one back can be raised to
+    pos_tgt_keep: float = 0.60      # fraction of a position group's target shortfall kept inside that group
+    pos_tgt_cap: float = 3.0        # max upward multiplier, same-position target redistribution
+    team_tgt_cap: float = 2.5       # max upward multiplier, team-wide pass-catcher spillover
+    tshare_cap: float = 0.38        # max target share one pass catcher can be raised to
 
     def to_dict(self):
         return asdict(self)
@@ -243,10 +251,22 @@ def predict_team(tf: pd.DataFrame, f: Fitted, p: Params) -> pd.DataFrame:
 
 
 # ---------------------------------------------------------------------------
-# Opponent-vs-position factor (how much a defense allowed to a position vs league average)
+# Opponent-vs-position funnel (which position a defense gives its fantasy points up to)
 # ---------------------------------------------------------------------------
 
+# A funnel factor is a ratio of shares, so it lives close to 1; clip it so one lopsided month cannot double or
+# halve a projection.
+FUNNEL_LO, FUNNEL_HI = 0.70, 1.35
+
+
 def defense_vs_position(players: pd.DataFrame, teams: pd.DataFrame, p: Params) -> pd.DataFrame:
+    """Positional funnel: how a defense splits the fantasy points it allows, relative to the league.
+
+    The raw "points allowed to RBs" factor mostly measures how good the offences a defense faced were, which
+    Vegas already prices into the implied total; dividing each position's factor by the same defense's overall
+    factor leaves the part that is about how the unit is built (a run-stuffing front funnels its points to the
+    pass catchers, and the other way round).
+    """
     pts = players.assign(fp=players.pass_yds * .04 + players.pass_td * 4 - players.pass_int * 2
                          + (players.rush_yds + players.rec_yds) * .1 + (players.rush_td + players.rec_td) * 6
                          + players.rec * .5)
@@ -256,13 +276,25 @@ def defense_vs_position(players: pd.DataFrame, teams: pd.DataFrame, p: Params) -
     t = teams[["game_id", "team", "season", "week", "played"]].merge(allowed, on=["game_id", "team"], how="left")
     t["tt"] = game_time_index(t.season, t.week, p.offseason_gap)
     t["valid"] = t.played & t.QB.notna()
-    t = t.sort_values(["team", "tt"]).reset_index(drop=True)
     pos = ["QB", "RB", "WR", "TE"]
-    ew = ew_prior(t, "team", "tt", pos, p.team_halflife * 1.5, "valid")
-    lg = t.loc[t.valid, pos].mean()
+    t["ALL"] = t[pos].sum(axis=1, min_count=1)
+    cols = pos + ["ALL"]
+    t = t.sort_values(["team", "tt"]).reset_index(drop=True)
+    ew = ew_prior(t, "team", "tt", cols, p.team_halflife * 1.5, "valid")
+    W = ew.W.to_numpy()
     out = t[["game_id", "team"]].rename(columns={"team": "opp"}).copy()
+    fac = {}
+    tt = t.tt.to_numpy()
+    for c in cols:
+        own = np.where(W > 0, ew[f"S_{c}"].to_numpy() / np.where(W > 0, W, 1.0), np.nan)
+        # League baseline as of this game: the average of what the defenses playing this week had allowed
+        # going in. A full-sample mean would let a past week's projection see the games that came after it.
+        base = pd.Series(own).groupby(tt).transform("mean").to_numpy()
+        m = _shrunk_mean(ew[f"S_{c}"].to_numpy(), W, p.k_def_games, np.nan_to_num(base))
+        fac[c] = np.where(base > 0, m / np.where(base > 0, base, 1.0), 1.0)
+    out["dvp_all"] = fac["ALL"]
     for c in pos:
-        out[f"dvp_{c}"] = _shrunk_mean(ew[f"S_{c}"].to_numpy(), ew.W.to_numpy(), p.k_def_games, lg[c]) / lg[c]
+        out[f"dvp_{c}"] = np.clip(fac[c] / np.where(fac["ALL"] > 0, fac["ALL"], 1.0), FUNNEL_LO, FUNNEL_HI)
     return out
 
 
@@ -317,6 +349,10 @@ SHARE_SPECS = {
     "cshare": ("rush_att", "team_car", "k_carry_share"),
     "qshare": ("pass_att", "team_att", "k_qb_share"),
 }
+# Share of a team's pass attempts that each pass-catching position normally draws as targets. Engine.fit
+# replaces these with the training split's own numbers; they are the fallback for a Fitted that predates them.
+POS_TSHARE = {"WR": 0.58, "TE": 0.20, "RB": 0.18}
+CATCHERS = ("WR", "TE", "RB")
 
 
 def fit_player_priors(pf: pd.DataFrame, train_end: int, before_week: int | None = None) -> dict:
@@ -417,21 +453,75 @@ def predict_players(pf: pd.DataFrame, tp: pd.DataFrame, dvp: pd.DataFrame | None
     # a recent-appearance rate so 53-man depth charts do not dilute real roles (see live.appearance_rates).
     w = x.p_play.fillna(1.0).to_numpy() if "p_play" in x else np.ones(len(x))
     w = np.where(starter, 1.0, w)
+    # Chance a Questionable player is available at all (live rows). His own line stays the if-he-plays number
+    # -- live.project_week discounts it afterwards -- but team totals only count him `avail` of the time, and he
+    # is not eligible for a vacated-volume boost: nobody absorbs the volume of his own absence.
+    avail = pd.to_numeric(x.p_avail, errors="coerce").fillna(1.0).to_numpy(float) if "p_avail" in x else \
+        np.ones(len(x))
+    w_team = w * avail
+    boost_ok = avail >= 0.999
 
     # Team-wide consistency. Over 100% (double counting) is always scaled down; under the league norm
     # (volume vacated by players who are not playing) is redistributed with strength `share_norm`.
     # Sums are participation-weighted: a depth player who plays 1 game in 4 claims a quarter of his share.
-    key = x.game_id.astype(str) + "|" + x.team.astype(str)
+    key = (x.game_id.astype(str) + "|" + x.team.astype(str)).to_numpy()
     lg = f.league
-    for col, norm in [("tshare", lg.get("tgt_per_att", 0.95)), ("cshare", lg.get("car_cover", 1.0)),
-                      ("qshare", 1.0)]:
-        tot = (r[col] * w).groupby(key).transform("sum").replace(0, np.nan)
-        ratio = (norm / tot).fillna(1.0).to_numpy()
-        # Passing share is never redistributed upward: a starter's missing ~3% is the chance he is hurt or
-        # benched mid-game, not volume that someone else in the projection will absorb.
-        up = np.where((ratio > 1) & (col != "qshare"), np.minimum(ratio, 1.5) ** p.share_norm, 1.0)
-        down = np.minimum(ratio, 1.0) if p.share_cap else 1.0
-        r[col] = r[col].to_numpy() * up * down
+    tgt_norm, car_norm = lg.get("tgt_per_att", 0.95), lg.get("car_cover", 1.0)
+
+    def team_sum(v):
+        return pd.Series(v).groupby(key).transform("sum").to_numpy(float)
+
+    # Over the norm is always double counting, at every position, including passing share.
+    if p.share_cap:
+        for col, norm in [("tshare", tgt_norm), ("cshare", car_norm), ("qshare", 1.0)]:
+            tot = team_sum(r[col].to_numpy(float) * w_team)
+            ratio = np.where(tot > 0, norm / np.where(tot > 0, tot, 1.0), 1.0)
+            r[col] = r[col].to_numpy() * np.minimum(ratio, 1.0)
+    # Passing share is never redistributed upward: a starter's missing ~3% is the chance he is hurt or benched
+    # mid-game, not volume that someone else in the projection will absorb.
+
+    # Vacated carries go to the backs behind the man who is out, not to the quarterback or the slot receiver.
+    cs = r.cshare.to_numpy(float)
+    tot_car = team_sum(cs * w_team)
+    vac_car = car_norm - tot_car
+    rb_ok = (pos == "RB") & boost_ok
+    tot_rb = team_sum(cs * w_team * rb_ok)
+    new = cs.copy()
+    hit = (vac_car > 0) & (tot_rb > 0) & rb_ok
+    up = np.minimum((tot_rb + vac_car) / np.where(tot_rb > 0, tot_rb, 1.0), p.rb_vac_cap) ** p.share_norm
+    new[hit] = np.minimum(cs * up, np.maximum(cs, p.rb_cshare_cap))[hit]
+    # No active back at all (a whole room ruled out): fall back to scaling the offence as a whole.
+    none = (vac_car > 0) & (tot_rb <= 0) & boost_ok
+    up = np.minimum(car_norm / np.where(tot_car > 0, tot_car, 1.0), 1.5) ** p.share_norm
+    new[none] = (cs * up)[none]
+    r["cshare"] = new
+
+    # Vacated targets: each position room replenishes most of its own shortfall first (a WR1 out means more
+    # work for the other receivers, not for the tight end), then whatever is still missing spills over.
+    ts = r.tshare.to_numpy(float)
+    catcher = np.isin(pos, CATCHERS) & boost_ok
+    pos_norm = lg.get("pos_tshare", POS_TSHARE)
+    vac_tgt = tgt_norm - team_sum(ts * w_team)
+    want = {c: p.pos_tgt_keep * np.maximum(0.0, pos_norm.get(c, POS_TSHARE[c])
+                                          - team_sum(ts * w_team * (pos == c))) for c in CATCHERS}
+    total_want = sum(want.values())
+    # Never hand out more than the team actually vacated.
+    scale = np.where(total_want > 0, np.minimum(1.0, np.maximum(vac_tgt, 0.0)
+                                                / np.where(total_want > 0, total_want, 1.0)), 0.0)
+    new = ts.copy()
+    ind_cap = np.maximum(ts, p.tshare_cap)
+    for c in CATCHERS:
+        grp = (pos == c) & catcher
+        base = team_sum(ts * w_team * grp)
+        hit = (vac_tgt > 0) & (base > 0) & grp
+        up = np.minimum((base + want[c] * scale) / np.where(base > 0, base, 1.0), p.pos_tgt_cap) ** p.share_norm
+        new[hit] = np.minimum(ts * up, ind_cap)[hit]
+    left = tgt_norm - team_sum(new * w_team)
+    base = team_sum(new * w_team * catcher)
+    hit = (left > 0) & (base > 0) & catcher
+    up = np.minimum((base + left) / np.where(base > 0, base, 1.0), p.team_tgt_cap) ** p.share_norm
+    new[hit] = np.minimum(new * up, ind_cap)[hit]
+    r["tshare"] = new
 
     envT = x.env.to_numpy() ** p.td_env_exp
     envY = x.env.to_numpy() ** p.yd_env_exp
@@ -575,6 +665,14 @@ class Engine:
         tg = tr.drop_duplicates(["game_id", "team"])
         f.league["tgt_per_att"] = float(tr.targets.sum() / tg.team_att.sum())
         f.league["car_cover"] = float(tr.rush_att.sum() / tg.team_car.sum())
+        # ... and how those targets split between the pass-catching positions, so vacated targets can be
+        # replenished inside the room they came from (see predict_players).
+        att = float(tg.team_att.sum())
+        norms = {}
+        for c, fallback in POS_TSHARE.items():
+            got = float(tr.targets[tr.position == c].sum())
+            norms[c] = got / att if att > 0 and got > 0 else fallback
+        f.league["pos_tshare"] = norms
         return f
 
     def predict(self, f: Fitted, mask_players=None, mask_teams=None) -> pd.DataFrame:

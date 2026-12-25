@@ -129,6 +129,65 @@ def appearance_rates(season: int, week: int, players: pd.DataFrame, teams: pd.Da
     return rate
 
 
+USAGE_GAMES = 4                                 # recent games used to judge who had a real role
+LIFT_SLOTS = {"RB": 2, "WR": 3, "TE": 1}        # how far down each room a vacated job is felt
+LIFT_FLOOR = 0.95                               # a promoted backup suits up like a starter
+# What counts as a starter whose absence opens a job: share of the team's carries / targets, or a raw per-game
+# count for a back-up-heavy offence whose shares are all small.
+STARTER_USAGE = {"RB": ("cshare", "rush_att", 0.15, 5.0), "WR": ("tshare", "targets", 0.12, 3.0),
+                 "TE": ("tshare", "targets", 0.12, 3.0)}
+
+
+def recent_usage(players: pd.DataFrame, season: int, week: int, games: int = USAGE_GAMES) -> pd.DataFrame:
+    """Each player's average share of his team's carries and targets over his last few games, using only games
+    strictly before (`season`, `week`). Indexed by player_id, with the raw per-game counts alongside."""
+    h = players[(players.season < season) | ((players.season == season) & (players.week < week))]
+    cols = ["cshare", "tshare", "rush_att", "targets"]
+    if h.empty:
+        return pd.DataFrame(columns=cols, dtype=float)
+    tm = h.groupby(["game_id", "team"])[["rush_att", "targets"]].transform("sum")
+    h = h.assign(cshare=(h.rush_att / tm.rush_att.replace(0, np.nan)).fillna(0.0),
+                 tshare=(h.targets / tm.targets.replace(0, np.nan)).fillna(0.0))
+    recent = h.sort_values(["season", "week"]).groupby("player_id").tail(games)
+    return recent.groupby("player_id")[cols].mean()
+
+
+def _lift_vacated_appearance(target: pd.DataFrame, sitting: pd.DataFrame, players: pd.DataFrame, season: int,
+                             week: int, rates: pd.Series) -> pd.DataFrame:
+    """Raise `p_play` for the backups stepping into a room a real starter has vacated.
+
+    An appearance rate from the last four games is the right prior for a rotational body, and the wrong one for
+    that same body the week the man in front of him is ruled out: he is now playing every snap. Only the top of
+    the remaining depth chart is lifted (RB2, the next three receivers, the second tight end); deep bench
+    players keep their own rate.
+    """
+    if target.empty or sitting.empty:
+        return target
+    use = recent_usage(players, season, week)
+    if use.empty:
+        return target
+    rooms = set()
+    for pid, team, pos in zip(sitting.player_id, sitting.team, sitting.position):
+        if pos not in STARTER_USAGE or pid not in use.index:
+            continue
+        share_col, count_col, lo_share, lo_count = STARTER_USAGE[pos]
+        u = use.loc[pid]
+        if u[share_col] >= lo_share or u[count_col] >= lo_count:
+            rooms.add((team, pos))
+    out = target.copy()
+    for team, pos in sorted(rooms):
+        room = out[(out.team == team) & (out.position == pos)]
+        if room.empty:
+            continue
+        share_col = STARTER_USAGE[pos][0]
+        room = room.assign(_use=room.player_id.map(use[share_col]).fillna(0.0),
+                           _app=room.player_id.map(rates).fillna(APPEAR_DEFAULT))
+        top = room.sort_values(["_use", "_app", "player_id"], ascending=[False, False, True])
+        top = top.head(LIFT_SLOTS[pos]).index
+        out.loc[top, "p_play"] = out.loc[top, "p_play"].clip(lower=LIFT_FLOOR)
+    return out
+
+
 QB_RECENT_GAMES = 6   # team games looked back on to find who has been taking the snaps
 INJURED = {"Out", "Doubtful", "IR"}
 
@@ -280,8 +339,12 @@ def project_week(players: pd.DataFrame, teams: pd.DataFrame, season: int, week: 
     sitting = pending[pending.injury.isin(OUT_STATUSES)]
     pending = pending[~pending.injury.isin(OUT_STATUSES)]
     target = pending[["player_id", "name", "position", "team", "opp", "game_id"]].assign(season=season, week=week)
+    # A Questionable player takes his usual share in the engine but only counts `p_avail` of the time toward the
+    # team's totals, so the slice of his role that his absence would free up reaches his teammates.
+    target["p_avail"] = pending.p_avail.fillna(1.0)
     rates = appearance_rates(season, week, players, teams)
     target["p_play"] = target.player_id.map(rates).fillna(APPEAR_DEFAULT)
+    target = _lift_vacated_appearance(target, sitting, players, season, week, rates)
     for c in STAT_COLS:
         target[c] = np.nan
 
@@ -325,7 +388,7 @@ def project_week(players: pd.DataFrame, teams: pd.DataFrame, season: int, week: 
     out_mask = out.injury.isin(OUT_STATUSES) & ~out.locked
     out.loc[out_mask, "proj"] = 0.0
     # Questionable: expected points = P(plays) x points if he plays. `full` keeps the if-he-plays number for the
-    # range below. (He still takes his usual share in the engine, so teammates are not lifted when he sits.)
+    # range below. (He keeps his own full share in the engine; only his teammates see the part he may vacate.)
     out["p_avail"] = out.p_avail.fillna(1.0).where(~out.locked & ~out_mask, 1.0)
     out["proj_full"] = out.proj
     out.loc[out.p_avail < 1, "proj"] = out.proj * out.p_avail

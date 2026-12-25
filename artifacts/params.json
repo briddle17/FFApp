@@ -21,7 +21,7 @@
   "k_fg_pct": 40.0,
   "td_env_exp": 1.0,
   "yd_env_exp": 0.35,
-  "def_weight": 0.0,
+  "def_weight": 0.25,
   "share_cap": true,
   "share_norm": 1.0,
   "qb_context_weight": 1.0,
